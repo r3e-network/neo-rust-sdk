@@ -89,7 +89,7 @@ mod gas_estimator_integration_tests {
 		let script = ScriptBuilder::new()
 			.push_integer(BigInt::from(42))
 			.push_integer(BigInt::from(13))
-			.op_code(&[OpCode::Add])
+			.op_code(&[OpCode::ADD])
 			.to_bytes();
 
 		let signers = vec![];
@@ -121,7 +121,7 @@ mod gas_estimator_integration_tests {
 				ScriptBuilder::new()
 					.push_integer(BigInt::from(1))
 					.push_integer(BigInt::from(2))
-					.op_code(&[OpCode::Add])
+					.op_code(&[OpCode::ADD])
 					.to_bytes(),
 				vec![],
 			),
@@ -129,7 +129,7 @@ mod gas_estimator_integration_tests {
 				ScriptBuilder::new()
 					.push_data("Hello".as_bytes().to_vec())
 					.push_data("World".as_bytes().to_vec())
-					.op_code(&[OpCode::Cat])
+					.op_code(&[OpCode::CAT])
 					.to_bytes(),
 				vec![],
 			),
@@ -137,7 +137,7 @@ mod gas_estimator_integration_tests {
 				ScriptBuilder::new()
 					.push_integer(BigInt::from(100))
 					.push_integer(BigInt::from(50))
-					.op_code(&[OpCode::Sub])
+					.op_code(&[OpCode::SUB])
 					.to_bytes(),
 				vec![],
 			),

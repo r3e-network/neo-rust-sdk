@@ -48,7 +48,7 @@ mod tests {
 	/// Creates a proper NEF file for testing
 	fn create_test_nef() -> NefFile {
 		// Create a simple script: PUSH1 RET
-		let script = vec![OpCode::Push1 as u8, OpCode::Ret as u8];
+		let script = vec![OpCode::PUSH1 as u8, OpCode::RET as u8];
 
 		// Use the encoder to create proper NEF format
 		use crate::codec::Encoder;
@@ -194,7 +194,7 @@ mod tests {
 		assert_eq!(string_param.get_type(), ContractParameterType::String);
 		assert_eq!(int_param.get_type(), ContractParameterType::Integer);
 		assert_eq!(bool_param.get_type(), ContractParameterType::Boolean);
-		assert_eq!(hash160_param.get_type(), ContractParameterType::H160);
+		assert_eq!(hash160_param.get_type(), ContractParameterType::Hash160);
 		assert_eq!(array_param.get_type(), ContractParameterType::Array);
 	}
 
@@ -284,9 +284,9 @@ mod tests {
 	#[test]
 	fn test_op_code_enum() {
 		// Test that OpCode enum values are accessible
-		assert_eq!(OpCode::Push1 as u8, 0x11);
-		assert_eq!(OpCode::Ret as u8, 0x40);
-		assert_eq!(OpCode::Syscall as u8, 0x41);
+		assert_eq!(OpCode::PUSH1 as u8, 0x11);
+		assert_eq!(OpCode::RET as u8, 0x40);
+		assert_eq!(OpCode::SYSCALL as u8, 0x41);
 	}
 
 	#[test]

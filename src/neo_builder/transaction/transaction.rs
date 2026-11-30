@@ -405,7 +405,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///             ContractParameter::integer(amount),
 	///             ContractParameter::any()
 	///         ],
-	///         Some(CallFlags::All)
+	///         Some(CallFlags::ALL)
 	///     )?;
 	///     
 	///     // Build the transaction with proper fee calculation
@@ -510,7 +510,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///             ContractParameter::byte_array(manifest_bytes),
 	///             ContractParameter::any() // Optional data parameter
 	///         ],
-	///         Some(CallFlags::All)
+	///         Some(CallFlags::ALL)
 	///     )?;
 	///     
 	///     // Build transaction with appropriate settings for contract deployment
@@ -638,7 +638,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///             ContractParameter::string("myValue".to_string()),
 	///             ContractParameter::integer(42)
 	///         ],
-	///         Some(CallFlags::All)
+	///         Some(CallFlags::ALL)
 	///     )?;
 	///     
 	///     // Build and configure the transaction

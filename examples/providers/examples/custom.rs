@@ -142,8 +142,10 @@ impl CachingProvider {
 			method,
 			"getversion"
 				| "getblockcount"
-				| "getpeers" | "getconnectioncount"
-				| "getblock" | "getblockheader"
+				| "getpeers"
+				| "getconnectioncount"
+				| "getblock"
+				| "getblockheader"
 		)
 	}
 }

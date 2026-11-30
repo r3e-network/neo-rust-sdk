@@ -401,7 +401,8 @@ impl ProductionRpcClient {
 				| "getnep17balances"
 				| "getblockcount"
 				| "getversion"
-				| "getpeers" | "getconnectioncount"
+				| "getpeers"
+				| "getconnectioncount"
 		)
 	}
 
@@ -410,8 +411,8 @@ impl ProductionRpcClient {
 		match method {
 			"getblock" | "getrawtransaction" => Duration::from_secs(3600), // 1 hour - immutable
 			"getcontractstate" => Duration::from_secs(60),                 // 1 minute - can change
-			"getnep17balances" => Duration::from_secs(10),                 // 10 seconds - changes frequently
-			"getblockcount" => Duration::from_secs(5), // 5 seconds - changes every ~15 seconds
+			"getnep17balances" => Duration::from_secs(10), // 10 seconds - changes frequently
+			"getblockcount" => Duration::from_secs(5),     // 5 seconds - changes every ~15 seconds
 			_ => self.config.cache_config.default_ttl,
 		}
 	}

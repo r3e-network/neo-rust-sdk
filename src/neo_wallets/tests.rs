@@ -34,7 +34,7 @@ async fn test_session_key_expiry() {
     
     let config = SessionKeyConfig {
         expiry_block: 1000,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: None,
     };
     
@@ -68,16 +68,16 @@ async fn test_session_key_perms_restricted() {
     
     let config = SessionKeyConfig {
         expiry_block: u32::MAX,
-        permissions: CallFlagsWrapper::from(CallFlags::ReadOnly),
+        permissions: CallFlagsWrapper::from(CallFlags::READ_ONLY),
         max_spend_limit: None,
     };
     
     let (pubkey, _proof) = derive_session_key(&parent_key, &config).unwrap();
     let signer = SessionSigner::new(pubkey, parent_key.clone(), config);
     
-    assert!(signer.allows(CallFlags::ReadOnly));
-    assert!(!signer.allows(CallFlags::WriteStates));
-    assert!(!signer.allows(CallFlags::States));
+    assert!(signer.allows(CallFlags::READ_ONLY));
+    assert!(!signer.allows(CallFlags::WRITE_STATES));
+    assert!(!signer.allows(CallFlags::STATES));
     
     println!("✓ Permission restrictions correctly enforced");
 }
@@ -88,7 +88,7 @@ async fn test_session_key_rotation() {
     
     let config1 = SessionKeyConfig {
         expiry_block: 5000,
-        permissions: CallFlagsWrapper::from(CallFlags::ReadOnly),
+        permissions: CallFlagsWrapper::from(CallFlags::READ_ONLY),
         max_spend_limit: Some(1_000_000_000),
     };
     
@@ -97,7 +97,7 @@ async fn test_session_key_rotation() {
     
     let config2 = SessionKeyConfig {
         expiry_block: 10000,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: None,
     };
     
@@ -116,7 +116,7 @@ async fn test_session_key_spend_limit() {
     
     let config = SessionKeyConfig {
         expiry_block: u32::MAX,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: Some(1_000_000_000),
     };
     
@@ -142,7 +142,7 @@ async fn test_verify_session_proof() {
     let parent_key = create_test_private_key();
     let config = SessionKeyConfig {
         expiry_block: u32::MAX,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: None,
     };
     
@@ -160,7 +160,7 @@ async fn test_session_signer_address_generation() {
     let parent_key = create_test_private_key();
     let config = SessionKeyConfig {
         expiry_block: u32::MAX,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: None,
     };
     
@@ -197,7 +197,7 @@ async fn test_session_key_workflow_integration() {
     let parent_key = create_test_private_key();
     let session_config = SessionKeyConfig {
         expiry_block: 1000000,
-        permissions: CallFlagsWrapper::from(CallFlags::ReadOnly),
+        permissions: CallFlagsWrapper::from(CallFlags::READ_ONLY),
         max_spend_limit: Some(100_000_000),
     };
     
@@ -208,7 +208,7 @@ async fn test_session_key_workflow_integration() {
     
     let tx_hash = create_sample_tx_hash();
     assert!(!signer.is_expired());
-    assert!(signer.allows(CallFlags::ReadStates));
+    assert!(signer.allows(CallFlags::READ_STATES));
     assert!(signer.allows_spend(50_000_000));
     
     signer.with_current_block(1000001);
@@ -222,7 +222,7 @@ async fn test_derive_session_key_uniqueness() {
     let parent_key = create_test_private_key();
     let config = SessionKeyConfig {
         expiry_block: 10000,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: Some(1_000_000_000),
     };
     
@@ -234,7 +234,7 @@ async fn test_derive_session_key_uniqueness() {
     
     let config2 = SessionKeyConfig {
         expiry_block: 20000,
-        permissions: CallFlagsWrapper::from(CallFlags::All),
+        permissions: CallFlagsWrapper::from(CallFlags::ALL),
         max_spend_limit: Some(2_000_000_000),
     };
     
@@ -249,13 +249,13 @@ mod crypto_tests {
     
     #[test]
     fn test_call_flags_wrapper_conversion() {
-        let wrapper = CallFlagsWrapper::from(CallFlags::ReadOnly);
+        let wrapper = CallFlagsWrapper::from(CallFlags::READ_ONLY);
         assert_eq!(wrapper.value(), 0b00000101);
         assert!(wrapper.allows_read_states());
         assert!(wrapper.allows_calls());
         assert!(!wrapper.allows_write_states());
         
-        let all_wrapper = CallFlagsWrapper::from(CallFlags::All);
+        let all_wrapper = CallFlagsWrapper::from(CallFlags::ALL);
         assert_eq!(all_wrapper.value(), 0b00001111);
         
         println!("✓ CallFlagsWrapper conversion correct");

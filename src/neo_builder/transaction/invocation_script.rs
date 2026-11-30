@@ -161,7 +161,7 @@ impl InvocationScript {
 		let mut sigs = Vec::with_capacity(estimated_count.max(1));
 		while reader.available() > 0 {
 			let opcode = reader.read_u8();
-			if opcode != OpCode::PushData1.opcode() {
+			if opcode != OpCode::PUSHDATA1.byte() {
 				break;
 			}
 			if reader.available() == 0 {
@@ -224,6 +224,8 @@ impl NeoSerializable for InvocationScript {
 mod tests {
 	use super::*;
 
+	use crate::neo_crypto::utils::ToHexString;
+
 	#[test]
 	fn test_from_message_and_key_pair() {
 		let message = vec![0u8; 10];
@@ -233,7 +235,7 @@ mod tests {
 		let expected_signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let expected = format!(
 			"{}40{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			hex::encode(expected_signature.to_bytes())
 		);
 		assert_eq!(hex::decode(&expected).unwrap(), script.script);
@@ -250,7 +252,7 @@ mod tests {
 	#[test]
 	fn test_deserialize_custom_invocation_script() {
 		let message = vec![1; 256];
-		let script = format!("{}0001{}", OpCode::PushData2.to_hex_string(), hex::encode(&message));
+		let script = format!("{}0001{}", OpCode::PUSHDATA2.to_hex_string(), hex::encode(&message));
 		let serialized_script = format!("FD0301{}", script);
 		let deserialized =
 			InvocationScript::from_serialized_script(hex::decode(&serialized_script).unwrap());
@@ -263,7 +265,7 @@ mod tests {
 		let key_pair = KeyPair::new_random();
 		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let script =
-			format!("{}40{}", OpCode::PushData1.to_hex_string(), hex::encode(signature.to_bytes()));
+			format!("{}40{}", OpCode::PUSHDATA1.to_hex_string(), hex::encode(signature.to_bytes()));
 		let deserialized =
 			InvocationScript::from_serialized_script(hex::decode(format!("42{}", script)).unwrap());
 		assert_eq!(deserialized.script, hex::decode(&script).unwrap());
@@ -295,7 +297,7 @@ mod tests {
 		let key_pair = KeyPair::new_random();
 		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let script =
-			format!("{}40{}", OpCode::PushData1.to_hex_string(), hex::encode(signature.to_bytes()));
+			format!("{}40{}", OpCode::PUSHDATA1.to_hex_string(), hex::encode(signature.to_bytes()));
 		let raw = hex::decode(&script).unwrap();
 		let deserialized = InvocationScript::from_serialized_script(raw.clone());
 		assert_eq!(deserialized.script, raw);
@@ -303,11 +305,11 @@ mod tests {
 
 	#[test]
 	fn test_try_to_array_rejects_oversized_script() {
-		let script = InvocationScript::new_with_script(vec![
-			0_u8;
-			NeoConstants::MAX_TRANSACTION_SIZE
-				as usize + 1
-		]);
+		let script =
+			InvocationScript::new_with_script(vec![
+				0_u8;
+				NeoConstants::MAX_TRANSACTION_SIZE as usize + 1
+			]);
 
 		assert!(matches!(
 			script.try_to_array(),

@@ -250,7 +250,7 @@ async fn demonstrate_contract_invocation(
 			neo3::neo_types::ContractParameter::integer(16), // Type A
 			neo3::neo_types::ContractParameter::string("127.0.0.1".to_string()),
 		],
-		Some(neo3::neo_builder::CallFlags::All),
+		Some(neo3::neo_builder::CallFlags::ALL),
 	)?;
 
 	let script = script_builder.to_bytes();
@@ -290,7 +290,7 @@ async fn demonstrate_transaction_building(
 			neo3::neo_types::ContractParameter::integer(amount),
 			neo3::neo_types::ContractParameter::any(),
 		],
-		Some(neo3::neo_builder::CallFlags::All),
+		Some(neo3::neo_builder::CallFlags::ALL),
 	)?;
 
 	// Build transaction
@@ -385,7 +385,7 @@ async fn demonstrate_advanced_patterns(
 		&[neo3::neo_types::ContractParameter::h160(&neo3::neo_types::ScriptHash::from_address(
 			"NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1",
 		)?)],
-		Some(neo3::neo_builder::CallFlags::ReadOnly),
+		Some(neo3::neo_builder::CallFlags::READ_ONLY),
 	)?;
 
 	// Second call: Get name
@@ -393,7 +393,7 @@ async fn demonstrate_advanced_patterns(
 		&gas_hash,
 		"symbol",
 		&[],
-		Some(neo3::neo_builder::CallFlags::ReadOnly),
+		Some(neo3::neo_builder::CallFlags::READ_ONLY),
 	)?;
 
 	println!("      Script combines multiple operations");

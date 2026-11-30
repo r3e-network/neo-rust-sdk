@@ -106,6 +106,13 @@ impl<const N: usize> ToHexString for [u8; N] {
 	}
 }
 
+// Hex emission for canonical NeoVM opcodes (used when assembling scripts).
+impl ToHexString for neo3_vm::OpCode {
+	fn to_hex_string(&self) -> String {
+		format!("{:02X}", self.byte())
+	}
+}
+
 /// Trait to add hex decoding functionality to strings
 pub trait FromHexString {
 	fn from_hex_string(&self) -> Result<Vec<u8>, hex::FromHexError>;

@@ -642,7 +642,7 @@ pub async fn build_and_send_transfer(
 			ContractParameter::integer(amount_i64),
 			data,
 		],
-		Some(CallFlags::All),
+		Some(CallFlags::ALL),
 	)
 	.map_err(|e| {
 		NeoError::contract(
@@ -1200,7 +1200,7 @@ impl Neo {
 				ContractParameter::byte_array(manifest_bytes),
 				ContractParameter::any(),
 			],
-			Some(CallFlags::All),
+			Some(CallFlags::ALL),
 		)
 		.map_err(|e| {
 			NeoError::contract(
@@ -1362,7 +1362,7 @@ impl Neo {
 		let signer_account = signer.default_account().ok_or_else(no_default_account_error)?;
 
 		let mut sb = ScriptBuilder::new();
-		sb.contract_call(contract, method, params.as_slice(), Some(CallFlags::All))
+		sb.contract_call(contract, method, params.as_slice(), Some(CallFlags::ALL))
 			.map_err(|e| {
 				NeoError::contract(
 					"Failed to build invocation script",

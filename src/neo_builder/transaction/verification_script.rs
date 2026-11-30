@@ -73,9 +73,9 @@ impl VerificationScript {
 		let interop_service = &self.script[self.script.len() - 4..]; // Get the last 4 bytes
 		let interop_service_hex = interop_service.to_hex_string();
 
-		self.script[0] == OpCode::PushData1.opcode()
+		self.script[0] == OpCode::PUSHDATA1.byte()
 			&& self.script[1] == 33
-			&& self.script[35] == OpCode::Syscall.opcode()
+			&& self.script[35] == OpCode::SYSCALL.byte()
 			&& interop_service_hex == InteropService::SystemCryptoCheckSig.hash() // Assuming `hash` returns a hex string
 	}
 
@@ -104,7 +104,7 @@ impl VerificationScript {
 		}
 
 		let mut m: BigInt = BigInt::zero();
-		while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PushData1.opcode() {
+		while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PUSHDATA1.byte() {
 			if reader.available() == 0 {
 				return false;
 			}
@@ -133,7 +133,7 @@ impl VerificationScript {
 			Ok(count) if count == m => {},
 			_ => return false,
 		};
-		if reader.available() == 0 || reader.by_ref().read_u8() != OpCode::Syscall.opcode() {
+		if reader.available() == 0 || reader.by_ref().read_u8() != OpCode::SYSCALL.byte() {
 			return false;
 		}
 
@@ -155,7 +155,7 @@ impl VerificationScript {
 		// 	Err(_) => return false,
 		// }
 
-		// if reader.by_ref().read_u8() != OpCode::Syscall as u8 {
+		// if reader.by_ref().read_u8() != OpCode::SYSCALL as u8 {
 		// 	return false
 		// }
 
@@ -175,7 +175,7 @@ impl VerificationScript {
 
 		while reader.available() > 0 {
 			let opcode = reader.read_u8();
-			if opcode != OpCode::PushData1.opcode() {
+			if opcode != OpCode::PUSHDATA1.byte() {
 				break;
 			}
 			if reader.available() == 0 {
@@ -217,8 +217,7 @@ impl VerificationScript {
 			reader.by_ref().read_push_int()?; // skip threshold
 
 			let mut keys = vec![];
-			while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PushData1.opcode()
-			{
+			while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PUSHDATA1.byte() {
 				if reader.available() == 0 {
 					return Err(BuilderError::InvalidScript(
 						"Invalid multi-sig verification script".to_string(),
@@ -337,9 +336,9 @@ mod tests {
 		let script = VerificationScript::from_public_key(&pubkey);
 		let expected = format!(
 			"{}21{}{}{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			key,
-			OpCode::Syscall.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		)
 		.from_hex_string()
@@ -367,15 +366,15 @@ mod tests {
 
 		let expected = format!(
 			"{}{}21{}{}21{}{}21{}{}{}{}",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			key1.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			key3.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			key2.to_hex_string(),
-			OpCode::Push3.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckMultiSig.hash()
 		)
 		.from_hex_string()
@@ -393,9 +392,9 @@ mod tests {
 
 		let expected = format!(
 			"{}21{}{}{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			key,
-			OpCode::Syscall.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		);
 
@@ -432,8 +431,8 @@ mod tests {
 	fn test_is_single_sig_script() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef{}{}",
-			OpCode::PushData1.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		);
 
@@ -450,15 +449,15 @@ mod tests {
 	fn test_is_multi_sig() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}{}{}{}{}{}{}{}{}{}",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2103f0f9b358dfed564e74ffe242713f8bc866414226649f59859b140a130818898b",
-			OpCode::Push3.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckMultiSig.hash()
 		);
 
@@ -485,12 +484,12 @@ mod tests {
 	fn test_fail_is_multi_sig_n_less_than_one() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}{}{}{}{}{}3073b3bb",
-			OpCode::Push0.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH0.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::Push1.to_hex_string(),
-			OpCode::PushNull.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSH1.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 		);
 
 		let verification =
@@ -506,8 +505,8 @@ mod tests {
 	fn test_fail_is_multi_sig_abrupt_end() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -521,14 +520,14 @@ mod tests {
 	fn test_fail_is_multi_sig_wrong_push_data() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}{}3073b3bb",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"43031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushNull.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -542,14 +541,14 @@ mod tests {
 	fn test_fail_is_multi_sig_n_greater_than_m() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}{}3073b3bb",
-			OpCode::Push3.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushNull.to_hex_string(),
-			OpCode::Syscall.to_hex_string()
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string()
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -563,14 +562,14 @@ mod tests {
 	fn test_fail_is_multi_sig_m_incorrect() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}{}3073b3bb",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push3.to_hex_string(),
-			OpCode::PushNull.to_hex_string(),
-			OpCode::Syscall.to_hex_string()
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string()
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -584,13 +583,13 @@ mod tests {
 	fn test_fail_is_multi_sig_missing_push_null() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}3073b3bb",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push2.to_hex_string(),
-			OpCode::Syscall.to_hex_string()
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string()
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -604,13 +603,13 @@ mod tests {
 	fn test_fail_is_multi_sig_missing_syscall() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}3073b3bb",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushNull.to_hex_string()
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string()
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -624,14 +623,14 @@ mod tests {
 	fn test_fail_is_multi_sig_wrong_interop_service() -> Result<(), BuilderError> {
 		let script = hex::decode(format!(
 			"{}{}{}{}{}{}{}{}103ab300",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::Push3.to_hex_string(),
-			OpCode::PushNull.to_hex_string(),
-			OpCode::Syscall.to_hex_string()
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::PUSHNULL.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string()
 		))
 		.map_err(|e| BuilderError::InvalidScript(format!("Failed to decode hex: {}", e)))?;
 
@@ -645,9 +644,9 @@ mod tests {
 	fn test_public_keys_from_single_sig() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}{}{}{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::Syscall.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		);
 
@@ -674,9 +673,9 @@ mod tests {
 	fn test_get_signatures_returns_empty_for_verification_script() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}{}{}{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::Syscall.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		);
 
@@ -693,15 +692,15 @@ mod tests {
 	fn test_public_keys_from_multi_sig() -> Result<(), BuilderError> {
 		let script = format!(
 			"{}{}{}{}{}{}{}{}{}{}",
-			OpCode::Push2.to_hex_string(),
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSH2.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2102028a99826edc0c97d18e22b6932373d908d323aa7f92656a77ec26e8861699ef",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"21031d8e1630ce640966967bc6d95223d21f44304133003140c3b52004dc981349c9",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			"2103f0f9b358dfed564e74ffe242713f8bc866414226649f59859b140a130818898b",
-			OpCode::Push3.to_hex_string(),
-			OpCode::Syscall.to_hex_string(),
+			OpCode::PUSH3.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckMultiSig.hash()
 		);
 

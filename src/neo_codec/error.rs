@@ -1,9 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use num_enum::TryFromPrimitiveError;
 use thiserror::Error;
-
-use neo3::prelude::OpCode;
 
 #[derive(Error, Debug, PartialEq, Eq, Clone)]
 #[non_exhaustive]
@@ -18,12 +15,18 @@ pub enum CodecError {
 	InvalidEncoding(String),
 	#[error("Invalid op code")]
 	InvalidOpCode,
-	#[error(transparent)]
-	TryFromPrimitiveError(#[from] TryFromPrimitiveError<OpCode>),
+	#[error("invalid opcode byte: {0}")]
+	InvalidOpCodeByte(u8),
 	/// Error surfaced by the compat bridges to the canonical `neo-io`
 	/// serialization machinery (see [`crate::neo_core`]).
 	#[error("canonical neo-io error: {0}")]
 	CanonicalIo(String),
+}
+
+impl From<u8> for CodecError {
+	fn from(value: u8) -> Self {
+		CodecError::InvalidOpCodeByte(value)
+	}
 }
 
 impl Hash for CodecError {
@@ -43,7 +46,7 @@ impl Hash for CodecError {
 				s.hash(state);
 			},
 			CodecError::InvalidOpCode => 4.hash(state),
-			CodecError::TryFromPrimitiveError(_) => 5.hash(state),
+			CodecError::InvalidOpCodeByte(_) => 5.hash(state),
 			CodecError::CanonicalIo(s) => {
 				6.hash(state);
 				s.hash(state);

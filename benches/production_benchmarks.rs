@@ -118,7 +118,7 @@ fn build_script(elements: u64) -> Vec<u8> {
 	for i in 0..elements {
 		builder.push_integer(BigInt::from(i));
 	}
-	builder.op_code(&[OpCode::Nop]).to_bytes()
+	builder.op_code(&[OpCode::NOP]).to_bytes()
 }
 
 // ---------------------------------------------------------------------------

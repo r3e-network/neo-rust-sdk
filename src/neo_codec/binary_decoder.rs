@@ -296,11 +296,11 @@ impl<'a> Decoder<'a> {
 		let opcode = self.read_u8_safe()?;
 		let len =
 			match OpCode::try_from(opcode)? {
-				OpCode::PushData1 => self.read_u8_safe()? as usize,
-				OpCode::PushData2 => self.read_u16().map_err(|e| {
+				OpCode::PUSHDATA1 => self.read_u8_safe()? as usize,
+				OpCode::PUSHDATA2 => self.read_u16().map_err(|e| {
 					CodecError::InvalidEncoding(format!("Failed to read u16: {}", e))
 				})? as usize,
-				OpCode::PushData4 => self.read_u32().map_err(|e| {
+				OpCode::PUSHDATA4 => self.read_u32().map_err(|e| {
 					CodecError::InvalidEncoding(format!("Failed to read u32: {}", e))
 				})? as usize,
 				_ => return Err(CodecError::InvalidOpCode),
@@ -313,17 +313,17 @@ impl<'a> Decoder<'a> {
 	pub fn read_push_int(&mut self) -> Result<BigInt, CodecError> {
 		let byte = self.read_u8_safe()?;
 
-		if (OpCode::PushM1 as u8..=OpCode::Push16 as u8).contains(&byte) {
-			return Ok(BigInt::from(byte as i8 - OpCode::Push0 as i8));
+		if (OpCode::PUSHM1 as u8..=OpCode::PUSH16 as u8).contains(&byte) {
+			return Ok(BigInt::from(byte as i8 - OpCode::PUSH0 as i8));
 		}
 
 		let count = match OpCode::try_from(byte)? {
-			OpCode::PushInt8 => 1,
-			OpCode::PushInt16 => 2,
-			OpCode::PushInt32 => 4,
-			OpCode::PushInt64 => 8,
-			OpCode::PushInt128 => 16,
-			OpCode::PushInt256 => 32,
+			OpCode::PUSHINT8 => 1,
+			OpCode::PUSHINT16 => 2,
+			OpCode::PUSHINT32 => 4,
+			OpCode::PUSHINT64 => 8,
+			OpCode::PUSHINT128 => 16,
+			OpCode::PUSHINT256 => 32,
 			_ => {
 				return Err(CodecError::InvalidEncoding(
 					"Couldn't parse PUSHINT OpCode".to_string(),

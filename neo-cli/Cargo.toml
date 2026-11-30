@@ -9,7 +9,6 @@ authors = ["R3E Network (c) 2020-2026"]
 license = "MIT"
 documentation = "https://docs.rs/neo-cli"
 repository = "https://github.com/r3e-network/neo-rust-sdk"
-homepage = "https://github.com/r3e-network/neo-rust-sdk"
 readme = "README.md"
 
 [[bin]]

@@ -83,7 +83,7 @@ impl Default for CacheConfig {
 	fn default() -> Self {
 		Self {
 			max_entries: 1000,
-			default_ttl: Duration::from_secs(300),     // 5 minutes
+			default_ttl: Duration::from_secs(300), // 5 minutes
 			cleanup_interval: Duration::from_secs(60), // 1 minute
 			enable_lru: true,
 		}

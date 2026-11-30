@@ -230,7 +230,7 @@ async fn demonstrate_deposit_process(
 			neo3::neo_types::ContractParameter::integer(deposit_amount),
 			neo3::neo_types::ContractParameter::any(),
 		],
-		Some(neo3::neo_builder::CallFlags::All),
+		Some(neo3::neo_builder::CallFlags::ALL),
 	)?;
 
 	let deposit_script = script_builder.to_bytes();

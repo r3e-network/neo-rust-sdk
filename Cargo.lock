@@ -4273,7 +4273,6 @@ dependencies = [
  "bip39",
  "blake2",
  "bs58",
- "byte-slice-cast",
  "bytes",
  "cfg-if",
  "coins-ledger",

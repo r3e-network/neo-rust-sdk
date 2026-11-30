@@ -3,7 +3,7 @@
 //! Uses real SDK APIs from neo_types for genuine code exercise.
 
 use neo3::neo_types::{OpCode, StackItem};
-use num_enum::TryFromPrimitive;
+
 use proptest::prelude::*;
 
 /// Test that arbitrary byte sequences can be parsed without panics
@@ -52,9 +52,9 @@ fn parse_as_opcodes(script: &[u8]) -> Result<Vec<OpCode>, &'static str> {
 
 	// Iterate through all bytes and try to parse each as an opcode
 	for &byte in script {
-		match OpCode::try_from_primitive(byte) {
-			Ok(opcode) => opcodes.push(opcode),
-			Err(_) => return Err("Invalid opcode byte"),
+		match OpCode::from_u8(byte) {
+			Some(opcode) => opcodes.push(opcode),
+			None => return Err("Invalid opcode byte"),
 		}
 	}
 
@@ -102,7 +102,7 @@ mod edge_cases {
 		assert!(result.is_ok());
 		let opcodes = result.unwrap();
 		assert_eq!(opcodes.len(), 1);
-		assert_eq!(opcodes[0], OpCode::PushInt8);
+		assert_eq!(opcodes[0], OpCode::PUSHINT8);
 	}
 
 	#[test]

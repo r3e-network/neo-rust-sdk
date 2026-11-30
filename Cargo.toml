@@ -9,7 +9,6 @@ publish = ["crates-io"]
 description = "Rust SDK for Neo N3 blockchain with high-level APIs and unified error handling"
 documentation = "https://docs.rs/neo3"
 repository = "https://github.com/r3e-network/neo-rust-sdk"
-homepage = "https://github.com/r3e-network/neo-rust-sdk"
 readme = "README.md"
 categories = ["cryptography::cryptocurrencies", "api-bindings", "cryptography"]
 keywords = ["crypto", "neo", "neo-N3", "web3", "blockchain"]
@@ -146,8 +145,6 @@ aes = "0.8.3"
 p256 = "0.14.0"
 # Big integer math
 num-bigint = { version = "0.4", features = ["serde"] }
-# Byte array utils
-byte-slice-cast = "1.2"
 primitive-types = { version = "0.14.0", features = ["serde"] }
 # Serialization
 # bincode = "1.3"

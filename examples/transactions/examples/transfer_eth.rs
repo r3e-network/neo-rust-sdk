@@ -174,7 +174,7 @@ async fn build_transfer_transaction(
 			ContractParameter::integer(amount),
 			ContractParameter::any(), // data parameter (null)
 		],
-		Some(neo3::neo_builder::CallFlags::All),
+		Some(neo3::neo_builder::CallFlags::ALL),
 	)?;
 
 	let script = script_builder.to_bytes();

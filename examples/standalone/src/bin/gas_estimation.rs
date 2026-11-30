@@ -113,9 +113,9 @@ async fn example_contract_call(
 	let script = ScriptBuilder::new()
 		.push_data("Hello, Neo!".as_bytes().to_vec())
 		.push_integer(BigInt::from(42))
-		.op_code(&[OpCode::Pack])
+		.op_code(&[OpCode::PACK])
 		.push_integer(BigInt::from(2))
-		.op_code(&[OpCode::Pack])
+		.op_code(&[OpCode::PACK])
 		.to_bytes();
 
 	match GasEstimator::estimate_gas_realtime(client, &script, vec![]).await {
@@ -143,7 +143,7 @@ async fn example_batch_estimation(
 			ScriptBuilder::new()
 				.push_integer(BigInt::from(100))
 				.push_integer(BigInt::from(200))
-				.op_code(&[OpCode::Add])
+				.op_code(&[OpCode::ADD])
 				.to_bytes(),
 			vec![],
 		),
@@ -151,11 +151,11 @@ async fn example_batch_estimation(
 			ScriptBuilder::new()
 				.push_data("Test1".as_bytes().to_vec())
 				.push_data("Test2".as_bytes().to_vec())
-				.op_code(&[OpCode::Cat])
+				.op_code(&[OpCode::CAT])
 				.to_bytes(),
 			vec![],
 		),
-		(ScriptBuilder::new().push_bool(true).op_code(&[OpCode::Not]).to_bytes(), vec![]),
+		(ScriptBuilder::new().push_bool(true).op_code(&[OpCode::NOT]).to_bytes(), vec![]),
 	];
 
 	// Convert to expected format
@@ -192,7 +192,7 @@ async fn example_with_safety_margin(
 	// Build a script
 	let script = ScriptBuilder::new()
 		.push_integer(BigInt::from(1000))
-		.op_code(&[OpCode::Sqrt])
+		.op_code(&[OpCode::SQRT])
 		.to_bytes();
 
 	// Estimate without margin

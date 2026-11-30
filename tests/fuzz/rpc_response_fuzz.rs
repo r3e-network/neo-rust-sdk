@@ -5,7 +5,7 @@
 use base64::Engine;
 use neo3::neo_types::contract::InvocationResult;
 use neo3::neo_types::{OpCode, StackItem, VMState};
-use num_enum::TryFromPrimitive;
+
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -90,7 +90,7 @@ fn test_opcode_and_vm_state_random_data() {
 		// Try each byte as potential opcode - exercises real OpCode enum
 		if !bytes.is_empty() {
 			let first_byte = bytes[0];
-			let opcode_result = OpCode::try_from_primitive(first_byte);
+			let opcode_result = OpCode::from_u8(first_byte);
 			let _ = opcode_result;
 		}
 

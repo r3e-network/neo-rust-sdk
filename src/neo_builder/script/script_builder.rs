@@ -34,7 +34,7 @@ use std::{
 /// let mut builder = ScriptBuilder::new();
 /// builder.push_integer(BigInt::from(42))
 ///        .push_data("Hello, Neo!".as_bytes().to_vec())
-///        .op_code(&[OpCode::Add]);
+///        .op_code(&[OpCode::ADD]);
 ///
 /// let script = builder.to_bytes();
 /// ```
@@ -75,11 +75,11 @@ impl ScriptBuilder {
 	/// use neo3::neo_types::OpCode;
 	///
 	/// let mut builder = ScriptBuilder::new();
-	/// builder.op_code(&[OpCode::Push1, OpCode::Push2, OpCode::Add]);
+	/// builder.op_code(&[OpCode::PUSH1, OpCode::PUSH2, OpCode::ADD]);
 	/// ```
 	pub fn op_code(&mut self, op_codes: &[OpCode]) -> &mut Self {
 		for opcode in op_codes {
-			self.script.write_u8(opcode.opcode());
+			self.script.write_u8(opcode.byte());
 		}
 		self
 	}
@@ -102,10 +102,10 @@ impl ScriptBuilder {
 	/// use neo3::neo_types::OpCode;
 	///
 	/// let mut builder = ScriptBuilder::new();
-	/// builder.op_code_with_arg(OpCode::PushData1, vec![0x01, 0x02, 0x03]);
+	/// builder.op_code_with_arg(OpCode::PUSHDATA1, vec![0x01, 0x02, 0x03]);
 	/// ```
 	pub fn op_code_with_arg(&mut self, opcode: OpCode, argument: Bytes) -> &mut Self {
-		self.script.write_u8(opcode.opcode());
+		self.script.write_u8(opcode.byte());
 		let _ = self.script.write_bytes(&argument);
 		self
 	}
@@ -138,7 +138,7 @@ impl ScriptBuilder {
 	///     &contract_hash,
 	///     "transfer",
 	///     &[ContractParameter::from("NeoToken"), ContractParameter::from(1000)],
-	///     Some(CallFlags::All)
+	///     Some(CallFlags::ALL)
 	/// );
 	/// ```
 	pub fn contract_call(
@@ -149,15 +149,15 @@ impl ScriptBuilder {
 		call_flags: Option<CallFlags>,
 	) -> Result<&mut Self, BuilderError> {
 		if params.is_empty() {
-			self.op_code(&[OpCode::NewArray0]);
+			self.op_code(&[OpCode::NEWARRAY0]);
 		} else {
 			self.push_params(params);
 		}
 
 		Ok(self
 			.push_integer(BigInt::from(match call_flags {
-				Some(flags) => flags.value(),
-				None => CallFlags::All.value(),
+				Some(flags) => flags.bits(),
+				None => CallFlags::ALL.bits(),
 			}))
 			.push_data(method.as_bytes().to_vec())
 			.push_data(hash160.to_vec())
@@ -199,7 +199,7 @@ impl ScriptBuilder {
 			},
 		};
 
-		self.push_opcode_bytes(OpCode::Syscall, hash_bytes)
+		self.push_opcode_bytes(OpCode::SYSCALL, hash_bytes)
 	}
 
 	/// Pushes an array of contract parameters to the script.
@@ -232,7 +232,7 @@ impl ScriptBuilder {
 			})?;
 		}
 
-		Ok(self.push_integer(BigInt::from(params.len())).op_code(&[OpCode::Pack]))
+		Ok(self.push_integer(BigInt::from(params.len())).op_code(&[OpCode::PACK]))
 	}
 
 	/// Pushes a single contract parameter to the script.
@@ -257,7 +257,7 @@ impl ScriptBuilder {
 	/// ```
 	pub fn push_param(&mut self, param: &ContractParameter) -> Result<&mut Self, BuilderError> {
 		if param.get_type() == ContractParameterType::Any {
-			self.op_code(&[OpCode::PushNull]);
+			self.op_code(&[OpCode::PUSHNULL]);
 			return Ok(self);
 		}
 		match &param
@@ -347,7 +347,7 @@ impl ScriptBuilder {
 				));
 			};
 
-			let opcode_u8 = i32_value as u8 + OpCode::Push0 as u8;
+			let opcode_u8 = i32_value as u8 + OpCode::PUSH0 as u8;
 			let opcode = OpCode::try_from(opcode_u8).map_err(|_| {
 				BuilderError::IllegalState(format!(
 					"invalid opcode for small integer push: {opcode_u8}",
@@ -362,18 +362,18 @@ impl ScriptBuilder {
 		let len = bytes.len();
 
 		match len {
-			1 => self.push_opcode_bytes(OpCode::PushInt8, bytes),
-			2 => self.push_opcode_bytes(OpCode::PushInt16, bytes),
+			1 => self.push_opcode_bytes(OpCode::PUSHINT8, bytes),
+			2 => self.push_opcode_bytes(OpCode::PUSHINT16, bytes),
 			len if len <= 4 => self
-				.push_opcode_bytes(OpCode::PushInt32, Self::pad_right(&bytes, 4, i.is_negative())),
+				.push_opcode_bytes(OpCode::PUSHINT32, Self::pad_right(&bytes, 4, i.is_negative())),
 			len if len <= 8 => self
-				.push_opcode_bytes(OpCode::PushInt64, Self::pad_right(&bytes, 8, i.is_negative())),
+				.push_opcode_bytes(OpCode::PUSHINT64, Self::pad_right(&bytes, 8, i.is_negative())),
 			len if len <= 16 => self.push_opcode_bytes(
-				OpCode::PushInt128,
+				OpCode::PUSHINT128,
 				Self::pad_right(&bytes, 16, i.is_negative()),
 			),
 			len if len <= 32 => self.push_opcode_bytes(
-				OpCode::PushInt256,
+				OpCode::PUSHINT256,
 				Self::pad_right(&bytes, 32, i.is_negative()),
 			),
 			_ => {
@@ -404,7 +404,7 @@ impl ScriptBuilder {
 	/// use neo3::neo_types::OpCode;
 	///
 	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_opcode_bytes(OpCode::PushData1, vec![0x01, 0x02, 0x03]);
+	/// builder.push_opcode_bytes(OpCode::PUSHDATA1, vec![0x01, 0x02, 0x03]);
 	/// ```
 	pub fn push_opcode_bytes(&mut self, opcode: OpCode, argument: Vec<u8>) -> &mut ScriptBuilder {
 		self.script.write_u8(opcode as u8);
@@ -445,17 +445,17 @@ impl ScriptBuilder {
 	pub fn push_data(&mut self, data: Vec<u8>) -> &mut Self {
 		match data.len() {
 			0..=0xff => {
-				self.op_code(&[OpCode::PushData1]);
+				self.op_code(&[OpCode::PUSHDATA1]);
 				self.script.write_u8(data.len() as u8);
 				let _ = self.script.write_bytes(&data);
 			},
 			0x100..=0xffff => {
-				self.op_code(&[OpCode::PushData2]);
+				self.op_code(&[OpCode::PUSHDATA2]);
 				self.script.write_u16(data.len() as u16);
 				let _ = self.script.write_bytes(&data);
 			},
 			_ => {
-				self.op_code(&[OpCode::PushData4]);
+				self.op_code(&[OpCode::PUSHDATA4]);
 				self.script.write_u32(data.len() as u32);
 				let _ = self.script.write_bytes(&data);
 			}, // _ => return Err(BuilderError::IllegalArgument("Data too long".to_string())),
@@ -483,9 +483,9 @@ impl ScriptBuilder {
 	/// ```
 	pub fn push_bool(&mut self, b: bool) -> &mut Self {
 		if b {
-			self.op_code(&[OpCode::PushTrue])
+			self.op_code(&[OpCode::PUSHT])
 		} else {
-			self.op_code(&[OpCode::PushFalse])
+			self.op_code(&[OpCode::PUSHF])
 		};
 		self
 	}
@@ -503,7 +503,7 @@ impl ScriptBuilder {
 	///
 	pub fn push_array(&mut self, arr: &[ContractParameter]) -> Result<&mut Self, BuilderError> {
 		if arr.is_empty() {
-			self.op_code(&[OpCode::NewArray0]);
+			self.op_code(&[OpCode::NEWARRAY0]);
 		} else {
 			self.push_params(arr);
 		};
@@ -531,7 +531,7 @@ impl ScriptBuilder {
 			self.push_param(&kk)?;
 		}
 
-		Ok(self.push_integer(BigInt::from(map.len())).op_code(&[OpCode::PackMap]))
+		Ok(self.push_integer(BigInt::from(map.len())).op_code(&[OpCode::PACKMAP]))
 	}
 
 	/// Appends the `Pack` opcode to the script.
@@ -540,7 +540,7 @@ impl ScriptBuilder {
 	///
 	/// A mutable reference to the `ScriptBuilder` for method chaining.
 	pub fn pack(&mut self) -> &mut Self {
-		self.op_code(&[OpCode::Pack])
+		self.op_code(&[OpCode::PACK])
 	}
 
 	/// Returns the script as a `Bytes` object.
@@ -632,7 +632,7 @@ impl ScriptBuilder {
 		name: &str,
 	) -> Result<Bytes, BuilderError> {
 		let mut sb = ScriptBuilder::new();
-		sb.op_code(&[OpCode::Abort])
+		sb.op_code(&[OpCode::ABORT])
 			.push_data(sender.to_vec())
 			.push_integer(BigInt::from(nef_checksum))
 			.push_data(name.as_bytes().to_vec());
@@ -678,7 +678,7 @@ impl ScriptBuilder {
 	///     method,
 	///     &params,
 	///     max_items,
-	///     Some(CallFlags::All)
+	///     Some(CallFlags::ALL)
 	/// ).unwrap();
 	///
 	/// // The resulting script will:
@@ -699,36 +699,36 @@ impl ScriptBuilder {
 
 		sb.contract_call(contract_hash, method, params, call_flags)?;
 
-		sb.op_code(&[OpCode::NewArray]);
+		sb.op_code(&[OpCode::NEWARRAY]);
 
 		let cycle_start = sb.len();
-		sb.op_code(&[OpCode::Over]);
+		sb.op_code(&[OpCode::OVER]);
 		sb.sys_call(InteropService::SystemIteratorNext);
 
 		let jmp_if_not = sb.len();
-		sb.op_code_with_arg(OpCode::JmpIf, vec![0]);
+		sb.op_code_with_arg(OpCode::JMPIF, vec![0]);
 
-		sb.op_code(&[OpCode::Dup, OpCode::Push2, OpCode::Pick])
+		sb.op_code(&[OpCode::DUP, OpCode::PUSH2, OpCode::PICK])
 			.sys_call(InteropService::SystemIteratorValue)
 			.op_code(&[
-				OpCode::Append,
-				OpCode::Dup,
-				OpCode::Size,
-				OpCode::Push3,
-				OpCode::Pick,
-				OpCode::Ge,
+				OpCode::APPEND,
+				OpCode::DUP,
+				OpCode::SIZE,
+				OpCode::PUSH3,
+				OpCode::PICK,
+				OpCode::GE,
 			]);
 
 		let jmp_if_max = sb.len();
-		sb.op_code_with_arg(OpCode::JmpIf, vec![0]);
+		sb.op_code_with_arg(OpCode::JMPIF, vec![0]);
 
 		let jmp_offset = sb.len();
 		// Calculate backward jump as a signed offset
 		let jmp_bytes = (cycle_start as i32 - jmp_offset as i32) as i8;
-		sb.op_code_with_arg(OpCode::Jmp, vec![jmp_bytes as u8]);
+		sb.op_code_with_arg(OpCode::JMP, vec![jmp_bytes as u8]);
 
 		let load_result = sb.len();
-		sb.op_code(&[OpCode::Nip, OpCode::Nip]);
+		sb.op_code(&[OpCode::NIP, OpCode::NIP]);
 
 		let mut script = sb.to_bytes();
 		let jmp_not_bytes = (load_result - jmp_if_not) as i8;
@@ -778,7 +778,7 @@ mod tests {
 	fn test_push_empty_array() {
 		let mut builder = ScriptBuilder::new();
 		builder.push_array(&[]).unwrap();
-		assert_builder(&builder, &[OpCode::NewArray0 as u8]);
+		assert_builder(&builder, &[OpCode::NEWARRAY0 as u8]);
 	}
 
 	#[test]
@@ -787,7 +787,7 @@ mod tests {
 		let data = vec![0x01, 0x02, 0x03];
 		builder.push_data(data.clone());
 
-		let mut expected = vec![OpCode::PushData1 as u8, data.len() as u8];
+		let mut expected = vec![OpCode::PUSHDATA1 as u8, data.len() as u8];
 		expected.extend(data);
 		assert_builder(&builder, &expected);
 	}
@@ -798,7 +798,7 @@ mod tests {
 		let string_data = "Hello, Neo!";
 		builder.push_data(string_data.as_bytes().to_vec());
 
-		let mut expected = vec![OpCode::PushData1 as u8, string_data.len() as u8];
+		let mut expected = vec![OpCode::PUSHDATA1 as u8, string_data.len() as u8];
 		expected.extend(string_data.as_bytes());
 		assert_builder(&builder, &expected);
 	}
@@ -809,47 +809,47 @@ mod tests {
 
 		// Test small integers (-1 to 16)
 		builder.push_integer(BigInt::from(0));
-		assert_builder(&builder, &[OpCode::Push0 as u8]);
+		assert_builder(&builder, &[OpCode::PUSH0 as u8]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(16));
-		assert_builder(&builder, &[OpCode::Push16 as u8]);
+		assert_builder(&builder, &[OpCode::PUSH16 as u8]);
 
 		// Test larger positive integers near sign boundaries
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(127));
-		assert_builder(&builder, &[OpCode::PushInt8 as u8, 0x7f]);
+		assert_builder(&builder, &[OpCode::PUSHINT8 as u8, 0x7f]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(128));
-		assert_builder(&builder, &[OpCode::PushInt16 as u8, 0x80, 0x00]);
+		assert_builder(&builder, &[OpCode::PUSHINT16 as u8, 0x80, 0x00]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(255));
-		assert_builder(&builder, &[OpCode::PushInt16 as u8, 0xff, 0x00]);
+		assert_builder(&builder, &[OpCode::PUSHINT16 as u8, 0xff, 0x00]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(256));
-		assert_builder(&builder, &[OpCode::PushInt16 as u8, 0x00, 0x01]);
+		assert_builder(&builder, &[OpCode::PUSHINT16 as u8, 0x00, 0x01]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(32767));
-		assert_builder(&builder, &[OpCode::PushInt16 as u8, 0xff, 0x7f]);
+		assert_builder(&builder, &[OpCode::PUSHINT16 as u8, 0xff, 0x7f]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(32768));
-		assert_builder(&builder, &[OpCode::PushInt32 as u8, 0x00, 0x80, 0x00, 0x00]);
+		assert_builder(&builder, &[OpCode::PUSHINT32 as u8, 0x00, 0x80, 0x00, 0x00]);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(65535));
-		assert_builder(&builder, &[OpCode::PushInt32 as u8, 0xff, 0xff, 0x00, 0x00]);
+		assert_builder(&builder, &[OpCode::PUSHINT32 as u8, 0xff, 0xff, 0x00, 0x00]);
 
 		// Test negative integers - update expectations to match our more efficient implementation
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(-1000000000000000i64));
 		// Our implementation uses PushInt64 (more efficient) instead of PushInt128
 		// The actual bytes are: [0, 128, 57, 91, 129, 114, 252] padded to 8 bytes with 0xFF
-		let expected_bytes = vec![OpCode::PushInt64 as u8, 0, 128, 57, 91, 129, 114, 252, 255];
+		let expected_bytes = vec![OpCode::PUSHINT64 as u8, 0, 128, 57, 91, 129, 114, 252, 255];
 		assert_builder(&builder, &expected_bytes);
 
 		let mut builder = ScriptBuilder::new();
@@ -858,7 +858,7 @@ mod tests {
 		// The actual bytes for positive 1000000000000000 should be different
 		let pos_big_int = BigInt::from(1000000000000000i64);
 		let pos_bytes = pos_big_int.to_signed_bytes_le();
-		let mut expected_pos = vec![OpCode::PushInt64 as u8];
+		let mut expected_pos = vec![OpCode::PUSHINT64 as u8];
 		let padded_pos = ScriptBuilder::pad_right(&pos_bytes, 8, false);
 		expected_pos.extend(padded_pos);
 		assert_builder(&builder, &expected_pos);
@@ -939,7 +939,7 @@ mod tests {
 			.push_data(hex::decode("7365636f6e64").unwrap())
 			.push_data("first".as_bytes().to_vec())
 			.push_integer(BigInt::from(1))
-			.op_code(&[OpCode::PackMap]);
+			.op_code(&[OpCode::PACKMAP]);
 
 		let expected2 = builder2.to_bytes().to_hex_string();
 
@@ -971,10 +971,10 @@ mod tests {
 			.push_integer(BigInt::from(42))
 			.push_data("inner_key".as_bytes().to_vec())
 			.push_integer(BigInt::from(1))
-			.op_code(&[OpCode::PackMap])
+			.op_code(&[OpCode::PACKMAP])
 			.push_data("outer_key".as_bytes().to_vec())
 			.push_integer(BigInt::from(1))
-			.op_code(&[OpCode::PackMap]);
+			.op_code(&[OpCode::PACKMAP]);
 
 		let manual_expected = manual_builder.to_bytes().to_hex_string();
 

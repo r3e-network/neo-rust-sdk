@@ -57,7 +57,7 @@ fn bench_script_primitives(c: &mut Criterion) {
 			let mut builder = ScriptBuilder::new();
 			builder.push_integer(std::hint::black_box(BigInt::from(42)));
 			builder.push_data(std::hint::black_box(b"test".to_vec()));
-			builder.op_code(&[std::hint::black_box(OpCode::Add)]);
+			builder.op_code(&[std::hint::black_box(OpCode::ADD)]);
 			std::hint::black_box(builder.to_bytes())
 		});
 	});

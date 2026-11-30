@@ -533,7 +533,6 @@ pub use crate::neo_types::{
 	NNSName,
 	NefFile,
 	OpCode,
-	OperandSize,
 	ParameterValue,
 	ScriptHash,
 	ScriptHashExtension,

@@ -80,7 +80,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		}
 
 		let script = ScriptBuilder::new()
-			.contract_call(&self.script_hash(), function, params.as_slice(), Some(CallFlags::None))
+			.contract_call(&self.script_hash(), function, params.as_slice(), Some(CallFlags::NONE))
 			.map_err(|e| {
 				ContractError::RuntimeError(format!("Failed to build contract call: {e}"))
 			})?
@@ -253,7 +253,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 			function,
 			&params,
 			max_items,
-			Some(CallFlags::All),
+			Some(CallFlags::ALL),
 		)
 		.map_err(|e| {
 			ContractError::RuntimeError(format!("Failed to build iterator script: {e}"))
@@ -307,7 +307,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 
 		let mut script = ScriptBuilder::new();
 		script
-			.op_code(&[OpCode::Abort])
+			.op_code(&[OpCode::ABORT])
 			.push_data(sender.to_vec())
 			.push_integer(BigInt::from(nef_checksum))
 			.push_data(contract_name.as_bytes().to_vec());

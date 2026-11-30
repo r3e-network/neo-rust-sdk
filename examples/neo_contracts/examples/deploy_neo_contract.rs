@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		ContractParameter::any(),
 	];
 	let deploy_script = ScriptBuilder::new()
-		.contract_call(&mgmt_hash, "deploy", &deploy_params, Some(CallFlags::All))?
+		.contract_call(&mgmt_hash, "deploy", &deploy_params, Some(CallFlags::ALL))?
 		.to_bytes();
 	println!("   🔧 Deployment script size: {} bytes", deploy_script.len());
 

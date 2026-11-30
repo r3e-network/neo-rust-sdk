@@ -384,10 +384,12 @@ mod tests {
 	use crate::{
 		neo_builder::InteropService,
 		neo_codec::{Encoder, NeoSerializable},
-		neo_types::op_code::OpCode,
 	};
 
 	use super::*;
+
+	use crate::neo_crypto::utils::ToHexString;
+	use neo3_vm::OpCode;
 
 	#[test]
 	fn test_from_valid_hash() {
@@ -477,9 +479,9 @@ mod tests {
 		let public_key = "035fdb1d1f06759547020891ae97c729327853aeb1256b6fe0473bc2e9fa42ff50";
 		let script = format!(
 			"{}21{}{}{}",
-			OpCode::PushData1.to_hex_string(),
+			OpCode::PUSHDATA1.to_hex_string(),
 			public_key,
-			OpCode::Syscall.to_hex_string(),
+			OpCode::SYSCALL.to_hex_string(),
 			InteropService::SystemCryptoCheckSig.hash()
 		);
 

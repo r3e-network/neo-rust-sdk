@@ -35,15 +35,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `neo-primitives` implementation; the SDK keeps its `H160` storage convention
   and default version `0x35`, with new tests pinning cross-crate address parity
   against canonical `UInt160`.
-- Enum compat bridges now map SDK types onto the canonical node types
-  (`neo3_primitives::{Hardfork, ContractParameterType, CallFlags, WitnessScope,
-  OracleResponseCode, TransactionAttributeType}` and `neo3_vm::VmState`):
-  `From<canonical>` where the mapping is total and
-  `into_canonical`/`try_from_canonical` otherwise, with cross-crate tests
-  pinning byte values and JSON wire forms. Direct re-exports are deferred to
-  v5 because variant names (`Hf*`, `Hash160`, SCREAMING flag constants) and
-  serde forms (numeric vs name-based) intentionally differ between the SDK's
-  RPC-facing types and the node's protocol types.
+- Enum compat bridges remain only where the wire formats genuinely differ
+  (`neo3_primitives::{Hardfork, WitnessScope, OracleResponseCode,
+  TransactionAttributeType}` and `neo3_vm::VmState`): `From<canonical>` where
+  the mapping is total and `into_canonical`/`try_from_canonical` otherwise,
+  with cross-crate tests pinning byte values and JSON wire forms.
+- **Breaking**: `OpCode`, `ContractParameterType` and `CallFlags` are now
+  direct re-exports of the canonical node types (`neo3_vm::OpCode`,
+  `neo3_primitives::{ContractParameterType, CallFlags}`) — the SDK-side
+  definition modules were deleted entirely, so the SDK and the node can never
+  drift on these shared definitions. Call sites were ported across `src`,
+  `tests`, `benches`, `examples` and `neo-cli`: opcode variants use the
+  canonical SCREAMING names (`PUSHDATA1`, `PUSH1`, `ADD`, …),
+  `ContractParameterType::H160`/`H256` became `Hash160`/`Hash256`, `CallFlags`
+  uses the canonical `NONE`/`READ_STATES`/`STATES`/`READ_ONLY`/`ALL` consts
+  with `bits()`/`from_bits()` (bit values unchanged), `OpCode::opcode()`
+  became `byte()`, and `OpCode::try_from(u8)` now yields a `u8` error (the
+  `CodecError` variant became `InvalidOpCodeByte(u8)` with a manual `From<u8>`
+  impl). The SDK-only `OpCode::price()` table and the `OperandSize` type were
+  removed; script parsing now uses the canonical `operand_size()`/
+  `operand_prefix()` metadata. Hex emission for opcodes is kept via a
+  `ToHexString` impl in `neo_crypto::utils`, and parity tests next to each
+  re-export pin byte values and JSON wire forms against the node.
+- Removed dead code that was never compiled (the undeclared `proptest_tests.rs`
+  modules under `neo_builder/transaction`, `neo_types` and `neo_crypto`), the
+  unused `byte-slice-cast` dependency, and the redundant `package.homepage`
+  fields in the `neo3`/`neo-cli` manifests.
 
 ## [4.0.0] - 2026-11-22
 

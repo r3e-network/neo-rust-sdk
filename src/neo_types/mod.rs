@@ -84,7 +84,9 @@ pub use contract::*;
 pub use error::*;
 pub use nns::*;
 pub use numeric::*;
-pub use op_code::*;
+// `OpCode` is the canonical node opcode table re-exported from `neo3_vm` —
+// the SDK does not maintain its own opcode definitions.
+pub use neo3_vm::OpCode;
 pub use path_or_string::*;
 pub use plugin_type::*;
 pub mod script_hash;
@@ -112,7 +114,6 @@ mod address_or_scripthash;
 pub mod block;
 mod bytes;
 mod numeric;
-mod op_code;
 mod path_or_string;
 mod plugin_type;
 mod stack_item;
@@ -235,32 +236,6 @@ impl Base64Encode for String {
 	}
 }
 
-// pub fn secret_key_to_script_hash(secret_key: &Secp256r1PrivateKey) -> ScriptHash {
-// 	let public_key = secret_key.to_public_key();
-// 	public_key_to_script_hash(&public_key)
-// }
-
-// pub fn public_key_to_script_hash(pubkey: &Secp256r1PublicKey) -> ScriptHash {
-// 	raw_public_key_to_script_hash(&pubkey.get_encoded(true)[1..])
-// }
-//
-// pub fn raw_public_key_to_script_hash<T: AsRef<[u8]>>(pubkey: T) -> ScriptHash {
-// 	let pubkey = pubkey.as_ref();
-// 	let script = format!(
-// 		"{}21{}{}{}{}",
-// 		OpCode::PushData1.to_string(),
-// 		"03",
-// 		pubkey.to_hex(),
-// 		OpCode::Syscall.to_string(),
-// 		InteropService::SystemCryptoCheckSig.hash()
-// 	)
-// 	.from_hex()
-// 	.unwrap();
-// 	let mut script = script.sha256_ripemd160();
-// 	script.reverse();
-// 	ScriptHash::from_slice(&script)
-// }
-
 pub fn to_checksum(addr: &ScriptHash, chain_id: Option<u8>) -> String {
 	// if !addr.is_valid_address(){
 	// 	panic!("invalid address");
@@ -287,7 +262,7 @@ pub fn to_checksum(addr: &ScriptHash, chain_id: Option<u8>) -> String {
 
 #[cfg(test)]
 mod tests {
-	use crate::neo_crypto::utils::FromBase64String;
+	use crate::neo_crypto::utils::{FromBase64String, ToHexString};
 	use hex;
 
 	use super::*;
@@ -331,6 +306,40 @@ mod tests {
 	fn test_string_to_base64_panics_on_invalid_hex() {
 		let value = "not-hex".to_string();
 		let _ = Base64Encode::to_base64(&value);
+	}
+
+	#[test]
+	fn test_canonical_op_code_is_shared_table() {
+		// Byte values are fixed by the Neo N3 VM spec and must match the node.
+		assert_eq!(OpCode::PUSHINT8 as u8, 0x00);
+		assert_eq!(OpCode::PUSHDATA1 as u8, 0x0C);
+		assert_eq!(OpCode::PUSH1 as u8, 0x11);
+		assert_eq!(OpCode::SYSCALL as u8, 0x41);
+		assert_eq!(OpCode::ASSERTMSG as u8, 0xE1);
+		// The shared table decodes every assigned byte exactly once.
+		for op in OpCode::ALL {
+			assert_eq!(OpCode::from_u8(op.byte()), Some(op));
+		}
+	}
+
+	#[test]
+	fn test_operand_metadata_matches_node() {
+		assert_eq!(OpCode::JMP.operand_size(), 1);
+		assert_eq!(OpCode::JMP_L.operand_size(), 4);
+		assert_eq!(OpCode::TRY_L.operand_size(), 8);
+		assert_eq!(OpCode::PUSHINT256.operand_size(), 32);
+		assert_eq!(OpCode::PUSHDATA1.operand_size(), 1);
+		assert_eq!(OpCode::PUSHDATA1.operand_prefix(), 1);
+		assert_eq!(OpCode::PUSHDATA2.operand_prefix(), 2);
+		assert_eq!(OpCode::PUSHDATA4.operand_prefix(), 4);
+		assert_eq!(OpCode::PUSH1.operand_size(), 0);
+		assert_eq!(OpCode::PUSH1.operand_prefix(), 0);
+	}
+
+	#[test]
+	fn test_to_hex_string_helper() {
+		assert_eq!(OpCode::PUSHDATA1.to_hex_string(), "0C");
+		assert_eq!(OpCode::SYSCALL.to_hex_string(), "41");
 	}
 }
 

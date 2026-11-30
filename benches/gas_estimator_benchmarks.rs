@@ -90,7 +90,7 @@ fn bench_script_building(c: &mut Criterion) {
 			ScriptBuilder::new()
 				.push_integer(std::hint::black_box(BigInt::from(42)))
 				.push_integer(std::hint::black_box(BigInt::from(13)))
-				.op_code(&[OpCode::Add])
+				.op_code(&[OpCode::ADD])
 				.to_bytes()
 		})
 	});
@@ -113,7 +113,7 @@ fn bench_script_building(c: &mut Criterion) {
 			ScriptBuilder::new()
 				.push_data(std::hint::black_box(test_string_bytes.clone()))
 				.push_data(std::hint::black_box(world_bytes.clone()))
-				.op_code(&[OpCode::Cat])
+				.op_code(&[OpCode::CAT])
 				.to_bytes()
 		})
 	});
@@ -148,7 +148,7 @@ fn bench_opcode_emission(c: &mut Criterion) {
 
 	group.bench_function("single_opcode", |b| {
 		b.iter(|| {
-			let opcode = std::hint::black_box(OpCode::Nop);
+			let opcode = std::hint::black_box(OpCode::NOP);
 			ScriptBuilder::new().op_code(&[opcode]).to_bytes()
 		})
 	});
@@ -157,11 +157,11 @@ fn bench_opcode_emission(c: &mut Criterion) {
 		b.iter(|| {
 			ScriptBuilder::new()
 				.op_code(&[
-					std::hint::black_box(OpCode::Push1),
-					std::hint::black_box(OpCode::Push2),
-					std::hint::black_box(OpCode::Add),
-					std::hint::black_box(OpCode::Push3),
-					std::hint::black_box(OpCode::Mul),
+					std::hint::black_box(OpCode::PUSH1),
+					std::hint::black_box(OpCode::PUSH2),
+					std::hint::black_box(OpCode::ADD),
+					std::hint::black_box(OpCode::PUSH3),
+					std::hint::black_box(OpCode::MUL),
 				])
 				.to_bytes()
 		})
@@ -171,7 +171,7 @@ fn bench_opcode_emission(c: &mut Criterion) {
 		let syscall_arg = vec![0u8; 4];
 		b.iter(|| {
 			ScriptBuilder::new()
-				.op_code_with_arg(OpCode::Syscall, std::hint::black_box(syscall_arg.clone()))
+				.op_code_with_arg(OpCode::SYSCALL, std::hint::black_box(syscall_arg.clone()))
 				.to_bytes()
 		})
 	});

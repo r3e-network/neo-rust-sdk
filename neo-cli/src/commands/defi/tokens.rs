@@ -386,7 +386,7 @@ pub async fn transfer_token_with_fee(
 
 		// Create a script builder for the transfer
 		let mut script_builder = ScriptBuilder::new();
-		script_builder.contract_call(&token_hash, "transfer", &params, Some(CallFlags::All))?;
+		script_builder.contract_call(&token_hash, "transfer", &params, Some(CallFlags::ALL))?;
 
 		let script = script_builder.to_bytes();
 

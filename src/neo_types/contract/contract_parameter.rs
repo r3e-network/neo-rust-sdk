@@ -135,14 +135,14 @@ impl<'de> Deserialize<'de> for ContractParameter {
 							})
 						})
 						.transpose()?,
-					ContractParameterType::H160 => value
+					ContractParameterType::Hash160 => value
 						.map(|v| {
 							serde_json::from_value(v).map(ParameterValue::H160).map_err(|e| {
 								de::Error::custom(format!("Failed to deserialize H160: {}", e))
 							})
 						})
 						.transpose()?,
-					ContractParameterType::H256 => value
+					ContractParameterType::Hash256 => value
 						.map(|v| {
 							serde_json::from_value(v).map(ParameterValue::H256).map_err(|e| {
 								de::Error::custom(format!("Failed to deserialize H256: {}", e))
@@ -575,7 +575,7 @@ impl ContractParameter {
 		}
 	}
 	pub fn h160(value: &H160) -> Self {
-		Self::with_value(ContractParameterType::H160, ParameterValue::H160(value.to_hex()))
+		Self::with_value(ContractParameterType::Hash160, ParameterValue::H160(value.to_hex()))
 	}
 
 	pub fn to_h160(&self) -> Result<H160, String> {
@@ -595,7 +595,10 @@ impl ContractParameter {
 	}
 
 	pub fn h256(value: &H256) -> Self {
-		Self::with_value(ContractParameterType::H256, ParameterValue::H256(value.0.to_hex_string()))
+		Self::with_value(
+			ContractParameterType::Hash256,
+			ParameterValue::H256(value.0.to_hex_string()),
+		)
 	}
 
 	pub fn to_h256(&self) -> Result<H256, String> {
@@ -1130,8 +1133,8 @@ mod tests {
 	fn test_h160() {
 		let hash = H160::from([0u8; 20]);
 		let param = ContractParameter::h160(&hash);
-		// assert_param(&param, hash.into(), ContractParameterType::H160);
-		assert_eq!(param.typ, ContractParameterType::H160);
+		// assert_param(&param, hash.into(), ContractParameterType::Hash160);
+		assert_eq!(param.typ, ContractParameterType::Hash160);
 		assert_eq!(
 			param
 				.value
@@ -1147,8 +1150,8 @@ mod tests {
 	fn test_h256() {
 		let hash = H256::from([0u8; 32]);
 		let param = ContractParameter::h256(&hash);
-		// assert_param(&param, hash.into(), ContractParameterType::H256);
-		assert_eq!(param.typ, ContractParameterType::H256);
+		// assert_param(&param, hash.into(), ContractParameterType::Hash256);
+		assert_eq!(param.typ, ContractParameterType::Hash256);
 		assert_eq!(
 			param
 				.value

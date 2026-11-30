@@ -526,7 +526,8 @@ impl TestNode {
 			response_delay_ms: 0,
 			timestamp_base: ((OffsetDateTime::now_utc() - OffsetDateTime::UNIX_EPOCH)
 				.whole_milliseconds() as u64)
-				/ 1000 * 1000,
+				/ 1000
+				* 1000,
 		}
 	}
 

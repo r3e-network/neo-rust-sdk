@@ -71,7 +71,7 @@ impl CallFlagsWrapper {
 	}
 
 	pub fn from_call_flags(flags: crate::neo_builder::CallFlags) -> Self {
-		Self { value: flags.value() }
+		Self { value: flags.bits() }
 	}
 
 	pub fn value(&self) -> u8 {
@@ -103,14 +103,14 @@ impl From<crate::neo_builder::CallFlags> for CallFlagsWrapper {
 
 impl From<CallFlagsWrapper> for crate::neo_builder::CallFlags {
 	fn from(wrapper: CallFlagsWrapper) -> crate::neo_builder::CallFlags {
-		crate::neo_builder::CallFlags::from_value(wrapper.value)
-			.unwrap_or(crate::neo_builder::CallFlags::None)
+		crate::neo_builder::CallFlags::from_bits(wrapper.value)
+			.unwrap_or(crate::neo_builder::CallFlags::NONE)
 	}
 }
 
 impl From<&crate::neo_builder::CallFlags> for CallFlagsWrapper {
 	fn from(flags: &crate::neo_builder::CallFlags) -> Self {
-		Self::new(flags.value())
+		Self::new(flags.bits())
 	}
 }
 
@@ -355,7 +355,7 @@ mod tests {
 
 		let config = SessionKeyConfig {
 			expiry_block: 1000000,
-			permissions: CallFlagsWrapper::from(crate::neo_builder::CallFlags::ReadOnly),
+			permissions: CallFlagsWrapper::from(crate::neo_builder::CallFlags::READ_ONLY),
 			max_spend_limit: Some(1_000_000_000),
 		};
 
@@ -376,7 +376,7 @@ mod tests {
 	fn test_config_serialization() {
 		let config = SessionKeyConfig {
 			expiry_block: 12345,
-			permissions: CallFlagsWrapper::from(crate::neo_builder::CallFlags::All),
+			permissions: CallFlagsWrapper::from(crate::neo_builder::CallFlags::ALL),
 			max_spend_limit: Some(500_000_000),
 		};
 
@@ -440,13 +440,13 @@ mod tests {
 		let session_signer = SessionSigner::new(pubkey, private_key, config);
 
 		// READ_ONLY should allow read states
-		assert!(session_signer.allows(crate::neo_builder::CallFlags::ReadStates));
+		assert!(session_signer.allows(crate::neo_builder::CallFlags::READ_STATES));
 
 		// READ_ONLY should deny write states
-		assert!(!session_signer.allows(crate::neo_builder::CallFlags::WriteStates));
+		assert!(!session_signer.allows(crate::neo_builder::CallFlags::WRITE_STATES));
 
 		// All flags should be denied if we have READ_ONLY only
-		assert!(!session_signer.allows(crate::neo_builder::CallFlags::All));
+		assert!(!session_signer.allows(crate::neo_builder::CallFlags::ALL));
 	}
 
 	#[test]

@@ -174,7 +174,7 @@ impl RelayerClient {
 		}
 
 		let mut sb = ScriptBuilder::new();
-		sb.contract_call(contract, method, &params, Some(CallFlags::All))?;
+		sb.contract_call(contract, method, &params, Some(CallFlags::ALL))?;
 		let script = sb.to_bytes();
 
 		let signers = build_sponsored_signers(signer, config.sponsor_address)?;
