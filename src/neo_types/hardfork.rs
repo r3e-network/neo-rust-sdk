@@ -193,6 +193,44 @@ impl From<Hardfork> for u8 {
 	}
 }
 
+impl Hardfork {
+	/// Converts this hardfork to the canonical `neo3_primitives::Hardfork`
+	/// owned by the node. Ordinals and names are pinned to match; direct
+	/// re-export is deferred to v5 because the canonical variant names
+	/// (`HfAspidochelone`, ...) and serde form differ.
+	pub fn into_canonical(self) -> neo3_primitives::Hardfork {
+		match self {
+			Hardfork::Aspidochelone => neo3_primitives::Hardfork::HfAspidochelone,
+			Hardfork::Basilisk => neo3_primitives::Hardfork::HfBasilisk,
+			Hardfork::Cockatrice => neo3_primitives::Hardfork::HfCockatrice,
+			Hardfork::Domovoi => neo3_primitives::Hardfork::HfDomovoi,
+			Hardfork::Echidna => neo3_primitives::Hardfork::HfEchidna,
+			Hardfork::Faun => neo3_primitives::Hardfork::HfFaun,
+			Hardfork::Gorgon => neo3_primitives::Hardfork::HfGorgon,
+			Hardfork::Huyao => neo3_primitives::Hardfork::HfHuyao,
+			Hardfork::Iara => neo3_primitives::Hardfork::HfIara,
+			Hardfork::Jackalope => neo3_primitives::Hardfork::HfJackalope,
+		}
+	}
+}
+
+impl From<neo3_primitives::Hardfork> for Hardfork {
+	fn from(value: neo3_primitives::Hardfork) -> Self {
+		match value {
+			neo3_primitives::Hardfork::HfAspidochelone => Hardfork::Aspidochelone,
+			neo3_primitives::Hardfork::HfBasilisk => Hardfork::Basilisk,
+			neo3_primitives::Hardfork::HfCockatrice => Hardfork::Cockatrice,
+			neo3_primitives::Hardfork::HfDomovoi => Hardfork::Domovoi,
+			neo3_primitives::Hardfork::HfEchidna => Hardfork::Echidna,
+			neo3_primitives::Hardfork::HfFaun => Hardfork::Faun,
+			neo3_primitives::Hardfork::HfGorgon => Hardfork::Gorgon,
+			neo3_primitives::Hardfork::HfHuyao => Hardfork::Huyao,
+			neo3_primitives::Hardfork::HfIara => Hardfork::Iara,
+			neo3_primitives::Hardfork::HfJackalope => Hardfork::Jackalope,
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -268,5 +306,20 @@ mod tests {
 		assert_eq!(all[7], Hardfork::Huyao);
 		assert_eq!(all[8], Hardfork::Iara);
 		assert_eq!(all[9], Hardfork::Jackalope);
+	}
+
+	#[test]
+	fn test_canonical_hardfork_bridge_matches_node() {
+		for hardfork in Hardfork::all() {
+			let canonical = hardfork.into_canonical();
+			assert_eq!(canonical.index(), u8::from(*hardfork));
+			assert_eq!(canonical.name(), hardfork.name());
+			assert_eq!(canonical.raw_name(), hardfork.policy_name());
+			assert_eq!(Hardfork::from(canonical), *hardfork);
+		}
+		assert_eq!(
+			Hardfork::from(neo3_primitives::Hardfork::LAST_CONFIG_MANAGED),
+			LAST_CONFIG_MANAGED_HARDFORK
+		);
 	}
 }

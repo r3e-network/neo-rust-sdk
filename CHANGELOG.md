@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **One implementation with the node**: the SDK now consumes the neo-rs node's
   canonical foundation crates (`neo-primitives`, `neo-io`, `neo-json`,
-  `neo-crypto`) through a new `neo_core` facade module instead of maintaining a
+  `neo-crypto`, `neo-vm`) through a new `neo_core` facade module instead of maintaining a
   duplicate implementation. They are git-tag dependencies pinned to the node's
   `v0.23.0` release, aliased to their future crates.io names (`neo3-*`), so
   switching to registry dependencies after publication is a one-line change per
@@ -35,6 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `neo-primitives` implementation; the SDK keeps its `H160` storage convention
   and default version `0x35`, with new tests pinning cross-crate address parity
   against canonical `UInt160`.
+- Enum compat bridges now map SDK types onto the canonical node types
+  (`neo3_primitives::{Hardfork, ContractParameterType, CallFlags, WitnessScope,
+  OracleResponseCode, TransactionAttributeType}` and `neo3_vm::VmState`):
+  `From<canonical>` where the mapping is total and
+  `into_canonical`/`try_from_canonical` otherwise, with cross-crate tests
+  pinning byte values and JSON wire forms. Direct re-exports are deferred to
+  v5 because variant names (`Hf*`, `Hash160`, SCREAMING flag constants) and
+  serde forms (numeric vs name-based) intentionally differ between the SDK's
+  RPC-facing types and the node's protocol types.
 
 ## [4.0.0] - 2026-11-22
 

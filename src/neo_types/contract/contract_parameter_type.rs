@@ -48,6 +48,55 @@ pub enum ContractParameterType {
 	Void = 0xff,
 }
 
+impl ContractParameterType {
+	/// Converts this parameter type to the canonical
+	/// `neo3_primitives::ContractParameterType` owned by the node. Byte
+	/// values and JSON wire forms are identical; direct re-export is
+	/// deferred to v5 because the canonical variant names are `Hash160`/
+	/// `Hash256` while the SDK keeps `H160`/`H256`.
+	pub fn into_canonical(self) -> neo3_primitives::ContractParameterType {
+		match self {
+			ContractParameterType::Any => neo3_primitives::ContractParameterType::Any,
+			ContractParameterType::Boolean => neo3_primitives::ContractParameterType::Boolean,
+			ContractParameterType::Integer => neo3_primitives::ContractParameterType::Integer,
+			ContractParameterType::ByteArray => neo3_primitives::ContractParameterType::ByteArray,
+			ContractParameterType::String => neo3_primitives::ContractParameterType::String,
+			ContractParameterType::H160 => neo3_primitives::ContractParameterType::Hash160,
+			ContractParameterType::H256 => neo3_primitives::ContractParameterType::Hash256,
+			ContractParameterType::PublicKey => neo3_primitives::ContractParameterType::PublicKey,
+			ContractParameterType::Signature => neo3_primitives::ContractParameterType::Signature,
+			ContractParameterType::Array => neo3_primitives::ContractParameterType::Array,
+			ContractParameterType::Map => neo3_primitives::ContractParameterType::Map,
+			ContractParameterType::InteropInterface => {
+				neo3_primitives::ContractParameterType::InteropInterface
+			},
+			ContractParameterType::Void => neo3_primitives::ContractParameterType::Void,
+		}
+	}
+}
+
+impl From<neo3_primitives::ContractParameterType> for ContractParameterType {
+	fn from(value: neo3_primitives::ContractParameterType) -> Self {
+		match value {
+			neo3_primitives::ContractParameterType::Any => ContractParameterType::Any,
+			neo3_primitives::ContractParameterType::Boolean => ContractParameterType::Boolean,
+			neo3_primitives::ContractParameterType::Integer => ContractParameterType::Integer,
+			neo3_primitives::ContractParameterType::ByteArray => ContractParameterType::ByteArray,
+			neo3_primitives::ContractParameterType::String => ContractParameterType::String,
+			neo3_primitives::ContractParameterType::Hash160 => ContractParameterType::H160,
+			neo3_primitives::ContractParameterType::Hash256 => ContractParameterType::H256,
+			neo3_primitives::ContractParameterType::PublicKey => ContractParameterType::PublicKey,
+			neo3_primitives::ContractParameterType::Signature => ContractParameterType::Signature,
+			neo3_primitives::ContractParameterType::Array => ContractParameterType::Array,
+			neo3_primitives::ContractParameterType::Map => ContractParameterType::Map,
+			neo3_primitives::ContractParameterType::InteropInterface => {
+				ContractParameterType::InteropInterface
+			},
+			neo3_primitives::ContractParameterType::Void => ContractParameterType::Void,
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -88,5 +137,36 @@ mod tests {
 		let test = Test { param_type: ContractParameterType::Array };
 		let json = serde_json::to_string(&test).unwrap();
 		assert_eq!(json, r#"{"type":"Array"}"#);
+	}
+
+	#[test]
+	fn test_canonical_contract_parameter_type_bridge_matches_node() {
+		let pairs = [
+			(ContractParameterType::Any, neo3_primitives::ContractParameterType::Any),
+			(ContractParameterType::Boolean, neo3_primitives::ContractParameterType::Boolean),
+			(ContractParameterType::Integer, neo3_primitives::ContractParameterType::Integer),
+			(ContractParameterType::ByteArray, neo3_primitives::ContractParameterType::ByteArray),
+			(ContractParameterType::String, neo3_primitives::ContractParameterType::String),
+			(ContractParameterType::H160, neo3_primitives::ContractParameterType::Hash160),
+			(ContractParameterType::H256, neo3_primitives::ContractParameterType::Hash256),
+			(ContractParameterType::PublicKey, neo3_primitives::ContractParameterType::PublicKey),
+			(ContractParameterType::Signature, neo3_primitives::ContractParameterType::Signature),
+			(ContractParameterType::Array, neo3_primitives::ContractParameterType::Array),
+			(ContractParameterType::Map, neo3_primitives::ContractParameterType::Map),
+			(
+				ContractParameterType::InteropInterface,
+				neo3_primitives::ContractParameterType::InteropInterface,
+			),
+			(ContractParameterType::Void, neo3_primitives::ContractParameterType::Void),
+		];
+		for (sdk_type, canonical) in pairs {
+			assert_eq!(sdk_type.into_canonical(), canonical);
+			assert_eq!(ContractParameterType::from(canonical), sdk_type);
+			assert_eq!(
+				serde_json::to_string(&sdk_type).unwrap(),
+				serde_json::to_string(&canonical).unwrap(),
+				"wire form diverged for {sdk_type:?}"
+			);
+		}
 	}
 }

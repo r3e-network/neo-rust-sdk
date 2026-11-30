@@ -191,7 +191,8 @@ yubihsm = { version = "0.42", features = ["http", "usb"], optional = true }
 bip39 = { version = "2.2.2", features = ["rand", "zeroize"] }
 
 # Canonical Neo N3 foundation crates, owned by the node (neo-rs) and consumed
-# through the `neo_core` facade. They are git-tag dependencies until the family
+# through the `neo_core` facade (plus type-level bridges in `neo_types`/
+# `neo_builder`/`neo_protocol`). They are git-tag dependencies until the family
 # is published to crates.io; the keys already use the published `neo3-*` names,
 # so switching later is a one-line change per crate (see docs/CRATE_PUBLICATION.md
 # in the neo-rs repository).
@@ -199,6 +200,7 @@ neo3-primitives = { package = "neo-primitives", git = "https://github.com/r3e-ne
 neo3-io = { package = "neo-io", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-json = { package = "neo-json", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-vm = { package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained
