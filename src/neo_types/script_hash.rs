@@ -1,5 +1,8 @@
 use primitive_types::H160;
 
+use neo3_crypto::Base58;
+use neo3_primitives::base58_check;
+
 use crate::{config::DEFAULT_ADDRESS_VERSION, crypto::HashableForVec, neo_types::TypeError};
 
 pub type ScriptHash = H160;
@@ -60,7 +63,7 @@ where
 
 impl ScriptHashExtension for H160 {
 	fn to_bs58_string(&self) -> String {
-		bs58::encode(self.0).into_string()
+		Base58::encode(self.as_bytes())
 	}
 
 	fn zero() -> Self {
@@ -93,42 +96,25 @@ impl ScriptHashExtension for H160 {
 	}
 
 	fn from_address(address: &str) -> Result<Self, TypeError> {
-		let bytes = match bs58::decode(address).into_vec() {
-			Ok(bytes) => bytes,
-			Err(_) => return Err(TypeError::InvalidAddress),
-		};
-
-		if bytes.len() != 25 {
-			return Err(TypeError::InvalidAddress);
-		}
-
-		if bytes[0] != DEFAULT_ADDRESS_VERSION {
-			return Err(TypeError::InvalidAddress);
-		}
-
-		let hash = &bytes[1..21];
-		let checksum = &bytes[21..25];
-		let sha = &bytes[..21].hash256().hash256();
-		let check = &sha[..4];
-		if checksum != check {
-			return Err(TypeError::InvalidAddress);
-		}
-
+		// Address payload math (base58, checksum, length and version checks) is
+		// delegated to the canonical neo-primitives implementation (see
+		// `crate::neo_core`). The SDK keeps its big-endian storage convention for
+		// `H160`, so the wire-order payload is reversed before storage.
+		let bytes = base58_check::decode_address_payload(address, DEFAULT_ADDRESS_VERSION)
+			.map_err(|_| TypeError::InvalidAddress)?;
 		let mut rev = [0u8; 20];
-		rev.clone_from_slice(hash);
+		rev.copy_from_slice(&bytes);
 		rev.reverse();
 		<Self as ScriptHashExtension>::from_slice(&rev)
 	}
 
 	fn to_address(&self) -> String {
-		let mut data = vec![DEFAULT_ADDRESS_VERSION];
-		let mut reversed_bytes = self.as_bytes().to_vec();
-		reversed_bytes.reverse();
-		//data.extend_from_slice(&self.as_bytes());
-		data.extend_from_slice(&reversed_bytes);
-		let sha = &data.hash256().hash256();
-		data.extend_from_slice(&sha[..4]);
-		bs58::encode(data).into_string()
+		// Address payload math is delegated to the canonical neo-primitives
+		// implementation (see `crate::neo_core`). The SDK stores `H160` in
+		// big-endian display order, so the wire-order payload is the reverse.
+		let mut payload = self.as_bytes().to_vec();
+		payload.reverse();
+		base58_check::encode_address_payload(DEFAULT_ADDRESS_VERSION, &payload)
 	}
 
 	fn to_hex(&self) -> String {
@@ -515,5 +501,45 @@ mod tests {
 		let hash = H160::from_hex(&hex::encode(script_hash)).unwrap();
 		let address = hash.to_address();
 		assert_eq!(address, "NLnyLtep7jwyq1qhNPkwXbJpurC4jUT8ke".to_string());
+	}
+
+	#[test]
+	fn test_from_address_rejects_bad_checksum() {
+		// Valid base58 and length, but a corrupted checksum byte.
+		assert_eq!(
+			H160::from_address("NLnyLtep7jwyq1qhNPkwXbJpurC4jUT8kf"),
+			Err(TypeError::InvalidAddress)
+		);
+	}
+
+	#[test]
+	fn test_address_format_matches_canonical_uint160() {
+		// Same logical script hash: the canonical `UInt160` stores wire (LE)
+		// order, the SDK `H160` stores big-endian display order (the reverse).
+		let wire_bytes: [u8; 20] = hex::decode("23ba2703c53263e8d6e522dc32203339dcd8eee9")
+			.expect("script hash hex should decode")
+			.try_into()
+			.expect("script hash should be 20 bytes");
+		let canonical = neo3_primitives::UInt160::from(wire_bytes);
+		let sdk_hash = <H160 as ScriptHashExtension>::from_slice(
+			&wire_bytes.iter().rev().copied().collect::<Vec<u8>>(),
+		)
+		.unwrap();
+
+		// Both sides must produce the same address (default version 0x35).
+		assert_eq!(sdk_hash.to_address(), canonical.to_address());
+
+		// The canonical parser accepts the SDK address and recovers the wire bytes.
+		let back = neo3_primitives::UInt160::from_address(&sdk_hash.to_address()).unwrap();
+		assert_eq!(back.to_array().to_vec(), wire_bytes.to_vec());
+	}
+
+	#[test]
+	fn test_to_bs58_string_matches_canonical_base58() {
+		let hash = <H160 as ScriptHashExtension>::from_slice(
+			&hex::decode("23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap(),
+		)
+		.unwrap();
+		assert_eq!(hash.to_bs58_string(), neo3_crypto::Base58::encode(hash.as_bytes()));
 	}
 }

@@ -7,6 +7,8 @@ use primitive_types::H160;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use neo3_primitives::base58_check;
+
 use crate::{
 	config::DEFAULT_ADDRESS_VERSION,
 	crypto::HashableForVec,
@@ -105,11 +107,9 @@ impl AddressExtension for String {
 		let mut bytes = [0u8; 20];
 		rng.fill(&mut bytes);
 		let script_hash = bytes.sha256_ripemd160();
-		let mut data = vec![DEFAULT_ADDRESS_VERSION];
-		data.extend_from_slice(&script_hash);
-		let sha = &data.hash256().hash256();
-		data.extend_from_slice(&sha[..4]);
-		bs58::encode(data).into_string()
+		// Address payload math is delegated to the canonical neo-primitives
+		// implementation (see crate::neo_core).
+		base58_check::encode_address_payload(DEFAULT_ADDRESS_VERSION, &script_hash)
 	}
 }
 
@@ -164,6 +164,18 @@ mod tests {
 		let address =
 			from_script_hash(&script_hash).expect("script hash should convert to address");
 		assert_eq!(address, "NTGYC16CN5QheM4ZwfhUp9JKq8bMjWtcAp");
+	}
+
+	#[test]
+	fn test_random_address_follows_canonical_payload_format() {
+		let address = String::random();
+		let payload = base58_check::decode_address_payload(&address, DEFAULT_ADDRESS_VERSION)
+			.expect("random address should follow the canonical payload format");
+		assert_eq!(payload.len(), 20);
+
+		let hash = <H160 as ScriptHashExtension>::from_address(&address)
+			.expect("random address should parse");
+		assert_eq!(hash.to_address(), address);
 	}
 }
 

@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   canonical `UInt160`/`UInt256` implement `NeoSerializable` with byte-identical
   wire output to `H160`/`H256` (the `CodecError` enum gained a
   `CanonicalIo(String)` variant; it is `#[non_exhaustive]`).
+- `neo_types` address encoding (`ScriptHashExtension::to_address`/`from_address`,
+  `to_bs58_string`, `AddressExtension::random`) now delegates the payload math
+  (base58, checksum, length and version checks) to the canonical
+  `neo-primitives` implementation; the SDK keeps its `H160` storage convention
+  and default version `0x35`, with new tests pinning cross-crate address parity
+  against canonical `UInt160`.
 
 ## [4.0.0] - 2026-11-22
 
