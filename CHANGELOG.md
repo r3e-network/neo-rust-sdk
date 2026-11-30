@@ -23,7 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Base58`, `Bip32Crypto`); the `ripemd` crate moved to dev-dependencies and
   remains only as the differential fuzz-test oracle. All pinned test vectors
   pass unchanged.
-
+- `neo_codec` wire rules now delegate to the canonical `neo-io` crate (varint
+  encode/decode/size tables); `Encoder::write_canonical` and
+  `Decoder::read_canonical` accept canonical `Serializable` types, and
+  canonical `UInt160`/`UInt256` implement `NeoSerializable` with byte-identical
+  wire output to `H160`/`H256` (the `CodecError` enum gained a
+  `CanonicalIo(String)` variant; it is `#[non_exhaustive]`).
 
 ## [4.0.0] - 2026-11-22
 

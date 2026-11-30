@@ -20,6 +20,10 @@ pub enum CodecError {
 	InvalidOpCode,
 	#[error(transparent)]
 	TryFromPrimitiveError(#[from] TryFromPrimitiveError<OpCode>),
+	/// Error surfaced by the compat bridges to the canonical `neo-io`
+	/// serialization machinery (see [`crate::neo_core`]).
+	#[error("canonical neo-io error: {0}")]
+	CanonicalIo(String),
 }
 
 impl Hash for CodecError {
@@ -40,6 +44,10 @@ impl Hash for CodecError {
 			},
 			CodecError::InvalidOpCode => 4.hash(state),
 			CodecError::TryFromPrimitiveError(_) => 5.hash(state),
+			CodecError::CanonicalIo(s) => {
+				6.hash(state);
+				s.hash(state);
+			},
 		}
 	}
 }

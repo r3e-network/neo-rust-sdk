@@ -6,6 +6,13 @@
 //! transactions and what [`neo_clients`](crate::neo_clients) uses to parse
 //! raw RPC payloads.
 //!
+//! The wire-format rules (varint encoding, little-endian integer order) are
+//! delegated to the canonical `neo-io` crate shared with the node (see
+//! [`crate::neo_core`]); [`NeoSerializable`], the canonical `UInt160`/`UInt256`
+//! impls and the [`Encoder::write_canonical`](Encoder::write_canonical) /
+//! [`Decoder::read_canonical`](Decoder::read_canonical) bridges form the compat
+//! mapping to the canonical `Serializable` trait.
+//!
 //! ## Layers
 //!
 //! - [`Encoder`] / [`Decoder`] — low-level cursors over `&mut Vec<u8>` and

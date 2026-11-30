@@ -4,6 +4,8 @@ use crate::{
 	codec::{CodecError, Decoder, Encoder},
 	config::NeoConstants,
 };
+use neo3_io::var_int;
+use neo3_primitives::{UInt160, UInt256};
 use primitive_types::{H160, H256};
 
 pub trait NeoSerializable {
@@ -90,18 +92,65 @@ impl NeoSerializable for u8 {
 	}
 }
 
+// Compat mapping: canonical neo-primitives hashes (see [`crate::neo_core`])
+// implement the SDK wire format, mirroring the canonical `Serializable` impls
+// in `neo-io` — raw fixed-width bytes, no length prefix.
+impl NeoSerializable for UInt160 {
+	type Error = CodecError;
+
+	fn size(&self) -> usize {
+		UInt160::LENGTH
+	}
+
+	fn encode(&self, writer: &mut Encoder) {
+		writer.write_bytes(&self.to_bytes());
+	}
+
+	fn decode(reader: &mut Decoder) -> Result<Self, CodecError>
+	where
+		Self: Sized,
+	{
+		let bytes = reader.read_bytes(UInt160::LENGTH)?;
+		Self::from_bytes(&bytes).map_err(|_| CodecError::InvalidFormat)
+	}
+
+	fn to_array(&self) -> Vec<u8> {
+		self.to_bytes()
+	}
+}
+
+impl NeoSerializable for UInt256 {
+	type Error = CodecError;
+
+	fn size(&self) -> usize {
+		UInt256::LENGTH
+	}
+
+	fn encode(&self, writer: &mut Encoder) {
+		writer.write_bytes(&self.to_bytes());
+	}
+
+	fn decode(reader: &mut Decoder) -> Result<Self, CodecError>
+	where
+		Self: Sized,
+	{
+		let bytes = reader.read_bytes(UInt256::LENGTH)?;
+		Self::from_bytes(&bytes).map_err(|_| CodecError::InvalidFormat)
+	}
+
+	fn to_array(&self) -> Vec<u8> {
+		self.to_bytes()
+	}
+}
+
 pub trait VarSizeTrait {
 	fn var_size(&self) -> usize;
+
+	/// Wire-size table delegated to the canonical `neo-io` implementation (see
+	/// [`crate::neo_core`]): 1 byte below `0xFD`, then `0xFD`+u16, `0xFE`+u32,
+	/// `0xFF`+u64.
 	fn get_var_size(i: usize) -> usize {
-		if i < 0xFD {
-			1 // byte
-		} else if i <= 0xFFFF {
-			1 + 2 // 0xFD + uint16
-		} else if i <= 0xFFFFFFFF {
-			1 + 4 // 0xFE + uint32
-		} else {
-			1 + 8 // 0xFF + uint64
-		}
+		var_int::encoded_len(i as u64)
 	}
 }
 
@@ -123,3 +172,49 @@ impl<T: NeoSerializable> VarSizeTrait for &[T] {
 // 	let count_var_size = elements.len();
 // 	count_var_size + elements.iter().map(|item| item.size()).sum::<usize>()
 // }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn test_uint160_matches_h160_wire_format() {
+		let h160 = H160::from([0x11u8; 20]);
+		let uint160 = UInt160::from([0x11u8; 20]);
+
+		let mut encoder = Encoder::new();
+		uint160.encode(&mut encoder);
+		assert_eq!(encoder.to_bytes(), h160.to_array());
+
+		// The SDK and canonical wire formats must be byte-identical.
+		let canonical = <UInt160 as neo3_io::SerializableExtensions>::to_array(&uint160).unwrap();
+		assert_eq!(encoder.to_bytes(), canonical);
+
+		let bytes = h160.to_array();
+		let mut decoder = Decoder::new(&bytes);
+		assert_eq!(UInt160::decode(&mut decoder).unwrap(), uint160);
+		assert_eq!(decoder.available(), 0);
+	}
+
+	#[test]
+	fn test_uint256_matches_h256_wire_format() {
+		let h256 = H256::from([0x22u8; 32]);
+		let uint256 = UInt256::from([0x22u8; 32]);
+
+		let mut encoder = Encoder::new();
+		uint256.encode(&mut encoder);
+		assert_eq!(encoder.to_bytes(), h256.to_array());
+
+		let bytes = h256.to_array();
+		let mut decoder = Decoder::new(&bytes);
+		assert_eq!(UInt256::decode(&mut decoder).unwrap(), uint256);
+		assert_eq!(decoder.available(), 0);
+	}
+
+	#[test]
+	fn test_uint160_decode_rejects_truncated_input() {
+		let bytes = [0x01u8; 19];
+		let mut decoder = Decoder::new(&bytes);
+		assert!(matches!(UInt160::decode(&mut decoder), Err(CodecError::IndexOutOfBounds(_))));
+	}
+}

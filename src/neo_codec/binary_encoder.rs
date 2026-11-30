@@ -1,6 +1,7 @@
 use std::hash::Hasher;
 
 use crate::codec::{CodecError, NeoSerializable};
+use neo3_io::{BinaryWriter, Serializable, var_int};
 use serde::Deserialize;
 /// A binary encoder that can write various primitive types and serializable objects to a byte vector.
 ///
@@ -83,19 +84,8 @@ impl Encoder {
 			));
 		}
 
-		let value = value as u64;
-		if value < 0xFD {
-			self.write_u8(value as u8);
-		} else if value <= 0xFFFF {
-			self.write_u8(0xFD);
-			self.write_u16(value as u16);
-		} else if value <= 0xFFFFFFFF {
-			self.write_u8(0xFE);
-			self.write_u32(value as u32);
-		} else {
-			self.write_u8(0xFF);
-			self.write_u64(value);
-		}
+		// Wire encoding delegated to the canonical neo-io implementation.
+		var_int::write_var_int(value as u64, &mut self.data);
 		Ok(())
 	}
 
@@ -122,8 +112,8 @@ impl Encoder {
 	}
 
 	pub fn write_var_bytes(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
-		self.write_var_int(bytes.len() as i64)?;
-		self.write_bytes(bytes);
+		// Length-prefix encoding delegated to the canonical neo-io implementation.
+		var_int::write_var_bytes(bytes, &mut self.data);
 		Ok(())
 	}
 
@@ -159,6 +149,21 @@ impl Encoder {
 		let total_size: usize = values.iter().map(|item| item.to_array().len()).sum();
 		self.write_var_int(total_size as i64)?;
 		self.write_serializable_list_fixed(values);
+		Ok(())
+	}
+
+	/// Writes a value implementing the canonical `neo-io` `Serializable` trait.
+	///
+	/// This is the codec-side compat bridge to the node's foundation crates (see
+	/// [`crate::neo_core`]): canonical types can be embedded into the SDK wire
+	/// format without hand-written adapters. The bytes the canonical
+	/// [`neo3_io::BinaryWriter`] produces are appended verbatim.
+	pub fn write_canonical<S: Serializable>(&mut self, value: &S) -> Result<(), CodecError> {
+		let mut writer = BinaryWriter::with_capacity(value.size());
+		value
+			.serialize(&mut writer)
+			.map_err(|e| CodecError::CanonicalIo(e.to_string()))?;
+		self.data.extend_from_slice(&writer.into_bytes());
 		Ok(())
 	}
 

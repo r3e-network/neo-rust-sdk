@@ -19,6 +19,7 @@ use crate::{
 /// // assert_eq!(decoder.read_i16().unwrap(), 0x0403);
 /// ```
 use getset::{Getters, Setters};
+use neo3_io::{MemoryReader, Serializable, var_int};
 use num_bigint::{BigInt, Sign};
 use serde::Deserialize;
 use serde::Serialize;
@@ -235,43 +236,35 @@ impl<'a> Decoder<'a> {
 
 	/// Reads a variable-length integer from the byte slice.
 	///
-	/// Validates canonical (minimal) encoding: multi-byte forms must not be used
-	/// for values that fit in a shorter form.
+	/// The wire-form decoding is delegated to the canonical `neo-io`
+	/// implementation (see [`crate::neo_core`]); the SDK keeps its stricter
+	/// contract on top: multi-byte forms must not be used for values that fit
+	/// in a shorter (canonical) form.
 	pub fn read_var_int(&mut self) -> Result<i64, CodecError> {
-		let first = self.read_u8_safe()?;
-		match first {
-			0xfd => {
-				let v = self.read_u16()?;
-				if v < 0xFD {
-					return Err(CodecError::InvalidEncoding(
-						"Non-canonical VarInt: 3-byte form used for value < 0xFD".to_string(),
-					));
-				}
-				Ok(v as i64)
+		let unread = &self.data[self.pointer..];
+		let (value, width) = var_int::read_var_int_prefix(unread)
+			.ok_or_else(|| CodecError::IndexOutOfBounds("Read beyond end of buffer".to_string()))?;
+		self.pointer += width;
+		match width {
+			3 if value < 0xFD => {
+				return Err(CodecError::InvalidEncoding(
+					"Non-canonical VarInt: 3-byte form used for value < 0xFD".to_string(),
+				));
 			},
-			0xfe => {
-				let v = self.read_u32()?;
-				if v < 0x10000 {
-					return Err(CodecError::InvalidEncoding(
-						"Non-canonical VarInt: 5-byte form used for value < 0x10000".to_string(),
-					));
-				}
-				Ok(v as i64)
+			5 if value < 0x10000 => {
+				return Err(CodecError::InvalidEncoding(
+					"Non-canonical VarInt: 5-byte form used for value < 0x10000".to_string(),
+				));
 			},
-			0xff => {
-				let v = self.read_u64()?;
-				if v < 0x100000000 {
-					return Err(CodecError::InvalidEncoding(
-						"Non-canonical VarInt: 9-byte form used for value < 0x100000000"
-							.to_string(),
-					));
-				}
-				i64::try_from(v).map_err(|_| {
-					CodecError::InvalidEncoding("VarInt value too large for i64".to_string())
-				})
+			9 if value < 0x100000000 => {
+				return Err(CodecError::InvalidEncoding(
+					"Non-canonical VarInt: 9-byte form used for value < 0x100000000".to_string(),
+				));
 			},
-			_ => Ok(first as i64),
+			_ => {},
 		}
+		i64::try_from(value)
+			.map_err(|_| CodecError::InvalidEncoding("VarInt value too large for i64".to_string()))
 	}
 
 	pub fn read_var_string(&mut self) -> Result<String, CodecError> {
@@ -431,6 +424,20 @@ impl<'a> Decoder<'a> {
 		Ok(list)
 	}
 
+	/// Reads a value implementing the canonical `neo-io` `Serializable` trait.
+	///
+	/// The compat bridge to the node's foundation crates (see
+	/// [`crate::neo_core`]): the remaining bytes are decoded by the canonical
+	/// [`neo3_io::MemoryReader`] machinery and the SDK cursor advances by the
+	/// number of bytes the canonical reader consumed.
+	pub fn read_canonical<S: Serializable>(&mut self) -> Result<S, CodecError> {
+		let mut reader = MemoryReader::new(&self.data[self.pointer..]);
+		let value =
+			S::deserialize(&mut reader).map_err(|e| CodecError::CanonicalIo(e.to_string()))?;
+		self.pointer += reader.position();
+		Ok(value)
+	}
+
 	pub fn mark(&mut self) {
 		self.marker = self.pointer;
 	}
@@ -446,8 +453,62 @@ impl<'a> Decoder<'a> {
 
 #[cfg(test)]
 mod tests {
-	use crate::codec::Decoder;
+	use crate::codec::{CodecError, Decoder, Encoder};
+	use neo3_primitives::UInt160;
 	use num_bigint::BigInt;
+
+	#[test]
+	fn test_read_var_int_rejects_non_canonical_forms() {
+		let cases: [(&[u8], &str); 3] = [
+			(&[0xfd, 0x01, 0x00], "3-byte form"),
+			(&[0xfe, 0x01, 0x00, 0x00, 0x00], "5-byte form"),
+			(&[0xff, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], "9-byte form"),
+		];
+		for (bytes, form) in cases {
+			let err = Decoder::new(bytes).read_var_int().unwrap_err();
+			assert!(
+				matches!(err, CodecError::InvalidEncoding(_)),
+				"expected non-canonical rejection for {form}"
+			);
+			assert!(
+				err.to_string().contains("Non-canonical"),
+				"missing diagnostic for {form}: {err}"
+			);
+		}
+	}
+
+	#[test]
+	fn test_read_var_int_truncated_returns_error() {
+		let cases: [&[u8]; 4] =
+			[&[], &[0xfd], &[0xfe, 0x00, 0x00], &[0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]];
+		for bytes in cases {
+			assert!(Decoder::new(bytes).read_var_int().is_err());
+		}
+	}
+
+	#[test]
+	fn test_read_var_int_matches_canonical_reader() {
+		// 256 encoded as VarInt: 0xfd 0x00 0x01 (u16 LE) — accepted identically
+		// by the canonical MemoryReader.
+		let bytes = [0xfd_u8, 0x00, 0x01];
+		assert_eq!(Decoder::new(&bytes).read_var_int().unwrap(), 256);
+		let mut canonical_reader = neo3_io::MemoryReader::new(&bytes);
+		assert_eq!(canonical_reader.read_var_uint().unwrap(), 256);
+	}
+
+	#[test]
+	fn test_read_canonical_serializable_roundtrip() {
+		let value = UInt160::from([0x44u8; 20]);
+
+		let mut encoder = Encoder::new();
+		encoder.write_bytes(&value.to_bytes());
+
+		let bytes = encoder.to_bytes();
+		let mut decoder = Decoder::new(&bytes);
+		let back: UInt160 = decoder.read_canonical().unwrap();
+		assert_eq!(back, value);
+		assert_eq!(decoder.available(), 0);
+	}
 
 	#[test]
 	fn test_read_u16_is_little_endian() {
