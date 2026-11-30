@@ -16,7 +16,8 @@
 //! - Encryption and decryption utilities
 //!
 //! This module forms the cryptographic foundation for wallet management, transaction signing,
-//! and secure communication within the Neo N3 ecosystem.
+//! and secure communication within the Neo N3 ecosystem. Hashing, Base58 and WIF primitives
+//! delegate to the canonical `neo-crypto` crate shared with the node (see [`crate::neo_core`]).
 //!
 //! ## Examples
 //!

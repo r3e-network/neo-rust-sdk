@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **One implementation with the node**: the SDK now consumes the neo-rs node's
+  canonical foundation crates (`neo-primitives`, `neo-io`, `neo-json`,
+  `neo-crypto`) through a new `neo_core` facade module instead of maintaining a
+  duplicate implementation. They are git-tag dependencies pinned to the node's
+  `v0.23.0` release, aliased to their future crates.io names (`neo3-*`), so
+  switching to registry dependencies after publication is a one-line change per
+  crate (see `docs/CRATE_PUBLICATION.md` in the neo-rs repository).
+- MSRV and toolchain moved from 1.99 to **1.100** to match the node crates
+  (edition 2024 on both sides).
+- `neo_crypto` hashing (`HashableForVec`/`HashableForString`), Base58Check and
+  WIF primitives now delegate to the canonical implementations (`Crypto`,
+  `Base58`, `Bip32Crypto`); the `ripemd` crate moved to dev-dependencies and
+  remains only as the differential fuzz-test oracle. All pinned test vectors
+  pass unchanged.
+
 
 ## [4.0.0] - 2026-11-22
 

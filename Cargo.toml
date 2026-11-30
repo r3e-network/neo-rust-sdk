@@ -142,8 +142,6 @@ aes = "0.8.3"
 # json = "0.12"  # REMOVED: Unmaintained and vulnerable (RUSTSEC-2022-0081)
 # JSON encode
 
-ripemd = "0.2.0"
-
 # Data structures
 p256 = "0.14.0"
 # Big integer math
@@ -239,6 +237,10 @@ env_logger = "0.11"
 # tests via `cargo nextest run`.
 insta = "1.32"
 proptest-derive = "0.4"
+# Differential hash oracle for tests/fuzz/cryptographic_fuzz.rs: the production
+# hash trait delegates to the canonical neo-crypto crate, so the fuzz test keeps
+# checking it against the ripemd crate directly.
+ripemd = "0.2.0"
 # Required for SGX certificate chain tests (keygen/signing/verification)
 ring = "0.17"
 x509-cert = { version = "0.2", features = ["builder"] }

@@ -1,6 +1,7 @@
-use sha2::{Digest, Sha256};
 // Re-export from elliptic_curve crate which is already a dependency
 use p256::elliptic_curve::subtle::ConstantTimeEq;
+
+use neo3_crypto::{Base58, Crypto};
 
 use crate::crypto::{CryptoError, Secp256r1PrivateKey};
 
@@ -22,8 +23,7 @@ use crate::crypto::{CryptoError, Secp256r1PrivateKey};
 /// * The decoded data does not have the correct length, prefix, or suffix expected for a WIF.
 /// * The checksum of the WIF does not match the expected value.
 pub fn private_key_from_wif(wif: &str) -> Result<Secp256r1PrivateKey, CryptoError> {
-	let data = bs58::decode(wif)
-		.into_vec()
+	let data = Base58::decode(wif)
 		.map_err(|_| CryptoError::InvalidFormat("Incorrect WIF format.".to_string()))?;
 	if data.len() != 38 || data[0] != 0x80 || data[33] != 0x01 {
 		return Err(CryptoError::InvalidFormat("Incorrect WIF format.".to_string()));
@@ -31,7 +31,7 @@ pub fn private_key_from_wif(wif: &str) -> Result<Secp256r1PrivateKey, CryptoErro
 
 	// SECURITY: Use constant-time comparison for checksum verification
 	// to prevent timing attacks that could leak information about the WIF format
-	let checksum_calculated = Sha256::digest(Sha256::digest(&data[..34]));
+	let checksum_calculated = Crypto::hash256(&data[..34]);
 	if checksum_calculated[..4].ct_eq(&data[34..]).unwrap_u8() != 1 {
 		return Err(CryptoError::InvalidFormat("Incorrect WIF checksum.".to_string()));
 	}
@@ -54,11 +54,7 @@ pub fn wif_from_private_key(private_key: &Secp256r1PrivateKey) -> String {
 	extended_key.extend(private_key.to_raw_bytes());
 	extended_key.push(0x01);
 
-	let hash = Sha256::digest(Sha256::digest(&extended_key));
-	let checksum = &hash[0..4];
-	extended_key.extend_from_slice(checksum);
-
-	bs58::encode(extended_key).into_string()
+	Base58::encode_check(&extended_key)
 }
 
 #[cfg(test)]

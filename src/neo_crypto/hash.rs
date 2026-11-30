@@ -1,6 +1,4 @@
-use hmac::{Hmac, KeyInit, Mac};
-use ripemd::{Digest as RipemdDigest, Ripemd160};
-use sha2::{Sha256, Sha512};
+use neo3_crypto::{Base58, Bip32Crypto, Crypto, Hex};
 
 pub trait HashableForVec {
 	fn hash256(&self) -> Vec<u8>;
@@ -12,44 +10,29 @@ pub trait HashableForVec {
 
 impl HashableForVec for [u8] {
 	fn hash256(&self) -> Vec<u8> {
-		let mut hasher = Sha256::new();
-		hasher.update(self);
-		hasher.finalize().to_vec()
+		Crypto::sha256(self).to_vec()
 	}
 
 	fn double_sha256(&self) -> Vec<u8> {
-		self.hash256().hash256()
+		Crypto::hash256(self).to_vec()
 	}
 
 	fn ripemd160(&self) -> Vec<u8> {
-		let mut hasher = Ripemd160::new();
-		hasher.update(self);
-		hasher.finalize().to_vec()
+		Crypto::ripemd160(self).to_vec()
 	}
 
 	fn sha256_ripemd160(&self) -> Vec<u8> {
-		let mut sha256 = Sha256::new();
-		sha256.update(self);
-		let sha_result = sha256.finalize();
-
-		let mut ripemd = Ripemd160::new();
-		ripemd.update(sha_result);
-		ripemd.finalize().to_vec()
+		Crypto::hash160(self).to_vec()
 	}
 
 	fn hmac_sha512(&self, key: &[u8]) -> Vec<u8> {
-		type HmacSha512 = Hmac<Sha512>;
-		let mut mac = match HmacSha512::new_from_slice(key) {
-			Ok(mac) => mac,
+		match Bip32Crypto::hmac_sha512(key, self) {
+			Ok(hash) => hash.to_vec(),
 			Err(e) => {
-				// This should be unreachable for HMAC (it can accept keys of any size), but
-				// avoid panicking in case upstream behavior changes.
-				tracing::warn!(error = %e, "Failed to create HMAC-SHA512 instance");
-				return Vec::new();
+				tracing::warn!(error = %e, "HMAC-SHA512 computation failed");
+				Vec::new()
 			},
-		};
-		mac.update(self);
-		mac.finalize().into_bytes().to_vec()
+		}
 	}
 }
 
@@ -76,7 +59,7 @@ impl HashableForVec for Vec<u8> {
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
-	hex::encode(bytes)
+	Hex::encode(bytes)
 }
 
 pub trait HashableForString {
@@ -105,8 +88,7 @@ impl HashableForString for String {
 	}
 
 	fn hash160(&self) -> String {
-		let hash = self.as_bytes().sha256_ripemd160();
-		bs58::encode(&hash[..]).into_string()
+		Base58::encode(&self.as_bytes().sha256_ripemd160())
 	}
 }
 
