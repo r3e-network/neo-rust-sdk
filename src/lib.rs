@@ -470,6 +470,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Core modules - always available
 pub mod constants;
+pub mod neo_core; // facade over the canonical node-side foundation crates
 pub mod neo_error;
 pub mod neo_types;
 pub mod neo_utils;

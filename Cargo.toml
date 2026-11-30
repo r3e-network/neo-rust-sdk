@@ -2,7 +2,7 @@
 name = "neo3"
 version = "4.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 authors = ["R3E Network <jimmy@r3e.network> (c) 2020-2026"]
 license = "MIT OR Apache-2.0"
 publish = ["crates-io"]
@@ -191,6 +191,17 @@ coins-ledger = { version = "0.13.0", default-features = false, optional = true }
 yubihsm = { version = "0.42", features = ["http", "usb"], optional = true }
 
 bip39 = { version = "2.2.2", features = ["rand", "zeroize"] }
+
+# Canonical Neo N3 foundation crates, owned by the node (neo-rs) and consumed
+# through the `neo_core` facade. They are git-tag dependencies until the family
+# is published to crates.io; the keys already use the published `neo3-*` names,
+# so switching later is a one-line change per crate (see docs/CRATE_PUBLICATION.md
+# in the neo-rs repository).
+neo3-primitives = { package = "neo-primitives", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-io = { package = "neo-io", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-json = { package = "neo-json", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained
 # successor; `essentials` bundles contract (sol!), provider-http, rpc-types

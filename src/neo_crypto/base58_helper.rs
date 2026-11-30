@@ -1,4 +1,5 @@
-use sha2::{Digest, Sha256};
+use neo3_crypto::Base58;
+use neo3_primitives::base58_check::{self, Base58CheckDecodeError};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -25,9 +26,7 @@ pub enum Base58CheckError {
 /// let encoded = base58check_encode(&bytes);
 /// ```
 pub fn base58check_encode(bytes: &[u8]) -> String {
-	let checksum = &calculate_checksum(bytes)[..4];
-	let bytes_with_checksum = [bytes, checksum].concat();
-	bs58::encode(bytes_with_checksum).into_string()
+	Base58::encode_check(bytes)
 }
 
 /// Decodes a base58check string into a byte vector.
@@ -44,22 +43,13 @@ pub fn base58check_encode(bytes: &[u8]) -> String {
 /// let decoded = base58check_decode(input);
 /// ```
 pub fn try_base58check_decode(input: &str) -> Result<Vec<u8>, Base58CheckError> {
-	let bytes_with_checksum = bs58::decode(input)
-		.into_vec()
-		.map_err(|err| Base58CheckError::InvalidBase58(err.to_string()))?;
-
-	if bytes_with_checksum.len() < 4 {
-		return Err(Base58CheckError::MissingChecksum);
-	}
-
-	let (bytes, checksum) = bytes_with_checksum.split_at(bytes_with_checksum.len() - 4);
-	let expected_checksum = calculate_checksum(bytes);
-
-	if checksum != &expected_checksum[..4] {
-		return Err(Base58CheckError::InvalidChecksum);
-	}
-
-	Ok(bytes.to_vec())
+	base58_check::decode_check(input).map_err(|err| match err {
+		Base58CheckDecodeError::InvalidBase58 { message } => {
+			Base58CheckError::InvalidBase58(message)
+		},
+		Base58CheckDecodeError::MissingChecksum => Base58CheckError::MissingChecksum,
+		Base58CheckDecodeError::InvalidChecksum => Base58CheckError::InvalidChecksum,
+	})
 }
 
 pub fn base58check_decode(input: &str) -> Option<Vec<u8>> {
@@ -80,10 +70,7 @@ pub fn base58check_decode(input: &str) -> Option<Vec<u8>> {
 /// let checksum = calculate_checksum(&bytes);
 /// ```
 pub fn calculate_checksum(input: &[u8]) -> [u8; 4] {
-	let mut hasher = Sha256::new();
-	hasher.update(input);
-	let hash = hasher.finalize();
-	let hash256 = Sha256::digest(hash);
+	let hash256 = neo3_crypto::Crypto::hash256(input);
 	let mut checksum = [0u8; 4];
 	checksum.copy_from_slice(&hash256[..4]);
 	checksum
