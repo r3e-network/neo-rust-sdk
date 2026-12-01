@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marker instead of silently skipping unreadable opcode bytes). The never-used
   `InteropService::price()` hand-rolled fee table was deleted — syscall
   pricing is owned by the node's application engine.
+- `neo_crypto::crypto_lib` (the CryptoLib native-contract mirror) now
+  delegates every body to the canonical `neo3_crypto` implementations:
+  `sha3_512` → `Crypto::sha3_512`, `blake2b_512` → `Crypto::blake2b`,
+  `verify_with_ed25519` → `Ed25519Crypto::verify` (strict verification as
+  the node) and `recover_secp256k1` →
+  `Secp256k1Crypto::recover_public_key` (C# `Crypto.ECRecover` semantics:
+  accepts 65-byte (r‖s‖v) or 64-byte EIP-2098 compact signatures and rejects
+  zero/order-size R/S values before recovery). Signatures and return shapes
+  are unchanged.
 - **Breaking**: wave 8 of the node-convergence campaign flips
   `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
   `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`

@@ -1,7 +1,9 @@
 //! CryptoLib functions for Neo N3.
 //!
 //! This module provides cryptographic functions that mirror the Neo N3 CryptoLib native contract.
-//! These functions are used for hashing, signature verification, and key recovery.
+//! These functions are used for hashing, signature verification, and key recovery. All bodies
+//! delegate to the canonical `neo3_crypto` implementations (`Crypto`, `Ed25519Crypto`,
+//! `Secp256k1Crypto`) so the SDK and the node cannot disagree on results.
 //!
 //! ## Features
 //!
@@ -14,13 +16,10 @@
 //! The following features were added in Neo 3.9:
 //! - SHA3-512 hash function (HF_Faun)
 //! - Blake2b-512 hash function (HF_Faun)
-//! - Ed25519 signature verification (HF_Echidna)
-//! - secp256k1 public key recovery (HF_Echidna)
+//! - Ed25519 signature verification (HF_Echidna, strict verification as the node)
+//! - secp256k1 public key recovery (HF_Echidna, C# `Crypto.ECRecover` semantics)
 
-use blake2::{Blake2b512, Digest as Blake2Digest};
-use ed25519_dalek::{Signature as Ed25519Signature, Verifier, VerifyingKey};
-use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey as K256VerifyingKey};
-use sha3::Sha3_512;
+use neo3_crypto::{Crypto, Ed25519Crypto, Secp256k1Crypto};
 
 /// Computes the SHA3-512 hash of the input data.
 ///
@@ -44,12 +43,10 @@ use sha3::Sha3_512;
 /// assert_eq!(hash.len(), 64);
 /// ```
 pub fn sha3_512(data: &[u8]) -> Vec<u8> {
-	let mut hasher = Sha3_512::new();
-	hasher.update(data);
-	hasher.finalize().to_vec()
+	Crypto::sha3_512(data).to_vec()
 }
 
-/// Computes the Blake2b-512 hash of the input data.
+/// Computes the Blake2b-512 hash of the input data (no salt).
 ///
 /// This function was added in Neo 3.9 (HF_Faun).
 ///
@@ -71,9 +68,7 @@ pub fn sha3_512(data: &[u8]) -> Vec<u8> {
 /// assert_eq!(hash.len(), 64);
 /// ```
 pub fn blake2b_512(data: &[u8]) -> Vec<u8> {
-	let mut hasher = Blake2b512::new();
-	hasher.update(data);
-	hasher.finalize().to_vec()
+	Crypto::blake2b(data).to_vec()
 }
 
 /// Verifies an Ed25519 signature.
@@ -101,28 +96,13 @@ pub fn blake2b_512(data: &[u8]) -> Vec<u8> {
 /// let is_valid = verify_with_ed25519(message, &pubkey, &signature);
 /// ```
 pub fn verify_with_ed25519(message: &[u8], pubkey: &[u8], signature: &[u8]) -> bool {
-	if pubkey.len() != 32 || signature.len() != 64 {
+	let (Ok(pubkey), Ok(signature)) =
+		(<[u8; 32]>::try_from(pubkey), <[u8; 64]>::try_from(signature))
+	else {
 		return false;
-	}
-
-	let pubkey_bytes: [u8; 32] = match pubkey.try_into() {
-		Ok(bytes) => bytes,
-		Err(_) => return false,
 	};
 
-	let signature_bytes: [u8; 64] = match signature.try_into() {
-		Ok(bytes) => bytes,
-		Err(_) => return false,
-	};
-
-	let verifying_key = match VerifyingKey::from_bytes(&pubkey_bytes) {
-		Ok(key) => key,
-		Err(_) => return false,
-	};
-
-	let sig = Ed25519Signature::from_bytes(&signature_bytes);
-
-	verifying_key.verify(message, &sig).is_ok()
+	Ed25519Crypto::verify(message, &signature, &pubkey).unwrap_or(false)
 }
 
 /// Recovers the public key from a secp256k1 ECDSA signature.
@@ -150,24 +130,10 @@ pub fn verify_with_ed25519(message: &[u8], pubkey: &[u8], signature: &[u8]) -> b
 /// }
 /// ```
 pub fn recover_secp256k1(message_hash: &[u8], signature: &[u8]) -> Option<Vec<u8>> {
-	if message_hash.len() != 32 || signature.len() != 65 {
-		return None;
-	}
-
-	// The signature format is: r (32 bytes) || s (32 bytes) || recovery_id (1 byte)
-	let sig_bytes: [u8; 64] = signature[..64].try_into().ok()?;
-	let recovery_byte = signature[64];
-
-	// Recovery ID should be 0, 1, 2, or 3
-	let recovery_id = RecoveryId::try_from(recovery_byte).ok()?;
-
-	let signature = K256Signature::from_bytes(&sig_bytes.into()).ok()?;
-
-	let recovered_key =
-		K256VerifyingKey::recover_from_prehash(message_hash, &signature, recovery_id).ok()?;
-
-	// Return the compressed public key (33 bytes)
-	Some(recovered_key.to_sec1_bytes().to_vec())
+	// C# `Crypto.ECRecover` semantics (Huyao): accepts 65-byte (r||s||v) or
+	// 64-byte EIP-2098 compact signatures, rejects zero/order-size R/S values,
+	// and returns the 33-byte compressed public key.
+	Secp256k1Crypto::recover_public_key(message_hash, signature).ok()
 }
 
 /// Trait extension to add new hash functions to byte slices.
