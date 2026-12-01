@@ -199,6 +199,7 @@ neo3-json = { package = "neo-json", git = "https://github.com/r3e-network/neo-rs
 neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-vm = { package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-protocol = { package = "neo-protocol", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-smart-contract = { package = "neo-smart-contract", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained

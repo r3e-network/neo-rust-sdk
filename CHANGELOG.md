@@ -69,6 +69,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 18 of the node-convergence campaign flips the NEF file
+  types to the canonical node types: `NefFile` and `MethodToken` are now
+  re-exports of `neo3_smart_contract` (pinned v0.23.0) instead of local
+  duplicates, with a new `NefFileExt` facade supplying the SDK-domain
+  helpers (`from_bytes` canonical parse, `try_to_array` with checksum
+  verification, `to_array` with checksum repair, `try_encode`).
+  Field shapes follow the node: `compiler`/`source` are plain `String`s,
+  `tokens` replaces `method_tokens`, `checksum` is a `u32` (the deploy
+  flow no longer byte-reverses 4 stored bytes), the magic is exported as
+  `NefFile::MAGIC`, and `MethodToken::new` enforces the C# method-name
+  rules (32-byte cap, no leading underscore) at construction.
+  The wire codec is the single canonical `Serializable` implementation:
+  bounds checks (64-byte compiler, 256-byte source, 128-token cap, script
+  bounded by the VM `MaxItemSize`) and the double-SHA256 checksum gate run
+  in the node's serialize/deserialize paths. Tests and the deploy
+  pipeline were ported to the canonical constructor and messages.
 - **Breaking**: wave 17 of the node-convergence campaign fixes the codec-root
   hash primitives to the node wire: the SDK `NeoSerializable` impls for
   `H160`/`H256` now write and read the canonical little-endian

@@ -2710,6 +2710,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastbloom"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef975e30683b2d965054bb0a836f8973857c4ebf6acf274fe46617cd285060d8"
+dependencies = [
+ "foldhash",
+ "libm",
+ "portable-atomic",
+ "siphasher",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4261,6 +4273,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-smart-contract"
+version = "0.23.0"
+source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
+dependencies = [
+ "dashmap",
+ "indexmap 2.8.0",
+ "neo-crypto",
+ "neo-io",
+ "neo-primitives",
+ "neo-protocol",
+ "neo-storage",
+ "neo-vm",
+ "num-bigint",
+ "num-traits",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
+name = "neo-storage"
+version = "0.23.0"
+source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
+dependencies = [
+ "fastbloom",
+ "hashbrown 0.14.5",
+ "lru",
+ "neo-io",
+ "neo-primitives",
+ "num-bigint",
+ "parking_lot",
+ "serde",
+ "smallvec",
+ "thiserror 2.0.20",
+ "tracing",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "neo-vm"
 version = "0.23.0"
 source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
@@ -4320,6 +4373,7 @@ dependencies = [
  "neo-json",
  "neo-primitives",
  "neo-protocol",
+ "neo-smart-contract",
  "neo-vm",
  "num-bigint",
  "num-traits",
@@ -7693,6 +7747,12 @@ dependencies = [
  "spki 0.7.3",
  "tls_codec",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

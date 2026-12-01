@@ -1133,14 +1133,14 @@ impl Neo {
 		use crate::neo_builder::{
 			AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
 		};
-		use crate::neo_types::{ContractManifest, NefFile, ScriptHashExtension};
+		use crate::neo_types::{ContractManifest, NefFile, NefFileExt, ScriptHashExtension};
 		use crate::neo_wallets::WalletTrait;
 
 		let max_attempts = self.config.retries.saturating_add(1);
 
 		let deployer_account = deployer.default_account().ok_or_else(no_default_account_error)?;
 
-		let nef_file = NefFile::deserialize(&nef).map_err(|e| NeoError::Validation {
+		let nef_file = NefFile::from_bytes(&nef).map_err(|e| NeoError::Validation {
 			message: format!("Invalid NEF file: {}", e),
 			field: "nef".to_string(),
 			value: None,
@@ -1169,20 +1169,9 @@ impl Neo {
 				.suggest("Check your contract compiler output"),
 		})?;
 
-		let nef_checksum = {
-			if nef_file.checksum.len() != 4 {
-				return Err(NeoError::Validation {
-					message: "NEF checksum length is invalid".to_string(),
-					field: "nef.checksum".to_string(),
-					value: None,
-					recovery: ErrorRecovery::new().suggest("Provide a valid NEF file"),
-				});
-			}
-			let mut arr = [0u8; 4];
-			arr.copy_from_slice(&nef_file.checksum);
-			arr.reverse();
-			u32::from_be_bytes(arr)
-		};
+		// The canonical `NefFile` stores the checksum as a `u32` value; the
+		// legacy SDK kept 4 little-endian bytes and byte-reversed them here.
+		let nef_checksum = nef_file.checksum;
 
 		let contract_script = ScriptBuilder::build_contract_script(
 			&deployer_account.get_script_hash(),

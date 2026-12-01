@@ -1,6 +1,5 @@
 use crate::{
-	Base64Encode, ContractParameterType, NNSName, NefFile, ValueExtension,
-	codec::NeoSerializable,
+	Base64Encode, ContractParameterType, NNSName, NefFile, NefFileExt, ValueExtension,
 	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	deserialize_map,
 	neo_contract::Role,
@@ -821,52 +820,41 @@ mod tests {
 	use primitive_types::{H160, H256};
 
 	use crate::{
-		NefFile, ValueExtension, crypto::Secp256r1PublicKey, neo_types::ContractParameterMap,
+		NefFile, NefFileExt, ValueExtension, crypto::Secp256r1PublicKey,
+		neo_types::ContractParameterMap,
 	};
 	use neo3::prelude::{ContractParameter, ContractParameterType};
 
 	#[test]
 	fn test_try_from_nef_file_ref_rejects_invalid_nef() {
-		let nef = NefFile::new(Some("x".repeat(65)), String::new(), vec![1, 2, 3], vec![0; 4]);
+		// The canonical codec rejects compilers longer than the 64-byte fixed
+		// field at serialization time (the constructor does not validate).
+		let mut nef = NefFile::new("x".repeat(65), vec![1, 2, 3]);
+		nef.update_checksum();
 
 		assert!(matches!(
 			ContractParameter::try_from_nef_file(&nef),
 			Err(crate::neo_types::TypeError::InvalidEncoding(message))
-				if message.contains("compiler")
+				if message.contains("Compiler")
 		));
 	}
 
 	#[test]
 	fn test_from_nef_file_ref_repairs_checksum_via_legacy_wrapper() {
-		let mut nef = NefFile::new(
-			Some("test-compiler".to_string()),
-			String::new(),
-			vec![0x11, 0x40],
-			vec![0; 4],
-		);
-		nef.checksum = vec![0; 4];
+		let mut stale = NefFile::new("test-compiler".to_string(), vec![0x11, 0x40]);
+		stale.checksum = 0;
 
-		let canonical_nef = NefFile::new(
-			Some("test-compiler".to_string()),
-			String::new(),
-			vec![0x11, 0x40],
-			vec![0; 4],
-		);
+		let repaired = NefFile::new("test-compiler".to_string(), vec![0x11, 0x40]);
 
 		assert_eq!(
-			ContractParameter::from(&nef),
-			ContractParameter::byte_array(canonical_nef.try_to_array().unwrap())
+			ContractParameter::from(&stale),
+			ContractParameter::byte_array(repaired.try_to_array().unwrap())
 		);
 	}
 
 	#[test]
 	fn test_try_from_nef_file_owned_matches_legacy_for_valid_nef() {
-		let nef = NefFile::new(
-			Some("test-compiler".to_string()),
-			String::new(),
-			vec![0x11, 0x40],
-			vec![0; 4],
-		);
+		let nef = NefFile::new("test-compiler".to_string(), vec![0x11, 0x40]);
 
 		assert_eq!(
 			ContractParameter::try_from_nef_file(&nef).unwrap(),

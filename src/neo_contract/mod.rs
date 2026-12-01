@@ -83,7 +83,7 @@
 //!
 //! ```no_run
 //! use neo3::neo_contract::ContractManagement;
-//! use neo3::neo_types::NefFile;
+//! use neo3::neo_types::{NefFile, NefFileExt};
 //! use neo3::neo_clients::{HttpProvider, RpcClient};
 //! use std::fs;
 //!
@@ -97,7 +97,7 @@
 //!     let manifest_bytes = fs::read("path/to/contract.manifest.json")?;
 //!
 //!     // Parse the NEF file
-//!     let nef = NefFile::deserialize(&nef_bytes)?;
+//!     let nef = NefFile::from_bytes(&nef_bytes)?;
 //!
 //!     // Create a native ContractManagement instance
 //!     let contract_mgmt = ContractManagement::new(Some(&client));

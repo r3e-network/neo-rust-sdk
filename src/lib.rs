@@ -532,6 +532,7 @@ pub use crate::neo_types::{
 	// NNS types
 	NNSName,
 	NefFile,
+	NefFileExt,
 	OpCode,
 	ParameterValue,
 	ScriptHash,

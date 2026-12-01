@@ -45,51 +45,6 @@ mod tests {
 
 	// Production-ready contract testing utilities
 
-	/// Creates a proper NEF file for testing
-	fn create_test_nef() -> NefFile {
-		// Create a simple script: PUSH1 RET
-		let script = vec![OpCode::PUSH1 as u8, OpCode::RET as u8];
-
-		// Use the encoder to create proper NEF format
-		use crate::codec::Encoder;
-		let mut writer = Encoder::new();
-
-		// Magic (4 bytes)
-		writer.write_u32(0x3346454E);
-
-		// Compiler (64 bytes, fixed string)
-		writer
-			.write_fixed_string(&Some("test-compiler".to_string()), 64)
-			.expect("Failed to write compiler");
-
-		// Source URL (var string) - empty
-		writer.write_var_string("");
-
-		// Reserved (1 byte)
-		writer.write_u8(0);
-
-		// Method tokens (var array) - empty
-		writer.write_var_int(0).expect("Failed to write method tokens count");
-
-		// Reserved (2 bytes)
-		writer.write_u16(0);
-
-		// Script (var bytes)
-		writer.write_var_bytes(&script).expect("Failed to write script");
-
-		// Professional checksum computation for NEF file integrity
-		let file_without_checksum = writer.to_bytes();
-
-		// Compute checksum (first 4 bytes of double SHA256)
-		use crate::crypto::HashableForVec;
-		let checksum = file_without_checksum.hash256();
-		writer.write_bytes(&checksum[..4]);
-
-		// Deserialize the properly formatted bytes
-		let file_bytes = writer.to_bytes();
-		NefFile::deserialize(&file_bytes).expect("Failed to create test NEF file")
-	}
-
 	/// Creates a proper contract manifest for testing
 	fn create_test_manifest() -> ContractManifest {
 		ContractManifest {
@@ -232,19 +187,15 @@ mod tests {
 
 	#[test]
 	fn test_nef_file_creation() {
-		// Create a simple valid NEF manually for testing
-		// Professional test validates that the API exists and verifies NEF structure
-		// This is acceptable for testing the production API structure
+		// The canonical node type owns the NEF format: magic constant plus the
+		// 64-byte compiler field (HEADER_SIZE = 4 + 64 in the legacy SDK).
+		use crate::neo_types::{NefFile, NefFileExt};
 
-		// Test that we can import and use the NefFile type
-		use crate::neo_types::NefFile;
-
-		// Simple test: verify the NEF constants exist
-		assert_eq!(NefFile::HEADER_SIZE, 68); // Magic (4) + Compiler (64)
-
-		// For comprehensive NEF file testing, production implementation uses proper NEF file constructor
-		// or sample NEF file bytes from the Neo ecosystem
-		println!("NEF file structure verified - API is ready for production use");
+		assert_eq!(NefFile::MAGIC, 0x3346_454E);
+		let nef =
+			NefFile::new("test-compiler".to_string(), vec![OpCode::PUSH1 as u8, OpCode::RET as u8]);
+		assert_eq!(nef.compiler, "test-compiler");
+		assert!(NefFile::from_bytes(&nef.try_to_array().unwrap()).is_ok());
 	}
 
 	#[test]

@@ -28,7 +28,7 @@ use crate::{
 
 use crate::{
 	Address, ContractManifest, ContractParameter, ContractState, InvocationResult,
-	NativeContractState, NefFile, StackItem, ValueExtension,
+	NativeContractState, NefFile, NefFileExt, StackItem, ValueExtension,
 	builder::{Signer, Transaction, TransactionSendToken},
 	config::NEOCONFIG,
 	neo_protocol::*,
@@ -1325,7 +1325,7 @@ mod tests {
 	}
 
 	fn encodable_test_nef() -> NefFile {
-		NefFile::new(Some("test-compiler".to_string()), "", vec![0x11, 0x40], vec![0; 4])
+		NefFile::new("test-compiler".to_string(), vec![0x11, 0x40])
 	}
 
 	#[tokio::test]
@@ -1333,7 +1333,7 @@ mod tests {
 		let provider = MockProvider::new();
 		let client = RpcClient::new(provider.clone());
 		let mut nef = encodable_test_nef();
-		nef.compiler = Some("x".repeat(65));
+		nef.compiler = "x".repeat(65);
 
 		let err = client
 			.create_contract_deployment_transaction(nef, ContractManifest::default(), vec![])
@@ -1348,7 +1348,7 @@ mod tests {
 		let provider = MockProvider::new();
 		let client = RpcClient::new(provider.clone());
 		let mut nef = encodable_test_nef();
-		nef.compiler = Some("x".repeat(65));
+		nef.compiler = "x".repeat(65);
 
 		let err = client
 			.create_contract_update_transaction(
