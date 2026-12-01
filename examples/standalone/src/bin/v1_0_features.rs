@@ -7,9 +7,13 @@
 //! - High-level SDK API
 
 use bip39::Language;
-use neo3::neo_builder::ScriptBuilder;
+use neo3::neo_builder::{
+	ContractParameter, ContractParameterExt, GAS_TOKEN_HASH, Signer, TransactionSigner,
+	WitnessScope,
+};
 use neo3::neo_clients::{HttpProvider, RpcClient};
 use neo3::neo_error::unified::NeoError as UnifiedNeoError;
+use neo3::neo_types::AddressExtension;
 #[cfg(feature = "ws")]
 use neo3::sdk::websocket::{SubscriptionType, WebSocketClient};
 use neo3::sdk::{Neo, hd_wallet::*, transaction_simulator::*};
@@ -133,39 +137,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Create transaction simulator
 	let mut simulator = TransactionSimulator::new(client.clone());
 
-	// Build a simple transfer script (example)
-	let script = ScriptBuilder::new()
-		.push_data(vec![0x01, 0x02, 0x03]) // Example script
-		.to_bytes();
+	// The account that sends the transfer: it signs the transaction with a
+	// CalledByEntry witness scope, so the fee is the one the node quotes for it.
+	let from_hash = address.address_to_script_hash()?;
+	let signer = Signer::TransactionSigner(
+		TransactionSigner::new(from_hash, WitnessScope::CALLED_BY_ENTRY)
+			.map_err(|e| format!("signer: {e}"))?,
+	);
 
-	// Simulate the transaction
-	let signers = vec![]; // Would include actual signers in real scenario
-	let simulation_result = simulator.simulate_script(&script, signers).await?;
+	// Simulate a GAS transfer of 0.5 GAS to a freshly derived account.
+	let recipient = hd_wallet.derive_account("m/44'/888'/0'/0/3")?;
+	let recipient_hash = recipient.get_address().address_to_script_hash()?;
+	let estimate = simulator
+		.estimate_gas(
+			&GAS_TOKEN_HASH,
+			"transfer",
+			&[
+				ContractParameter::h160(&from_hash),
+				ContractParameter::h160(&recipient_hash),
+				ContractParameter::integer(50_000_000u64.into()),
+			],
+			vec![signer],
+		)
+		.await?;
 
 	println!("   Simulation Results:");
-	println!("   - Success: {}", simulation_result.success);
-	println!("   - VM State: {:?}", simulation_result.vm_state);
-	println!("   - Gas Consumed: {} GAS", simulation_result.gas_consumed as f64 / 100_000_000.0);
-	println!("   - Total Fee: {} GAS", simulation_result.total_fee as f64 / 100_000_000.0);
+	println!("   - Gas Consumed: {} GAS", gas(estimate.gas_consumed));
+	println!("   - System Fee:   {} GAS", gas(estimate.system_fee));
+	println!("   - Network Fee:  {} GAS", gas(estimate.network_fee.unwrap_or(0)));
+	println!("   - Total Fee:    {} GAS", gas(estimate.total_fee.unwrap_or(0)));
 
-	// Display warnings if any
-	if !simulation_result.warnings.is_empty() {
+	// Display the warnings
+	if !estimate.warnings.is_empty() {
 		println!("\n   ⚠️ Warnings:");
-		for warning in &simulation_result.warnings {
+		for warning in &estimate.warnings {
 			println!("     - {:?}: {}", warning.level, warning.message);
 			if let Some(suggestion) = &warning.suggestion {
 				println!("       💡 {}", suggestion);
-			}
-		}
-	}
-
-	// Display optimization suggestions
-	if !simulation_result.suggestions.is_empty() {
-		println!("\n   💡 Optimization Suggestions:");
-		for suggestion in &simulation_result.suggestions {
-			println!("     - {}", suggestion.description);
-			if let Some(savings) = suggestion.gas_savings {
-				println!("       Potential savings: {} GAS", savings as f64 / 100_000_000.0);
 			}
 		}
 	}
@@ -230,4 +238,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\n🎉 Ready for production use!");
 
 	Ok(())
+}
+
+/// Format a GAS amount in base units (1e-8 GAS) as a decimal string.
+fn gas(base_units: u64) -> String {
+	DecimalAmount::try_from_raw(base_units.to_string(), 8)
+		.map(|amount| amount.to_fixed_string())
+		.unwrap_or_else(|_| base_units.to_string())
 }

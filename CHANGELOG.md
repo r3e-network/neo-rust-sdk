@@ -32,6 +32,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `deserialize_hardforks`, `neo_get_token_balances`/`neo_get_token_transfers` and
   the SDK-owned `Notification` struct.
 
+- **Breaking**: `TransactionSimulator` reports measured figures only.
+  `simulate_script` and `simulate_transaction` require at least one signer (its
+  scope decides what the script may do and what the fee is), the system fee is
+  exactly the gas the script consumed, the network fee is the node's
+  `calculatenetworkfee` quote for the unsigned transaction, `network_fee` and
+  `total_fee` are `Option<u64>` and `None` for a script that faults, and a fact
+  the node did not provide is reported in a warning instead of being filled in
+  (no diagnostics, a failed balance lookup, a signer whose verification script
+  is not held locally). The fee-coverage check reads every signer's GAS
+  balance; storage changes, the call tree and balance deltas come from the
+  invocation diagnostics and the NEP-17 `Transfer` notifications. **Fixes**:
+  `gasconsumed` is read in both forms nodes send (C# decimal text such as
+  `0.0984060`, Rust and Go integer base units) in `TransactionBuilder`,
+  `GasEstimator` and the simulator, so a fee is no longer mis-parsed against a
+  C# node, and `neo3 wallet simulate` requires `--signers` and prints the fees
+  and state changes.
+
 - **Breaking**: wave 24 of the node-convergence campaign replaces the SDK's
   `StackItem` enum with a re-export of the canonical `neo3_vm::StackValue` and
   adds the canonical `StackItemType` enum to the public surface. Variants are

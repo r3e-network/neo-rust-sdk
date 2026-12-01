@@ -21,6 +21,8 @@ use neo3::{
 };
 use std::path::PathBuf;
 
+use neo3::sdk::transaction_simulator::{StateChanges, TransactionSimulator};
+
 pub struct CliState {
 	pub wallet: Option<Wallet>,
 	pub wallet_path: Option<PathBuf>,
@@ -1592,18 +1594,76 @@ async fn handle_websocket_subscribe(
 // Transaction simulation implementation
 async fn handle_transaction_simulation(
 	script: String,
-	_signers: Vec<String>,
-	_detailed: bool,
+	signers: Vec<String>,
+	detailed: bool,
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	print_section_header("Transaction Simulation");
 
-	use neo3::sdk::transaction_simulator::TransactionSimulator;
+	use neo3::neo_builder::{Signer, TransactionSigner, WitnessScope};
+	use neo3::neo_types::{AddressExtension, ScriptHashExtension};
+
+	if signers.is_empty() {
+		return Err(CliError::InvalidInput(
+			"At least one --signers <address> is required: the fee is the one the node quotes for the given signers".to_string(),
+		));
+	}
+
+	// Each signer is an account that witnesses the transaction with a
+	// CalledByEntry scope, the scope a wallet uses for a plain transfer.
+	let signers = signers
+		.iter()
+		.map(|address| {
+			let hash = address.address_to_script_hash().map_err(|e| {
+				CliError::InvalidInput(format!("Invalid signer address {address}: {e}"))
+			})?;
+			TransactionSigner::new(hash, WitnessScope::CALLED_BY_ENTRY)
+				.map(Signer::TransactionSigner)
+				.map_err(|e| CliError::InvalidInput(format!("Invalid signer scope: {e}")))
+		})
+		.collect::<Result<Vec<_>, _>>()?;
 
 	let rpc_client = state.get_rpc_client()?;
 
 	// Create simulator
 	let mut simulator = TransactionSimulator::new(std::sync::Arc::new(rpc_client.clone()));
+
+	/// Format a GAS amount in base units (1e-8 GAS) as a decimal string.
+	fn gas(base_units: u64) -> String {
+		neo3::sdk::DecimalAmount::try_from_raw(base_units.to_string(), 8)
+			.map(|amount| amount.to_fixed_string())
+			.unwrap_or_else(|_| base_units.to_string())
+	}
+
+	/// Print the transfers, balance changes and storage entries the execution
+	/// would cause.
+	fn print_state_changes(changes: &StateChanges) {
+		println!("\n  Token transfers");
+		if changes.transfers.is_empty() {
+			println!("    none");
+		}
+		for transfer in &changes.transfers {
+			println!(
+				"    {} {} {} -> {}",
+				transfer.symbol, transfer.amount, transfer.from, transfer.to
+			);
+		}
+
+		println!("  Balance changes (base units)");
+		if changes.balances.is_empty() {
+			println!("    none");
+		}
+		for (address, balances) in &changes.balances {
+			for (token, delta) in balances {
+				println!("    {}: {} {}", address, delta, token.to_hex());
+			}
+		}
+
+		println!("  Storage changes: {}", changes.storage.len());
+		for (contract, calls) in &changes.invoked_contracts {
+			println!("  Contract {} entered {} time(s)", contract.to_hex(), calls);
+		}
+	}
 
 	// Parse script (hex or base64)
 	let script_bytes = if script.starts_with("0x") {
@@ -1616,13 +1676,10 @@ async fn handle_transaction_simulation(
 			.map_err(|e| CliError::InvalidInput(format!("Invalid base64 script: {}", e)))?
 	};
 
-	// Parse signers
-	let signer_list = Vec::new();
-
 	print_info("🔍 Simulating transaction...");
 
 	// Run simulation
-	match simulator.simulate_transaction(&script_bytes, signer_list).await {
+	match simulator.simulate_transaction(&script_bytes, signers).await {
 		Ok(result) => {
 			print_success("✅ Simulation completed successfully!");
 			println!();
@@ -1646,23 +1703,31 @@ async fn handle_transaction_simulation(
 
 			table.add_row(vec![
 				Cell::new("GAS Consumed"),
-				Cell::new(format!("{} GAS", result.gas_consumed)),
+				Cell::new(format!("{} GAS", gas(result.gas_consumed))),
 			]);
 
 			table.add_row(vec![
 				Cell::new("System Fee"),
-				Cell::new(format!("{} GAS", result.system_fee)),
+				Cell::new(format!("{} GAS", gas(result.system_fee))),
 			]);
 
-			table.add_row(vec![
-				Cell::new("Network Fee"),
-				Cell::new(format!("{} GAS", result.network_fee)),
-			]);
-
-			table.add_row(vec![
-				Cell::new("Total Fee"),
-				Cell::new(format!("{} GAS", result.total_fee)),
-			]);
+			// A faulted script has no quotable network fee: the transaction
+			// cannot be sent, so nothing is printed in its place.
+			if let Some(network_fee) = result.network_fee {
+				table.add_row(vec![
+					Cell::new("Network Fee"),
+					Cell::new(format!("{} GAS", gas(network_fee))),
+				]);
+				table.add_row(vec![
+					Cell::new("Total Fee"),
+					Cell::new(format!("{} GAS", gas(network_fee + result.system_fee))),
+				]);
+			} else {
+				table.add_row(vec![
+					Cell::new("Network Fee"),
+					Cell::new("not quotable: the script faulted"),
+				]);
+			}
 
 			if !result.notifications.is_empty() {
 				table.add_row(vec![
@@ -1673,6 +1738,19 @@ async fn handle_transaction_simulation(
 
 			println!("{}", table);
 
+			if let Some(exception) = &result.exception {
+				println!("  Exception: {}", exception);
+			}
+			for warning in &result.warnings {
+				println!("  [{:?}] {}", warning.level, warning.message);
+				if let Some(suggestion) = &warning.suggestion {
+					println!("    -> {}", suggestion);
+				}
+			}
+
+			if detailed {
+				print_state_changes(&result.state_changes);
+			}
 			// Detailed notifications are already printed above
 		},
 		Err(e) => {

@@ -48,10 +48,10 @@ use std::{
 	fmt::Debug,
 	hash::{Hash, Hasher},
 	iter::Iterator,
-	str::FromStr,
 };
 
 use crate::builder::SignerTrait;
+use crate::neo_builder::transaction::gas_estimator::parse_gas_consumed;
 use getset::{CopyGetters, Getters, MutGetters, Setters};
 use hex_literal::hex;
 use once_cell::sync::Lazy;
@@ -197,8 +197,9 @@ pub static GAS_TOKEN_HASH: Lazy<ScriptHash> = Lazy::new(|| {
 impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	// const GAS_TOKEN_HASH: ScriptHash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf").unwrap();
 	pub const BALANCE_OF_FUNCTION: &'static str = "balanceOf";
-	pub const DUMMY_PUB_KEY: &'static str =
-		"02ec143f00b88524caf36a0121c2de09eef0519ddbe1c710a00f0e2663201ee4c0";
+	/// A key that only lends a verification script of the right encoded shape to a
+	/// fee quote; it is not a trust root and signs nothing.
+	pub const DUMMY_PUB_KEY: &'static str = ESTIMATED_PUBLIC_KEY;
 
 	/// Creates a new `TransactionBuilder` instance with default values.
 	///
@@ -732,8 +733,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			// Otherwise, we continue with the transaction despite the fault
 		}
 
-		i64::from_str(&response.gas_consumed)
-			.map_err(|_| TransactionError::IllegalState("Failed to parse gas consumed".to_string()))
+		parse_gas_consumed(&response.gas_consumed)
 	}
 
 	async fn get_network_fee(&mut self) -> Result<i64, TransactionError> {
@@ -763,61 +763,10 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		let mut has_atleast_one_signing_account = false;
 
 		for signer in self.signers.iter() {
-			match signer {
-				Signer::ContractSigner(contract_signer) => {
-					// Create contract witness and add it to the transaction
-					let witness =
-						Witness::create_contract_witness(contract_signer.verify_params().to_vec())
-							.map_err(|e| {
-								TransactionError::IllegalState(format!(
-									"Failed to create contract witness: {}",
-									e
-								))
-							})?;
-					tx.add_witness(witness);
-				},
-				Signer::AccountSigner(account_signer) => {
-					// Get the account from AccountSigner
-					let account = account_signer.account();
-
-					// Use the actual verification script of the account if available
-					let verification_script = if let Some(vs) = account.verification_script() {
-						vs.clone()
-					} else if account.is_multi_sig() {
-						self.create_estimated_multi_sig_verification_script(account).map_err(
-							|e| {
-								TransactionError::IllegalState(format!(
-									"Failed to create multi-sig verification script: {}",
-									e
-								))
-							},
-						)?
-					} else {
-						// For single sig, if we don't have a verification script, try to derive from public key
-						if let Some(key_pair) = account.key_pair() {
-							VerificationScript::from_public_key(key_pair.public_key_ref())
-						} else {
-							// Use a deterministic verification script with the correct encoded size.
-							self.create_estimated_single_sig_verification_script().map_err(|e| {
-								TransactionError::IllegalState(format!(
-									"Failed to create single-sig verification script: {}",
-									e
-								))
-							})?
-						}
-					};
-
-					// Add a witness with an empty signature and the verification script
-					tx.add_witness(Witness::from_scripts(
-						vec![],
-						verification_script.script().to_vec(),
-					));
-					has_atleast_one_signing_account = true;
-				},
-				// If there's a case for TransactionSigner, it can be handled here if necessary.
-				_ => {
-					// Handle any other cases, if necessary (like TransactionSigner)
-				},
+			let witness = fee_estimate_witness(signer)?;
+			tx.add_witness(witness.into_witness());
+			if Self::is_account_signer(signer) {
+				has_atleast_one_signing_account = true;
 			}
 		}
 		if !has_atleast_one_signing_account {
@@ -869,55 +818,154 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		}
 		Err(TransactionError::InvalidSender)
 	}
+}
 
-	fn create_estimated_single_sig_verification_script(
-		&self,
-	) -> Result<VerificationScript, TransactionError> {
-		let estimated_public_key = Secp256r1PublicKey::from_encoded(Self::DUMMY_PUB_KEY)
-			.ok_or_else(|| {
-				TransactionError::IllegalState("Failed to create estimated public key".to_string())
-			})?;
-		Ok(VerificationScript::from_public_key(&estimated_public_key))
+/// A public key of the standard 33-byte compressed form. It only lends a
+/// verification script of the right encoded shape to a fee quote; it is never a
+/// trust root and signs nothing.
+const ESTIMATED_PUBLIC_KEY: &str =
+	"02ec143f00b88524caf36a0121c2de09eef0519ddbe1c710a00f0e2663201ee4c0";
+static SIZING_PUBLIC_KEY: Lazy<Secp256r1PublicKey> = Lazy::new(|| {
+	Secp256r1PublicKey::from_encoded(ESTIMATED_PUBLIC_KEY)
+		.expect("ESTIMATED_PUBLIC_KEY is a valid encoded public key")
+});
+
+/// The witness an unsigned transaction carries for one signer when the node
+/// prices it with `calculatenetworkfee`.
+#[derive(Debug, Clone)]
+pub(crate) enum PricedWitness {
+	/// The signer's own verification script. The quoted fee is the one the signed
+	/// transaction pays.
+	Actual(Witness),
+	/// A standard single-signature script, or a multi-sig script of the account's
+	/// own participant count and threshold, built for a signer whose real
+	/// verification script is not held locally. The fee is exact for an account
+	/// verified by such a script, and differs for a signer verified by any other
+	/// script.
+	StandardSize(Witness),
+}
+
+impl PricedWitness {
+	/// Whether the witness is the signer's own verification script.
+	pub(crate) fn is_actual(&self) -> bool {
+		matches!(self, PricedWitness::Actual(_))
 	}
 
-	fn create_estimated_multi_sig_verification_script(
-		&self,
-		account: &Account,
-	) -> Result<VerificationScript, TransactionError> {
-		// Get the number of participants first to allocate capacity
-		let nr_of_participants = account.get_nr_of_participants().map_err(|e| {
-			TransactionError::IllegalState(format!("Failed to get number of participants: {}", e))
-		})?;
-
-		let mut pub_keys: Vec<Secp256r1PublicKey> = Vec::with_capacity(nr_of_participants as usize);
-
-		for _ in 0..nr_of_participants {
-			let estimated_public_key = Secp256r1PublicKey::from_encoded(Self::DUMMY_PUB_KEY)
-				.ok_or_else(|| {
-					TransactionError::IllegalState(
-						"Failed to create estimated public key".to_string(),
-					)
-				})?;
-			pub_keys.push(estimated_public_key);
+	/// The witness to attach to the unsigned transaction.
+	pub(crate) fn into_witness(self) -> Witness {
+		match self {
+			PricedWitness::Actual(witness) | PricedWitness::StandardSize(witness) => witness,
 		}
-
-		// Get the signing threshold
-		let threshold_value = account.get_signing_threshold().map_err(|e| {
-			TransactionError::IllegalState(format!("Failed to get signing threshold: {}", e))
-		})?;
-		let signing_threshold = u8::try_from(threshold_value).map_err(|_| {
-			TransactionError::IllegalState(
-				"Signing threshold value out of range for u8".to_string(),
-			)
-		})?;
-
-		// Create and return the VerificationScript with the pub_keys and signing threshold
-		// This method returns a VerificationScript directly, not a Result
-		let script = VerificationScript::from_multi_sig(&mut pub_keys[..], signing_threshold);
-
-		Ok(script)
 	}
+}
 
+/// The standard single-signature witness for a signer with no local key
+/// material: an empty invocation script and the verification script of
+/// [`SIZING_PUBLIC_KEY`].
+fn standard_signature_witness() -> Witness {
+	Witness::from_scripts(
+		vec![],
+		VerificationScript::from_public_key(&SIZING_PUBLIC_KEY).script().to_vec(),
+	)
+}
+
+/// The multi-sig verification script of `account`, built from
+/// participant-count many keys of the standard encoded shape. The network fee
+/// depends on the participant count and the threshold, which are the account's
+/// own, not on which keys take part.
+fn standard_size_multi_sig_verification_script(
+	account: &Account,
+) -> Result<VerificationScript, TransactionError> {
+	let nr_of_participants = account.get_nr_of_participants().map_err(|err| {
+		TransactionError::IllegalState(format!("Failed to get number of participants: {err}"))
+	})?;
+
+	// A multi-sig verification script spends 34 bytes per key and no witness
+	// script may exceed MAX_WITNESS_SCRIPT_SIZE. A larger participant count
+	// cannot describe an account the chain accepts, so it must not drive an
+	// allocation.
+	const BYTES_PER_KEY: usize = 34;
+	const SCRIPT_OVERHEAD: usize = 8;
+	let max_participants =
+		(NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize - SCRIPT_OVERHEAD) / BYTES_PER_KEY;
+	if nr_of_participants as usize > max_participants {
+		return Err(TransactionError::IllegalState(format!(
+			"Account has {} multi-sig participants; a verification script holds at most {}",
+			nr_of_participants, max_participants
+		)));
+	}
+	let threshold_value = account.get_signing_threshold().map_err(|err| {
+		TransactionError::IllegalState(format!("Failed to get signing threshold: {err}"))
+	})?;
+	let signing_threshold = u8::try_from(threshold_value).map_err(|_| {
+		TransactionError::IllegalState("Signing threshold value out of range for u8".to_string())
+	})?;
+
+	let mut pub_keys: Vec<Secp256r1PublicKey> =
+		std::iter::repeat_with(|| SIZING_PUBLIC_KEY.clone())
+			.take(nr_of_participants as usize)
+			.collect();
+	Ok(VerificationScript::from_multi_sig(&mut pub_keys[..], signing_threshold))
+}
+
+/// The witness an unsigned transaction carries for `signer` when the node
+/// prices it with `calculatenetworkfee`.
+///
+/// The network fee includes the verification cost of every witness, so the priced
+/// transaction carries one witness per signer. A contract signer contributes the
+/// verification script derived from its parameters. An account contributes its
+/// own verification script, or the script of its key. When neither is held, the
+/// witness is a [`PricedWitness::StandardSize`]: the multi-sig script of the
+/// account's participant count and threshold, or a standard single-signature
+/// script for an account or transaction signer without that information.
+pub(crate) fn fee_estimate_witness(signer: &Signer) -> Result<PricedWitness, TransactionError> {
+	match signer {
+		Signer::ContractSigner(contract_signer) => {
+			let witness =
+				Witness::create_contract_witness(contract_signer.verify_params().to_vec())
+					.map_err(|err| {
+						TransactionError::IllegalState(format!(
+							"Failed to create contract witness: {err}"
+						))
+					})?;
+			Ok(PricedWitness::Actual(witness))
+		},
+		Signer::AccountSigner(account_signer) => {
+			let account = account_signer.account();
+			if let Some(script) = account.verification_script() {
+				return Ok(PricedWitness::Actual(Witness::from_scripts(
+					vec![],
+					script.script().to_vec(),
+				)));
+			}
+			if let Some(key_pair) = account.key_pair() {
+				return Ok(PricedWitness::Actual(Witness::from_scripts(
+					vec![],
+					VerificationScript::from_public_key(key_pair.public_key_ref())
+						.script()
+						.to_vec(),
+				)));
+			}
+			let script = if account.is_multi_sig() {
+				standard_size_multi_sig_verification_script(account).map_err(|err| {
+					TransactionError::IllegalState(format!(
+						"Failed to create multi-sig verification script: {err}"
+					))
+				})?
+			} else {
+				return Ok(PricedWitness::StandardSize(standard_signature_witness()));
+			};
+			Ok(PricedWitness::StandardSize(Witness::from_scripts(vec![], script.script().to_vec())))
+		},
+		// A transaction signer carries no account to derive a verification
+		// script from, so it is priced as a standard single-signature account.
+		Signer::TransactionSigner(_) => {
+			Ok(PricedWitness::StandardSize(standard_signature_witness()))
+		},
+	}
+}
+
+impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	fn is_account_signer(signer: &Signer) -> bool {
 		signer.get_type() == SignerType::AccountSigner
 	}

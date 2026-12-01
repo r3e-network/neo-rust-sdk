@@ -1,7 +1,43 @@
 use crate::{
 	neo_builder::{Signer, TransactionError, transaction::TransactionBuilder},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError},
+	sdk::DecimalAmount,
 };
+
+/// Decimal places of the GAS token.
+const GAS_DECIMALS: u8 = 8;
+
+/// Convert a node's `gasconsumed` text into GAS base units.
+///
+/// Nodes quote the field in two forms: as an integer number of base units (the
+/// Rust and Go nodes, for example `"984030"`) and as decimal GAS text (C#
+/// nodes, for example `"0.0098403"`). A value with a decimal point is GAS
+/// text and is converted with exact decimal math; any other value is already
+/// in base units.
+///
+/// # Errors
+///
+/// Returns [`TransactionError::IllegalState`] when the text is neither form or
+/// does not fit an `i64`.
+pub fn parse_gas_consumed(gas_consumed: &str) -> Result<i64, TransactionError> {
+	let text = gas_consumed.trim();
+	let invalid =
+		|| TransactionError::IllegalState(format!("Failed to parse gas consumed: {gas_consumed}"));
+	// Execution never yields gas back, so a negative figure is a malformed answer.
+	if text.starts_with('-') {
+		return Err(invalid());
+	}
+
+	let base_units = if text.contains('.') {
+		DecimalAmount::parse(text, GAS_DECIMALS)
+			.map_err(|_| invalid())?
+			.raw()
+			.to_string()
+	} else {
+		text.to_string()
+	};
+	base_units.parse::<i64>().map_err(|_| invalid())
+}
 
 /// Enhanced gas estimation utilities for Neo N3 transactions
 pub struct GasEstimator;
@@ -46,9 +82,7 @@ impl GasEstimator {
 		}
 
 		// Parse and return gas consumed
-		let gas_consumed = result.gas_consumed.parse::<i64>().map_err(|_| {
-			TransactionError::IllegalState("Failed to parse gas consumed".to_string())
-		})?;
+		let gas_consumed = parse_gas_consumed(&result.gas_consumed)?;
 
 		Ok(gas_consumed)
 	}
@@ -196,6 +230,22 @@ mod tests {
 	use crate::neo_clients::{HttpProvider, MockClient};
 	use std::sync::Arc;
 	use tokio::sync::Mutex;
+
+	#[test]
+	fn test_parse_gas_consumed_reads_both_node_formats() {
+		// Rust and Go nodes quote integer base units.
+		assert_eq!(parse_gas_consumed("984030").unwrap(), 984_030);
+		// C# nodes quote decimal GAS text.
+		assert_eq!(parse_gas_consumed("0.0098403").unwrap(), 984_030);
+		assert_eq!(parse_gas_consumed("1.0000000").unwrap(), 100_000_000);
+		assert_eq!(parse_gas_consumed(" 0.000001 ").unwrap(), 100);
+
+		// Anything else is rejected rather than guessed.
+		assert!(parse_gas_consumed("0.000000001").is_err());
+		assert!(parse_gas_consumed("").is_err());
+		assert!(parse_gas_consumed("abc").is_err());
+		assert!(parse_gas_consumed("-1").is_err());
+	}
 
 	#[test]
 	fn test_calculate_estimation_accuracy() {

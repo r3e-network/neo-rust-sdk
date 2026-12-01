@@ -8,6 +8,7 @@ pub use neo3_primitives::OracleResponseCode;
 pub use signers::*;
 pub use transaction::*;
 pub use transaction_attribute::*;
+pub(crate) use transaction_builder::fee_estimate_witness;
 pub use transaction_builder::*;
 pub use transaction_error::*;
 pub use transaction_send_token::*;
