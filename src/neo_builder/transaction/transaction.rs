@@ -14,13 +14,15 @@ use crate::{
 		BuilderError, Signer, TransactionAttribute, TransactionAttributeExt, TransactionError,
 		Witness, WitnessExt,
 	},
-	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
+	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
 	crypto::HashableForVec,
-	neo_clients::{APITrait, HttpProvider, JsonRpcProvider, RpcClient},
+	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_protocol::{ApplicationLog, RawTransaction},
 	neo_types::NameOrAddress,
 };
+use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_protocol::payloads::Transaction as CanonicalTransaction;
 
 /// A Neo N3 blockchain transaction.
 ///
@@ -235,7 +237,6 @@ impl<'a, P: JsonRpcProvider + 'static> Hash for Transaction<'a, P> {
 }
 
 impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
-	const HEADER_SIZE: usize = 25;
 	pub fn new() -> Self {
 		Self::default()
 	}
@@ -280,56 +281,28 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 		self.get_tx_id()
 	}
 
+	/// Encodes the unsigned transaction through the canonical wire codec
+	/// (`neo3_protocol::payloads::Transaction::serialize_unsigned`).
 	fn serialize_without_witnesses(&self, writer: &mut Encoder) {
-		writer.write_u8(self.version);
-		writer.write_u32(self.nonce);
-		writer.write_i64(self.sys_fee);
-		writer.write_i64(self.net_fee);
-		writer.write_u32(self.valid_until_block);
-		if let Err(e) = writer.write_serializable_variable_list(&self.signers) {
-			tracing::warn!(error = %e, "Failed to encode transaction signers");
+		let mut binary_writer = BinaryWriter::new();
+		if let Err(err) = self.to_canonical().serialize_unsigned(&mut binary_writer) {
+			tracing::warn!(error = %err, "Failed to encode transaction");
 		}
-		if let Err(e) = writer.write_serializable_variable_list(&self.attributes) {
-			tracing::warn!(error = %e, "Failed to encode transaction attributes");
-		}
-		if let Err(e) = writer.write_var_bytes(&self.script) {
-			tracing::warn!(error = %e, "Failed to encode transaction script");
-		}
+		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	fn try_serialize_without_witnesses(
 		&self,
 		writer: &mut Encoder,
 	) -> Result<(), TransactionError> {
-		writer.write_u8(self.version);
-		writer.write_u32(self.nonce);
-		writer.write_i64(self.sys_fee);
-		writer.write_i64(self.net_fee);
-		writer.write_u32(self.valid_until_block);
-		writer.write_var_int(self.signers.len() as i64).map_err(|e| {
+		let mut binary_writer = BinaryWriter::new();
+		self.to_canonical().serialize_unsigned(&mut binary_writer).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
-				"Failed to encode transaction signers length: {}",
-				e
+				"Failed to encode transaction: {}",
+				err
 			))
 		})?;
-		for signer in &self.signers {
-			signer.try_encode(writer)?;
-		}
-		writer.write_var_int(self.attributes.len() as i64).map_err(|e| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to encode transaction attributes length: {}",
-				e
-			))
-		})?;
-		for attribute in &self.attributes {
-			attribute.try_encode(writer)?;
-		}
-		writer.write_var_bytes(&self.script).map_err(|e| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to encode transaction script: {}",
-				e
-			))
-		})?;
+		writer.write_bytes(&binary_writer.into_bytes());
 		Ok(())
 	}
 
@@ -360,6 +333,45 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
 		Ok(writer.to_bytes())
+	}
+
+	/// Converts the transaction into the canonical node payload. The RPC
+	/// client reference, the RPC `size` field and the send-time block count
+	/// are not part of the wire form and are dropped.
+	#[must_use]
+	pub fn to_canonical(&self) -> CanonicalTransaction {
+		let mut canonical = CanonicalTransaction::new();
+		canonical.set_version(self.version);
+		canonical.set_nonce(self.nonce);
+		canonical.set_system_fee(self.sys_fee);
+		canonical.set_network_fee(self.net_fee);
+		canonical.set_valid_until_block(self.valid_until_block);
+		canonical.set_signers(self.signers.iter().map(Signer::to_canonical).collect());
+		canonical.set_attributes(self.attributes.clone());
+		canonical.set_script(self.script.to_vec());
+		canonical.set_witnesses(self.witnesses.clone());
+		canonical
+	}
+
+	/// Restores an SDK transaction from the canonical node payload (the
+	/// inverse of the canonical conversion); the network client is left
+	/// unset.
+	#[must_use]
+	fn from_canonical(canonical: CanonicalTransaction) -> Self {
+		Self {
+			network: None,
+			version: canonical.version(),
+			nonce: canonical.nonce(),
+			valid_until_block: canonical.valid_until_block(),
+			size: 0,
+			sys_fee: canonical.system_fee(),
+			net_fee: canonical.network_fee(),
+			signers: canonical.signers().iter().cloned().map(Signer::from_canonical).collect(),
+			attributes: canonical.attributes().to_vec(),
+			script: canonical.script().to_vec(),
+			witnesses: canonical.witnesses().to_vec(),
+			block_count_when_sent: None,
+		}
 	}
 
 	/// Sends the transaction to the Neo N3 network.
@@ -752,11 +764,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoSerializable for Transaction<'a, P> {
 	type Error = TransactionError;
 
 	fn size(&self) -> usize {
-		Transaction::<HttpProvider>::HEADER_SIZE
-			+ self.signers.var_size()
-			+ self.attributes.var_size()
-			+ self.script.var_size()
-			+ self.witnesses.var_size()
+		Serializable::size(&self.to_canonical())
 	}
 
 	fn encode(&self, writer: &mut Encoder) {
@@ -770,63 +778,26 @@ impl<'a, P: JsonRpcProvider + 'static> NeoSerializable for Transaction<'a, P> {
 	where
 		Self: Sized,
 	{
-		let start = *reader.pointer();
-
-		let version = reader.read_u8_safe()?;
-		let nonce = reader.read_u32().map_err(|e| {
-			TransactionError::TransactionConfiguration(format!("Failed to read nonce: {}", e))
-		})?;
-		let system_fee = reader.read_i64().map_err(|e| {
-			TransactionError::TransactionConfiguration(format!("Failed to read system fee: {}", e))
-		})?;
-		let network_fee = reader.read_i64().map_err(|e| {
-			TransactionError::TransactionConfiguration(format!("Failed to read network fee: {}", e))
-		})?;
-		let valid_until_block = reader.read_u32().map_err(|e| {
+		let mut peek = reader.clone();
+		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
-				"Failed to read valid until block: {}",
-				e
+				"Failed to read transaction: {}",
+				err
 			))
 		})?;
-
-		// Read signers
-		let signers: Vec<Signer> = reader
-			.read_serializable_list_bounded::<Signer>(NeoConstants::MAX_SIGNER_SUBITEMS as usize)?;
-
-		// Read attributes
-		let attributes: Vec<TransactionAttribute> = reader
-			.read_serializable_list_bounded::<TransactionAttribute>(
-				NeoConstants::MAX_TRANSACTION_ATTRIBUTES as usize,
-			)?;
-
-		let script = reader.read_var_bytes_bounded(NeoConstants::MAX_TRANSACTION_SIZE as usize)?;
-
-		let mut witnesses = vec![];
-		if reader.available() > 0 {
-			witnesses.append(&mut reader.read_serializable_list_bounded::<Witness>(signers.len())?);
-		}
-
-		let end = *reader.pointer();
-		let tx_len = end.checked_sub(start).ok_or(TransactionError::InvalidTransaction)?;
-		if tx_len > NeoConstants::MAX_TRANSACTION_SIZE as usize {
-			return Err(TransactionError::TxTooLarge);
-		}
-
-		Ok(Self {
-			network: None,
-			version,
-			nonce,
-			valid_until_block,
-			size: 0,
-			sys_fee: system_fee,
-			net_fee: network_fee,
-			signers,
-			attributes,
-			script,
-			witnesses,
-			// block_time: None,
-			block_count_when_sent: None,
-		})
+		let mut memory_reader = MemoryReader::new(&bytes);
+		let canonical = <CanonicalTransaction as Serializable>::deserialize(&mut memory_reader)
+			.map_err(|err| {
+				TransactionError::TransactionConfiguration(format!("Invalid transaction: {}", err))
+			})?;
+		let consumed = bytes.len() - memory_reader.remaining();
+		reader.read_bytes(consumed).map_err(|err| {
+			TransactionError::TransactionConfiguration(format!(
+				"Failed to consume transaction: {}",
+				err
+			))
+		})?;
+		Ok(Self::from_canonical(canonical))
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -946,10 +917,12 @@ mod tests {
 
 		let tx = transaction_with_signer(signer.into());
 
+		// The canonical codec rejects counts above `MAX_SIGNER_SUBITEMS`; its
+		// bounds message differs from the legacy SDK text.
 		assert!(matches!(
 			tx.try_to_array(),
 			Err(TransactionError::TransactionConfiguration(message))
-				if message.contains("allowed contracts")
+				if message.contains("Allowed contracts")
 		));
 	}
 
@@ -1015,10 +988,12 @@ mod tests {
 		tx.network = Some(client);
 		tx.witnesses = vec![Witness::default()];
 
+		// The canonical codec rejects counts above `MAX_SIGNER_SUBITEMS`; its
+		// bounds message differs from the legacy SDK text.
 		assert!(matches!(
 			tx.send_tx().await,
 			Err(TransactionError::TransactionConfiguration(message))
-				if message.contains("allowed contracts")
+				if message.contains("Allowed contracts")
 		));
 	}
 

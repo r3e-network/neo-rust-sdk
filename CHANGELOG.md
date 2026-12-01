@@ -69,6 +69,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 16 of the node-convergence campaign delegates the
+  transaction wire codec to the canonical
+  `neo3_protocol::payloads::Transaction`: the SDK `Transaction` gained
+  `to_canonical()` (and the `Signer` enum matching wave 14's
+  `to_canonical`/`from_canonical` bridges), and the unsigned encode
+  (`serialize_without_witnesses`/`try_serialize_without_witnesses`),
+  `NeoSerializable::size` and `decode` now delegate exclusively to the
+  canonical `serialize_unsigned`/`Serializable` codec via the SDK encoder
+  bridge — the hand-rolled field-by-field decoder (per-field reads, the
+  duplicated bounded-list/bytes readers) and the SDK `HEADER_SIZE`
+  arithmetic were deleted. Canonical structural validation now applies in
+  both directions: version must be 0, fees non-negative, script non-empty
+  and bounded by `u16::MAX` (the SDK decoder previously used
+  `MAX_TRANSACTION_SIZE` as the script bound instead), signer/attribute
+  bounds and duplicate rejection, and the `MAX_TRANSACTION_SIZE` cap once
+  witnesses are read. Decode failures surface the canonical codec's errors
+  (wrapped in `TransactionError::TransactionConfiguration`); signer-subitem
+  encode rejections now carry the canonical "Allowed contracts" bounds text
+  instead of the legacy casing. Encode-side ergonomics are unchanged: the
+  per-witness `MAX_TRANSACTION_SIZE` invocation-script guard
+  (`BuilderError::InvalidScript` mapping) stays SDK-side in `try_encode`,
+  and RPC JSON DTOs are untouched.
 - **Breaking**: wave 15 of the node-convergence campaign delegates the
   witness-rule binary codec to the node: the SDK's hand-rolled
   `NeoSerializable` wire bodies for the canonical `WitnessCondition` and

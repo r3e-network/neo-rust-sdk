@@ -154,7 +154,7 @@ impl TransactionSigner {
 	/// Restores an SDK signer from the canonical node payload (the inverse
 	/// of [`TransactionSigner::to_canonical`]).
 	#[must_use]
-	fn from_canonical(signer: CanonicalSigner) -> Self {
+	pub(crate) fn from_canonical(signer: CanonicalSigner) -> Self {
 		Self {
 			account: script_hash_from_uint160(&signer.account),
 			scope: signer.scopes,

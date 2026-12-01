@@ -18,6 +18,8 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize, Serializer};
 use std::hash::{Hash, Hasher};
 
+use neo3_protocol::payloads::Signer as CanonicalSigner;
+
 /// Represents the type of signer in the NEO blockchain.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SignerType {
@@ -328,6 +330,25 @@ impl Signer {
 	pub fn from_bytes(data: &[u8]) -> Result<Signer, TransactionError> {
 		let mut reader = Decoder::new(data);
 		Signer::decode(&mut reader)
+	}
+
+	/// Converts this signer into the canonical node payload. SDK-side extras
+	/// (`AccountSigner`'s wallet account, `ContractSigner`'s verify params)
+	/// are not part of the wire form and are dropped.
+	#[must_use]
+	pub fn to_canonical(&self) -> CanonicalSigner {
+		match self {
+			Signer::AccountSigner(account_signer) => account_signer.to_canonical(),
+			Signer::ContractSigner(contract_signer) => contract_signer.to_canonical(),
+			Signer::TransactionSigner(transaction_signer) => transaction_signer.to_canonical(),
+		}
+	}
+
+	/// Restores the wire data of a canonical node payload as a
+	/// `TransactionSigner` variant (wire data carries no SDK-side extras).
+	#[must_use]
+	pub fn from_canonical(signer: CanonicalSigner) -> Signer {
+		Signer::TransactionSigner(TransactionSigner::from_canonical(signer))
 	}
 
 	/// Returns the type of the signer.
