@@ -498,8 +498,8 @@ impl NEP2 {
 		// Calculate the Neo address
 		let addr = public_key_to_address(&public_key);
 
-		// Double SHA-256 hash the address
-		let hash = addr.as_bytes().hash256().hash256();
+		// Double SHA-256 hash the address (canonical `hash256`).
+		let hash = addr.as_bytes().double_sha256();
 
 		// Return the first 4 bytes
 		let mut result = [0u8; 4];

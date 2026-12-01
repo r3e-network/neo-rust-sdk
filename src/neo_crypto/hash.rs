@@ -1,7 +1,10 @@
 use neo3_crypto::{Base58, Bip32Crypto, Crypto, Hex};
 
 pub trait HashableForVec {
-	fn hash256(&self) -> Vec<u8>;
+	/// Single SHA256 digest, matching the canonical `Crypto::sha256`.
+	fn sha256(&self) -> Vec<u8>;
+	/// Double SHA256 digest, matching the canonical `Crypto::hash256` used
+	/// for node-protocol checksums and hashes.
 	fn double_sha256(&self) -> Vec<u8>;
 	fn ripemd160(&self) -> Vec<u8>;
 	fn sha256_ripemd160(&self) -> Vec<u8>;
@@ -9,7 +12,7 @@ pub trait HashableForVec {
 }
 
 impl HashableForVec for [u8] {
-	fn hash256(&self) -> Vec<u8> {
+	fn sha256(&self) -> Vec<u8> {
 		Crypto::sha256(self).to_vec()
 	}
 
@@ -37,8 +40,8 @@ impl HashableForVec for [u8] {
 }
 
 impl HashableForVec for Vec<u8> {
-	fn hash256(&self) -> Vec<u8> {
-		self.as_slice().hash256()
+	fn sha256(&self) -> Vec<u8> {
+		self.as_slice().sha256()
 	}
 
 	fn double_sha256(&self) -> Vec<u8> {
@@ -63,7 +66,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 pub trait HashableForString {
-	fn hash256(&self) -> String;
+	fn sha256(&self) -> String;
 	fn ripemd160(&self) -> String;
 	fn sha256_ripemd160(&self) -> String;
 	fn hmac_sha512(&self, key: &str) -> String;
@@ -71,8 +74,8 @@ pub trait HashableForString {
 }
 
 impl HashableForString for String {
-	fn hash256(&self) -> String {
-		hex_encode(&self.as_bytes().hash256())
+	fn sha256(&self) -> String {
+		hex_encode(&self.as_bytes().sha256())
 	}
 
 	fn ripemd160(&self) -> String {
@@ -97,18 +100,18 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn test_hash256_for_bytes() {
+	fn test_sha256_for_bytes() {
 		let data = b"hello world";
 		let expected = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
-		let result = data.hash256();
+		let result = data.sha256();
 		assert_eq!(hex_encode(&result), expected);
 	}
 
 	#[test]
-	fn test_hash256_for_string() {
+	fn test_sha256_for_string() {
 		let data = String::from("hello world");
 		let expected = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
-		assert_eq!(data.hash256(), expected);
+		assert_eq!(data.sha256(), expected);
 	}
 
 	#[test]

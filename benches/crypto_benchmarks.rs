@@ -71,7 +71,7 @@ fn bench_key_generation(c: &mut Criterion) {
 fn bench_signing(c: &mut Criterion) {
 	let key_pair = KeyPair::new_random();
 	let message = b"Neo N3 signing benchmark payload - deterministic content.";
-	let message_hash = message.hash256();
+	let message_hash = message.sha256();
 
 	let mut group = micro_group(c, "crypto/sign");
 	group.bench_function("ecdsa_sign_prehash", |b| {
@@ -88,7 +88,7 @@ fn bench_signing(c: &mut Criterion) {
 fn bench_verification(c: &mut Criterion) {
 	let key_pair = KeyPair::new_random();
 	let message = b"Neo N3 signing benchmark payload - deterministic content.";
-	let message_hash = message.hash256();
+	let message_hash = message.sha256();
 	let signature = key_pair.private_key_ref().unwrap().sign_prehash(&message_hash).unwrap();
 
 	let mut group = micro_group(c, "crypto/verify");
@@ -113,7 +113,7 @@ fn bench_hashing(c: &mut Criterion) {
 		let data = vec![0u8; size];
 		group.throughput(Throughput::Bytes(size as u64));
 		group.bench_with_input(BenchmarkId::from_parameter(size), &data, |b, data| {
-			b.iter(|| std::hint::black_box(data.hash256()))
+			b.iter(|| std::hint::black_box(data.sha256()))
 		});
 	}
 	group.finish();

@@ -74,7 +74,7 @@ fn bench_sign_pipeline(c: &mut Criterion) {
 
 	group.bench_function("full_roundtrip", |b| {
 		b.iter(|| {
-			let hash = std::hint::black_box(payload).hash256();
+			let hash = std::hint::black_box(payload).sha256();
 			let sig = key_pair.private_key_ref().unwrap().sign_prehash(&hash).unwrap();
 			let ok = key_pair.public_key_ref().verify(&hash, &sig).is_ok();
 			std::hint::black_box(ok)
@@ -104,7 +104,7 @@ fn bench_serialization(c: &mut Criterion) {
 			|b, &elements| {
 				b.iter(|| {
 					let bytes = build_script(std::hint::black_box(elements));
-					std::hint::black_box(bytes.hash256())
+					std::hint::black_box(bytes.sha256())
 				})
 			},
 		);
@@ -136,7 +136,7 @@ fn bench_batch_signing(c: &mut Criterion) {
 	for batch in [8u64, 32, 64, 256] {
 		// Pre-compute the digests so we measure signing, not hashing.
 		let digests: Vec<Vec<u8>> = (0..batch)
-			.map(|i| format!("neo-batch-message-{i}").into_bytes().hash256())
+			.map(|i| format!("neo-batch-message-{i}").into_bytes().sha256())
 			.collect();
 
 		group.throughput(Throughput::Elements(batch));

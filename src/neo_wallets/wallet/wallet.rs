@@ -885,7 +885,7 @@ impl Wallet {
 		message: S,
 	) -> Result<Secp256r1Signature, WalletError> {
 		let message = message.as_ref();
-		let binding = message.hash256();
+		let binding = message.sha256();
 		let message_hash = binding.as_slice();
 		self.default_account()
 			.ok_or(WalletError::NoDefaultAccount)?

@@ -652,8 +652,8 @@ mod tests {
 
 		assert_eq!(public_key.clone(), private_key.clone().to_public_key());
 
-		// Hash the message
-		let hashed_msg = test_message.as_bytes().hash256();
+		// Hash the message (single SHA256)
+		let hashed_msg = test_message.as_bytes().sha256();
 
 		// Sign the message
 		let signature: Secp256r1Signature = private_key.clone().sign_tx(&hashed_msg).unwrap();

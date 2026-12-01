@@ -129,7 +129,8 @@ pub fn script_hash_to_address(script_hash: &ScriptHash) -> String {
 	let mut script_hash_bytes = script_hash.clone().as_bytes().to_vec();
 	script_hash_bytes.reverse();
 	data.extend_from_slice(&script_hash_bytes);
-	let sha = &data.hash256().hash256();
+	// Canonical `hash256` (double SHA256) — the base58check address checksum.
+	let sha = &data.double_sha256();
 	data.extend_from_slice(&sha[..4]);
 	bs58::encode(data).into_string()
 }
@@ -151,7 +152,7 @@ pub fn address_to_script_hash(address: &str) -> Result<ScriptHash, ProviderError
 
 	let hash = &bytes[1..21];
 	let checksum = &bytes[21..25];
-	let sha = &bytes[..21].hash256().hash256();
+	let sha = &bytes[..21].double_sha256();
 	let check = &sha[..4];
 	if checksum != check {
 		return Err(ProviderError::InvalidAddress);

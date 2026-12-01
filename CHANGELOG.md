@@ -69,6 +69,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 20 of the node-convergence campaign removes the
+  hash-helper naming trap: `HashableForVec::hash256` and
+  `HashableForString::hash256` are renamed to `sha256` — they always
+  computed a single SHA256 digest while the canonical node's `hash256`
+  means double SHA256 (`Crypto::hash256`), which produced invalid node
+  digests at call sites that trusted the name. The traits now mirror the
+  canonical `neo3_crypto::Crypto` vocabulary (`sha256`, `double_sha256`,
+  `ripemd160`, `sha256_ripemd160`). Call sites were re-classified: the
+  base58check address checksum, the NEP-2 address hash and the signing
+  benchmarks now use `double_sha256()` (previously the misleading
+  `hash256().hash256()` double application), while single-digest users
+  (interop descriptor hashes, message signing, hash benchmarks) use
+  `sha256()`.
 - **Breaking**: wave 19 of the node-convergence campaign aligns the
   witness-script wire bounds with the node: verification scripts,
   invocation scripts and the builder `Witness` codec now reject scripts

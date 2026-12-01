@@ -172,8 +172,9 @@ impl ScriptHashExtension for H160 {
 		// Syscall opcode (0x41)
 		script.push(0x41);
 
-		// SystemCryptoCheckSig hash (4 bytes)
-		let interop_hash = "System.Crypto.CheckSig".as_bytes().hash256();
+		// SystemCryptoCheckSig hash (4 bytes); interop descriptor hashes are
+		// single SHA256 digests of the UTF-8 name.
+		let interop_hash = "System.Crypto.CheckSig".as_bytes().sha256();
 		script.extend_from_slice(&interop_hash[..4]);
 
 		// Hash the script to get the script hash

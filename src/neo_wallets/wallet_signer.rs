@@ -101,7 +101,7 @@ impl<D: Sync + Send + PrehashSigner<Signature>> WalletSigner<D> {
 	///
 	/// A `Result` containing the `p256::NistP256` of the message, or a `WalletError` on failure.
 	pub async fn sign_message(&self, message: &[u8]) -> Result<Signature, WalletError> {
-		let hash = message.hash256();
+		let hash = message.sha256();
 		self.sign_hash(H256::from_slice(hash.as_slice()))
 	}
 
