@@ -1,6 +1,7 @@
 use std::{fmt::Debug, hash::Hash};
 
 use crate::neo_crypto::utils::FromBase64String;
+use neo3_primitives::OracleResponseCode;
 use primitive_types::H256;
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +10,6 @@ use crate::{
 	codec::{Decoder, Encoder, NeoSerializable},
 	prelude::Base64Encode,
 };
-
-use super::oracle_response_code::OracleResponseCode;
 
 #[derive(Serialize, Deserialize, PartialEq, Hash, Debug, Clone)]
 #[serde(tag = "type")]
@@ -236,12 +235,11 @@ impl NeoSerializable for TransactionAttribute {
 				})?;
 
 				let response_code_byte = reader.read_u8_safe()?;
-				let response_code =
-					OracleResponseCode::try_from(response_code_byte).map_err(|_| {
-						TransactionError::TransactionConfiguration(
-							"Invalid oracle response code".to_string(),
-						)
-					})?;
+				let response_code = OracleResponseCode::from_byte(response_code_byte).ok_or(
+					TransactionError::TransactionConfiguration(
+						"Invalid oracle response code".to_string(),
+					),
+				)?;
 				let result = reader
 					.read_var_bytes_bounded(Self::MAX_RESULT_SIZE)
 					.map_err(|e| {

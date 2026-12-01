@@ -58,5 +58,4 @@ mod account;
 mod nep2;
 mod protocol_error;
 mod responses;
-mod role;
 mod test_node;

@@ -1,12 +1,13 @@
 use crate::{
 	NeoVMStateType,
-	builder::{TransactionAttribute, TransactionSigner, WitnessRule, WitnessScope},
+	builder::{TransactionAttribute, TransactionSigner, WitnessRule, WitnessScope, hash_rules},
 	deserialize_h256, deserialize_h256_option,
 	neo_protocol::NeoWitness,
 	serialize_h256, serialize_h256_option,
 };
 use primitive_types::{H160, H256};
 use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
 
 #[derive(Serialize, Deserialize, Hash, Clone, Debug)]
 pub struct TransactionResult {
@@ -42,11 +43,26 @@ pub struct TransactionResult {
 	pub vm_state: Option<NeoVMStateType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NeoTransactionSigner {
 	account: H160,
-	scopes: Vec<WitnessScope>,
+	scope: WitnessScope,
 	allowed_contracts: Option<Vec<String>>,
 	allowed_groups: Option<Vec<String>>,
 	rules: Option<Vec<WitnessRule>>,
+}
+
+impl Hash for NeoTransactionSigner {
+	fn hash<H: Hasher>(&self, state: &mut H) {
+		self.account.hash(state);
+		self.scope.hash(state);
+		self.allowed_contracts.hash(state);
+		self.allowed_groups.hash(state);
+		// Witness rules are hashed through their canonical binary encoding
+		// (the node-owned `WitnessRule` type does not implement `Hash`).
+		self.rules.is_some().hash(state);
+		if let Some(rules) = &self.rules {
+			hash_rules(rules, state);
+		}
+	}
 }

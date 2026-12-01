@@ -569,12 +569,12 @@ pub use crate::neo_types::serde_with_utils::{
 	deserialize_hashmap_address_u256, deserialize_hashmap_u256_hashset_h256,
 	deserialize_hashmap_u256_hashset_u256, deserialize_hashmap_u256_vec_u256,
 	deserialize_hashset_u256, deserialize_map, deserialize_private_key, deserialize_public_key,
-	deserialize_public_key_option, deserialize_scopes, deserialize_vec_script_hash,
+	deserialize_public_key_option, deserialize_scope, deserialize_vec_script_hash,
 	deserialize_vec_script_hash_option, deserialize_wildcard, serialize_boolean_expression,
 	serialize_bytes, serialize_h160, serialize_hashmap_address_u256,
 	serialize_hashmap_u256_hashset_h256, serialize_hashmap_u256_hashset_u256,
 	serialize_hashmap_u256_vec_u256, serialize_hashset_u256, serialize_map, serialize_private_key,
-	serialize_public_key, serialize_public_key_option, serialize_scopes, serialize_vec_script_hash,
+	serialize_public_key, serialize_public_key_option, serialize_scope, serialize_vec_script_hash,
 	serialize_vec_script_hash_option, serialize_wildcard,
 };
 

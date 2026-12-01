@@ -1,19 +1,5 @@
-use std::{
-	collections::HashMap,
-	hash::Hash,
-	sync::{Arc, Mutex},
-};
-
-use lazy_static::lazy_static;
 use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumIter, EnumString};
-
-use crate::neo_crypto::HashableForVec;
-
-lazy_static! {
-	static ref INTEROP_SERVICE_HASHES: Arc<Mutex<HashMap<String, String>>> =
-		Arc::new(Mutex::new(HashMap::new()));
-}
 
 #[derive(EnumString, EnumIter, Display, Copy, Clone, PartialEq, Eq)]
 pub enum InteropService {
@@ -88,17 +74,14 @@ pub enum InteropService {
 }
 
 impl InteropService {
+	/// Returns the 4-byte syscall hash (hex-encoded) for this service.
+	///
+	/// The digest algorithm is the node's `neo3_vm::interop_hash` so the SDK
+	/// and the VM agree on a single source of truth; the value is the first
+	/// four SHA-256 digest bytes in little-endian order, matching C#
+	/// `InteropService.ComputeHash` and the known-hash table used by the VM.
 	pub fn hash(&self) -> String {
-		// May introduce problem, temporily remove
-		// let mut hashes = INTEROP_SERVICE_HASHES.lock().unwrap();
-		// return if let Some(hash) = hashes.get(self.to_string().as_str()) {
-		// 	hash.clone()
-		// } else {
-		let self_string = self.to_string();
-		let sha = self_string.as_bytes().hash256();
-		let hash = hex::encode(sha[..4].to_vec());
-		// hashes.insert(self.to_string(), hash.clone());
-		hash
+		hex::encode(neo3_vm::interop_hash(&self.to_string()).to_le_bytes())
 	}
 
 	pub fn from_hash(hash: String) -> Option<InteropService> {

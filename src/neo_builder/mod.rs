@@ -51,7 +51,7 @@
 //!     // 2. Create a transaction signer
 //!     let script_hash = ScriptHash::from_str("0x1234567890123456789012345678901234567890")?;
 //!     let _signer = Signer::TransactionSigner(
-//!         TransactionSigner::new(script_hash, vec![WitnessScope::CalledByEntry])?
+//!         TransactionSigner::new(script_hash, WitnessScope::CALLED_BY_ENTRY)?
 //!     );
 //!     
 //!     // 3. Example contract call

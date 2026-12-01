@@ -529,7 +529,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// The hardfork name must be the raw Policy name (case-sensitive), e.g.
 	/// `"Iara"`, `"Jackalope"` — not `"HF_Iara"`. Use
-	/// [`crate::neo_types::Hardfork::policy_name`] to convert an enum value.
+	/// [`crate::neo_types::Hardfork::raw_name`] to convert an enum value.
 	///
 	/// Available after HF_Huyao (introduced in Neo v3.11.x).
 	///

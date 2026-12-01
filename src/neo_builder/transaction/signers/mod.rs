@@ -34,7 +34,7 @@
 //!    let contract_signer = ContractSigner::called_by_entry(contract_hash, &[]);
 //!
 //!    // For a transaction-specific signer
-//!    let transaction_signer = TransactionSigner::new(account.get_script_hash(), vec![WitnessScope::CalledByEntry]);
+//!    let transaction_signer = TransactionSigner::new(account.get_script_hash(), WitnessScope::CALLED_BY_ENTRY);
 //!    ```
 //!
 //! 3. Use the signer in your transaction:

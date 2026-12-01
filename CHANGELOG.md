@@ -9,6 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 7 of the node-convergence campaign replaced the last
+  SDK-owned protocol definitions with direct node re-exports: `Hardfork`,
+  `OracleResponseCode`, `TransactionAttributeType`, `Role`, `WitnessScope`,
+  `WitnessRule`, `WitnessCondition` and `WitnessRuleAction` are now `pub use`
+  of the canonical `neo3_primitives` types. The SDK definition modules
+  (`neo_types/hardfork.rs`, `neo_builder/transaction/oracle_response_code.rs`,
+  `neo_protocol/role.rs`, the `witness_rule` definition modules and the
+  `WitnessScope` enum) were deleted, so the SDK and the node can no longer
+  drift on any shared protocol type. `InteropService::hash()` now delegates
+  to the canonical `neo3_vm::interop_hash`, and the duplicated NNS
+  `RecordType` enum in `neo_contract::name_service` now reuses
+  `neo_types::nns::RecordType` (canonical SCREAMING variant names).
+- **Breaking**: `WitnessScope` is the canonical bitflags type. Signers hold a
+  single flags value instead of `Vec<WitnessScope>`
+  (`SignerTrait::get_scope`/`get_scope_mut`/`set_scope`; `TransactionSigner`
+  and `RTransactionSigner` constructors take one `WitnessScope`), so combined
+  scopes such as `WitnessScope::CALLED_BY_ENTRY | WitnessScope::CUSTOM_CONTRACTS`
+  are now representable. Variant names are the canonical consts (`NONE`,
+  `CALLED_BY_ENTRY`, `CUSTOM_CONTRACTS`, `CUSTOM_GROUPS`, `WITNESS_RULES`,
+  `GLOBAL`). JSON/RPC keeps the comma-joined name string via the new
+  `serialize_scope`/`deserialize_scope` helpers (the plural
+  `serialize_scopes`/`deserialize_scopes` were removed), binary encoding is
+  unchanged (one scope byte via `to_byte`), and decoding now rejects unknown
+  bits and `Global` flag combinations exactly like the node.
+- **Fixed**: witness-rule binary encoding now writes `ScriptHash`/
+  `CalledByContract` condition hashes in protocol wire order (little-endian
+  `UInt160`) — the SDK previously emitted display-order (reversed) bytes;
+  condition JSON accepts real booleans only (the legacy
+  `"expression": "false"` string form is rejected, matching the node), and
+  nesting/subitem validation follows the canonical limits (depth 3, 16
+  subitems per composite condition).
+- The SDK-side `NeoSerializable` codec for `WitnessRule`/`WitnessCondition`
+  lives in `neo_builder::transaction::witness_rule::codec` (canonical types
+  plus SDK codec), and SDK `Hash` impls hash witness rules through their
+  canonical binary encoding so committed builds stay green against the
+  `v0.23.0` pin.
 - **One implementation with the node**: the SDK now consumes the neo-rs node's
   canonical foundation crates (`neo-primitives`, `neo-io`, `neo-json`,
   `neo-crypto`, `neo-vm`) through a new `neo_core` facade module instead of maintaining a
@@ -36,10 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and default version `0x35`, with new tests pinning cross-crate address parity
   against canonical `UInt160`.
 - Enum compat bridges remain only where the wire formats genuinely differ
-  (`neo3_primitives::{Hardfork, WitnessScope, OracleResponseCode,
-  TransactionAttributeType}` and `neo3_vm::VmState`): `From<canonical>` where
-  the mapping is total and `into_canonical`/`try_from_canonical` otherwise,
-  with cross-crate tests pinning byte values and JSON wire forms.
+  (`neo3_vm::VmState` — the SDK `VMState` doubles as the RPC upper-case
+  string form): `From<canonical>` where the mapping is total and
+  `into_canonical`/`try_from_canonical` otherwise, with cross-crate tests
+  pinning byte values and JSON wire forms. The former bridges for `Hardfork`,
+  `WitnessScope`, `OracleResponseCode` and `TransactionAttributeType` were
+  replaced by direct re-exports (see the wave 7 entries above).
 - **Breaking**: `OpCode`, `ContractParameterType` and `CallFlags` are now
   direct re-exports of the canonical node types (`neo3_vm::OpCode`,
   `neo3_primitives::{ContractParameterType, CallFlags}`) — the SDK-side

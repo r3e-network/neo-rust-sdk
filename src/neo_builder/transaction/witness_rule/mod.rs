@@ -1,62 +1,41 @@
-//! This module contains implementations for witness rules in the NEO blockchain.
+//! Witness-rule types, re-exported from the canonical node crate.
 //!
-//! It includes:
-//! - `WitnessAction`: Represents the action to be taken (Allow or Deny).
-//! - `WitnessCondition`: Represents various conditions for witness rules.
-//! - `WitnessRule`: Combines an action and a condition to form a complete rule.
-//!
-//! This module provides structures and implementations for creating, serializing,
-//! and deserializing witness rules used in NEO smart contracts.
+//! `WitnessRuleAction`, `WitnessCondition` and `WitnessRule` are owned by
+//! `neo3-primitives` (the node's foundation crate) and are re-exported here
+//! unchanged. This module only adds the SDK binary codec ([`mod@codec`])
+//! plus a conversion helper for the SDK's big-endian `H160`.
 //!
 //! # Usage
 //!
-//! To use witness rules in your NEO blockchain transactions:
+//! Create a witness rule:
+//! ```rust
+//! use neo3::neo_builder::{WitnessCondition, WitnessRule, WitnessRuleAction};
 //!
-//! 1. Import the necessary types:
-//!    ```rust
-//!    use neo3::neo_builder::{WitnessAction, WitnessCondition, WitnessRule};
-//!    ```
+//! let condition = WitnessCondition::CalledByEntry;
+//! let rule = WitnessRule::new(WitnessRuleAction::Allow, condition);
+//! assert_eq!(rule.action, WitnessRuleAction::Allow);
+//! ```
 //!
-//! 2. Create a witness rule:
-//!    ```rust
-//!    use neo3::neo_builder::{WitnessAction, WitnessCondition, WitnessRule};
-//!    
-//!    let condition = WitnessCondition::CalledByEntry;
-//!    let rule = WitnessRule::new(WitnessAction::Allow, condition);
-//!    ```
+//! Binary round-trip through the SDK codec:
+//! ```rust
+//! use neo3::neo_builder::{WitnessCondition, WitnessRule, WitnessRuleAction};
+//! use neo3::neo_codec::{Decoder, NeoSerializable};
 //!
-//! 3. Use the rule with a transaction signer:
-//!    ```rust
-//!    use neo3::neo_builder::{WitnessAction, WitnessCondition, WitnessRule};
-//!
-//!    // Create a witness rule
-//!    let condition = WitnessCondition::CalledByEntry;
-//!    let rule = WitnessRule::new(WitnessAction::Allow, condition);
-//!
-//!    // The rule can be attached to a signer when building transactions
-//!    assert_eq!(rule.action, WitnessAction::Allow);
-//!    ```
-//!
-//! 4. Serialize or deserialize witness rules as needed:
-//!    ```rust
-//!    use neo3::neo_builder::{WitnessAction, WitnessCondition, WitnessRule};
-//!    use neo3::neo_codec::{Decoder, NeoSerializable};
-//!    
-//!    let condition = WitnessCondition::CalledByEntry;
-//!    let rule = WitnessRule::new(WitnessAction::Allow, condition);
-//!    
-//!    let serialized = rule.to_array();
-//!    let mut decoder = Decoder::new(&serialized);
-//!    let deserialized = WitnessRule::decode(&mut decoder).unwrap();
-//!    ```
-//!
-//! Remember to handle errors and consider the implications of different witness conditions
-//! and actions for your specific use case.
+//! let rule = WitnessRule::new(
+//!     WitnessRuleAction::Allow,
+//!     WitnessCondition::CalledByEntry,
+//! );
+//! let serialized = rule.to_array();
+//! let mut decoder = Decoder::new(&serialized);
+//! let deserialized = WitnessRule::decode(&mut decoder).unwrap();
+//! assert_eq!(deserialized, rule);
+//! ```
 
-pub use witness_action::*;
-pub use witness_condition::*;
-pub use witness_rule::*;
+mod codec;
 
-mod witness_action;
-mod witness_condition;
-mod witness_rule;
+pub use codec::{hash_rules, uint160_from_script_hash};
+
+pub use neo3_primitives::WitnessRuleAction;
+/// Compatibility alias for the SDK's pre-convergence action type name.
+pub use neo3_primitives::WitnessRuleAction as WitnessAction;
+pub use neo3_primitives::{WitnessCondition, WitnessRule};

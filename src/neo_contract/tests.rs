@@ -109,7 +109,7 @@ mod tests {
 		let account = create_test_account();
 		// Create an AccountSigner and wrap it in the Signer enum
 		let account_signer =
-			builder::AccountSigner::new(&account, builder::WitnessScope::CalledByEntry);
+			builder::AccountSigner::new(&account, builder::WitnessScope::CALLED_BY_ENTRY);
 		vec![Signer::AccountSigner(account_signer)]
 	}
 

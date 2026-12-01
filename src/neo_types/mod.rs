@@ -90,7 +90,7 @@ pub use neo3_vm::OpCode;
 pub use path_or_string::*;
 pub use plugin_type::*;
 pub mod script_hash;
-pub use hardfork::*;
+pub use neo3_primitives::Hardfork;
 pub use script_hash::{ScriptHash, ScriptHashExtension};
 pub use serde_with_utils::*;
 pub use stack_item::*;
@@ -103,7 +103,6 @@ pub use whitelisted_contract::*;
 // Make modules public for direct access
 pub mod contract;
 pub mod error;
-pub mod hardfork;
 pub mod nns;
 pub mod serde_value;
 pub mod serde_with_utils;

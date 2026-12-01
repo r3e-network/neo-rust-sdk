@@ -435,7 +435,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	}
 
 	pub fn first_signer_by_hash(&mut self, sender: &H160) -> Result<&mut Self, TransactionError> {
-		if self.signers.iter().any(|s| s.get_scopes().contains(&WitnessScope::None)) {
+		if self.signers.iter().any(|s| s.get_scope() == WitnessScope::NONE) {
 			return Err(TransactionError::ScriptFormat("This transaction contains a signer with fee-only witness scope that will cover the fees. Hence, the order of the signers does not affect the payment of the fees.".to_string()));
 		}
 		if let Some(pos) = self.signers.iter().position(|s| s.get_signer_hash() == sender) {

@@ -2,14 +2,17 @@ use std::hash::{Hash, Hasher};
 
 use super::signer::validate_signer_serialization;
 use crate::{
-	builder::{BuilderError, SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope},
+	builder::{
+		BuilderError, SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope,
+		hash_rules,
+	},
 	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
 	config::NeoConstants,
 	crypto::{PublicKeyExtension, Secp256r1PublicKey},
-	deserialize_script_hash, deserialize_vec_script_hash,
+	deserialize_scope, deserialize_script_hash, deserialize_vec_script_hash,
 	neo_protocol::{Account, AccountTrait},
 	neo_types::{deserialize_vec_public_key, serialize_vec_public_key},
-	serialize_script_hash, serialize_vec_script_hash,
+	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
 use primitive_types::H160;
@@ -26,7 +29,12 @@ pub struct AccountSigner {
 		deserialize_with = "deserialize_script_hash"
 	)]
 	pub(crate) signer_hash: H160,
-	pub(crate) scopes: Vec<WitnessScope>,
+	#[serde(
+		rename = "scopes",
+		serialize_with = "serialize_scope",
+		deserialize_with = "deserialize_scope"
+	)]
+	pub(crate) scope: WitnessScope,
 	#[serde(
 		serialize_with = "serialize_vec_script_hash",
 		deserialize_with = "deserialize_vec_script_hash"
@@ -49,7 +57,7 @@ impl AccountSigner {
 	///
 	/// * `account` - The account to create the signer for.
 	pub fn none(account: &Account) -> Result<Self, TransactionError> {
-		Ok(Self::new(account, WitnessScope::None))
+		Ok(Self::new(account, WitnessScope::NONE))
 	}
 
 	/// Creates a new `AccountSigner` with the "Called By Entry" scope.
@@ -58,7 +66,7 @@ impl AccountSigner {
 	///
 	/// * `account` - The account to create the signer for.
 	pub fn called_by_entry(account: &Account) -> Result<Self, TransactionError> {
-		Ok(Self::new(account, WitnessScope::CalledByEntry))
+		Ok(Self::new(account, WitnessScope::CALLED_BY_ENTRY))
 	}
 
 	/// Creates a new `AccountSigner` with the "Global" scope.
@@ -67,7 +75,7 @@ impl AccountSigner {
 	///
 	/// * `account` - The account to create the signer for.
 	pub fn global(account: &Account) -> Result<Self, TransactionError> {
-		Ok(Self::new(account, WitnessScope::Global))
+		Ok(Self::new(account, WitnessScope::GLOBAL))
 	}
 
 	/// Checks if the account is a multi-signature account.
@@ -98,13 +106,13 @@ impl NeoSerializable for AccountSigner {
 
 	fn size(&self) -> usize {
 		let mut size: usize = NeoConstants::HASH160_SIZE as usize + 1;
-		if self.scopes.contains(&WitnessScope::CustomContracts) {
+		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS) {
 			size += self.allowed_contracts.var_size();
 		}
-		if self.scopes.contains(&WitnessScope::CustomGroups) {
+		if self.scope.contains(WitnessScope::CUSTOM_GROUPS) {
 			size += self.allowed_groups.var_size();
 		}
-		if self.scopes.contains(&WitnessScope::WitnessRules) {
+		if self.scope.contains(WitnessScope::WITNESS_RULES) {
 			size += self.rules.var_size();
 		}
 		size
@@ -112,18 +120,18 @@ impl NeoSerializable for AccountSigner {
 
 	fn encode(&self, writer: &mut Encoder) {
 		writer.write_serializable_fixed(&self.signer_hash);
-		writer.write_u8(WitnessScope::combine(&self.scopes));
-		if self.scopes.contains(&WitnessScope::CustomContracts)
+		writer.write_u8(self.scope.to_byte());
+		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS)
 			&& let Err(e) = writer.write_serializable_variable_list(&self.allowed_contracts)
 		{
 			tracing::warn!(error = %e, "Failed to encode account signer allowed contracts");
 		}
-		if self.scopes.contains(&WitnessScope::CustomGroups)
+		if self.scope.contains(WitnessScope::CUSTOM_GROUPS)
 			&& let Err(e) = writer.write_serializable_variable_list(&self.allowed_groups)
 		{
 			tracing::warn!(error = %e, "Failed to encode account signer allowed groups");
 		}
-		if self.scopes.contains(&WitnessScope::WitnessRules)
+		if self.scope.contains(WitnessScope::WITNESS_RULES)
 			&& let Err(e) = writer.write_serializable_variable_list(&self.rules)
 		{
 			tracing::warn!(error = %e, "Failed to encode account signer rules");
@@ -160,25 +168,26 @@ impl NeoSerializable for AccountSigner {
 		}
 
 		let signer_hash = reader.read_serializable::<H160>()?;
-		let scopes = WitnessScope::split(reader.read_u8_safe()?);
+		let scope = WitnessScope::from_byte(reader.read_u8_safe()?)
+			.ok_or(TransactionError::InvalidTransaction)?;
 		let mut allowed_contracts = vec![];
 		let mut allowed_groups = vec![];
 		let mut rules = vec![];
-		if scopes.contains(&WitnessScope::CustomContracts) {
+		if scope.contains(WitnessScope::CUSTOM_CONTRACTS) {
 			allowed_contracts = read_bounded_list::<H160>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
 				"allowed contracts",
 			)?;
 		}
-		if scopes.contains(&WitnessScope::CustomGroups) {
+		if scope.contains(WitnessScope::CUSTOM_GROUPS) {
 			allowed_groups = read_bounded_list::<Secp256r1PublicKey>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
 				"allowed contract groups",
 			)?;
 		}
-		if scopes.contains(&WitnessScope::WitnessRules) {
+		if scope.contains(WitnessScope::WITNESS_RULES) {
 			rules = read_bounded_list::<WitnessRule>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
@@ -187,7 +196,7 @@ impl NeoSerializable for AccountSigner {
 		}
 		Ok(Self {
 			signer_hash,
-			scopes,
+			scope,
 			allowed_contracts,
 			allowed_groups,
 			rules,
@@ -211,7 +220,7 @@ impl NeoSerializable for AccountSigner {
 impl PartialEq for AccountSigner {
 	fn eq(&self, other: &Self) -> bool {
 		self.signer_hash == other.signer_hash
-			&& self.scopes == other.scopes
+			&& self.scope == other.scope
 			&& self.allowed_contracts == other.allowed_contracts
 			&& self.allowed_groups == other.allowed_groups
 			&& self.rules == other.rules
@@ -222,13 +231,13 @@ impl PartialEq for AccountSigner {
 impl Hash for AccountSigner {
 	fn hash<H: Hasher>(&self, state: &mut H) {
 		self.signer_hash.hash(state);
-		self.scopes.hash(state);
+		self.scope.hash(state);
 		self.allowed_contracts.hash(state);
 		for group in self.allowed_groups.iter() {
 			group.to_vec().hash(state);
 		}
 		// self.allowed_groups.to_vec().hash(state);
-		self.rules.hash(state);
+		hash_rules(&self.rules, state);
 		// self.account.hash(state);
 		// self.scope.hash(state);
 	}
@@ -247,16 +256,16 @@ impl SignerTrait for AccountSigner {
 		self.signer_hash = signer_hash;
 	}
 
-	fn get_scopes(&self) -> &Vec<WitnessScope> {
-		&self.scopes
+	fn get_scope(&self) -> WitnessScope {
+		self.scope
 	}
 
-	fn get_scopes_mut(&mut self) -> &mut Vec<WitnessScope> {
-		&mut self.scopes
+	fn get_scope_mut(&mut self) -> &mut WitnessScope {
+		&mut self.scope
 	}
 
-	fn set_scopes(&mut self, scopes: Vec<WitnessScope>) {
-		self.scopes = scopes;
+	fn set_scope(&mut self, scope: WitnessScope) {
+		self.scope = scope;
 	}
 
 	fn get_allowed_contracts(&self) -> &Vec<H160> {
@@ -288,7 +297,7 @@ impl AccountSigner {
 	pub fn new(account: &Account, scope: WitnessScope) -> Self {
 		Self {
 			signer_hash: account.get_script_hash(),
-			scopes: vec![scope],
+			scope,
 			allowed_contracts: vec![],
 			allowed_groups: vec![],
 			rules: vec![],
@@ -298,16 +307,16 @@ impl AccountSigner {
 
 	pub fn none_hash160(account_hash: H160) -> Result<Self, TransactionError> {
 		let account = Account::from(account_hash);
-		Ok(Self::new(&account, WitnessScope::None))
+		Ok(Self::new(&account, WitnessScope::NONE))
 	}
 
 	pub fn called_by_entry_hash160(account_hash: H160) -> Result<Self, TransactionError> {
 		let account = Account::from(account_hash);
-		Ok(Self::new(&account, WitnessScope::CalledByEntry))
+		Ok(Self::new(&account, WitnessScope::CALLED_BY_ENTRY))
 	}
 
 	pub fn global_hash160(account_hash: H160) -> Result<Self, TransactionError> {
 		let account = Account::from(account_hash);
-		Ok(Self::new(&account, WitnessScope::Global))
+		Ok(Self::new(&account, WitnessScope::GLOBAL))
 	}
 }

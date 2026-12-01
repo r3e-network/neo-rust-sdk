@@ -2,13 +2,16 @@ use std::hash::{Hash, Hasher};
 
 use super::signer::validate_signer_serialization;
 use crate::{
-	builder::{BuilderError, SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope},
+	builder::{
+		BuilderError, SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope,
+		hash_rules,
+	},
 	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
 	config::NeoConstants,
 	crypto::Secp256r1PublicKey,
-	deserialize_scopes, deserialize_script_hash, deserialize_vec_script_hash_option,
+	deserialize_scope, deserialize_script_hash, deserialize_vec_script_hash_option,
 	neo_types::{deserialize_vec_public_key_option, serialize_vec_public_key_option},
-	serialize_scopes, serialize_script_hash, serialize_vec_script_hash_option,
+	serialize_scope, serialize_script_hash, serialize_vec_script_hash_option,
 };
 use lazy_static::lazy_static;
 use primitive_types::H160;
@@ -18,6 +21,18 @@ lazy_static! {
 	static ref EMPTY_CONTRACTS: Vec<H160> = Vec::new();
 	static ref EMPTY_GROUPS: Vec<Secp256r1PublicKey> = Vec::new();
 	static ref EMPTY_RULES: Vec<WitnessRule> = Vec::new();
+}
+
+/// Validates that a witness scope combination is serializable
+/// (the global scope cannot be combined with other flags).
+fn validate_scope(scope: WitnessScope) -> Result<(), BuilderError> {
+	if scope.is_valid() {
+		Ok(())
+	} else {
+		Err(BuilderError::SignerConfiguration(
+			"Global scope cannot be combined with other scopes".to_string(),
+		))
+	}
 }
 
 /// Represents a transaction signer in the NEO blockchain.
@@ -32,9 +47,9 @@ pub struct TransactionSigner {
 	pub account: H160,
 
 	#[serde(rename = "scopes")]
-	#[serde(serialize_with = "serialize_scopes")]
-	#[serde(deserialize_with = "deserialize_scopes")]
-	pub scopes: Vec<WitnessScope>,
+	#[serde(serialize_with = "serialize_scope")]
+	#[serde(deserialize_with = "deserialize_scope")]
+	pub scope: WitnessScope,
 
 	#[serde(rename = "allowedcontracts")]
 	#[serde(serialize_with = "serialize_vec_script_hash_option")]
@@ -58,10 +73,13 @@ pub struct TransactionSigner {
 impl Hash for TransactionSigner {
 	fn hash<H: Hasher>(&self, state: &mut H) {
 		self.account.hash(state);
-		self.scopes.hash(state);
+		self.scope.hash(state);
 		self.allowed_contracts.hash(state);
 		self.allowed_groups.hash(state);
-		self.rules.hash(state);
+		// Witness rules are hashed through their canonical binary encoding
+		// (the node-owned `WitnessRule` type does not implement `Hash`).
+		self.rules.is_some().hash(state);
+		hash_rules(self.get_rules(), state);
 	}
 }
 
@@ -71,10 +89,10 @@ impl TransactionSigner {
 	/// # Arguments
 	///
 	/// * `account` - The account hash of the signer.
-	/// * `scopes` - The witness scopes for this signer.
-	pub fn new(account: H160, scopes: Vec<WitnessScope>) -> Result<Self, BuilderError> {
-		WitnessScope::validate(&scopes)?;
-		Ok(Self { account, scopes, allowed_contracts: None, allowed_groups: None, rules: None })
+	/// * `scope` - The witness scope flags for this signer.
+	pub fn new(account: H160, scope: WitnessScope) -> Result<Self, BuilderError> {
+		validate_scope(scope)?;
+		Ok(Self { account, scope, allowed_contracts: None, allowed_groups: None, rules: None })
 	}
 
 	/// Creates a new `TransactionSigner` with full information.
@@ -82,21 +100,21 @@ impl TransactionSigner {
 	/// # Arguments
 	///
 	/// * `account` - The account hash of the signer.
-	/// * `scopes` - The witness scopes for this signer.
+	/// * `scope` - The witness scope flags for this signer.
 	/// * `allowed_contracts` - The list of allowed contract script hashes.
 	/// * `allowed_groups` - The list of allowed group public keys.
 	/// * `rules` - The list of witness rules.
 	pub fn new_full(
 		account: H160,
-		scopes: Vec<WitnessScope>,
+		scope: WitnessScope,
 		allowed_contracts: Vec<H160>,
 		allowed_groups: Vec<Secp256r1PublicKey>,
 		rules: Vec<WitnessRule>,
 	) -> Result<Self, BuilderError> {
-		WitnessScope::validate(&scopes)?;
+		validate_scope(scope)?;
 		Ok(Self {
 			account,
-			scopes,
+			scope,
 			allowed_contracts: Some(allowed_contracts),
 			allowed_groups: Some(allowed_groups),
 			rules: Some(rules),
@@ -129,16 +147,16 @@ impl SignerTrait for TransactionSigner {
 		self.account = signer_hash;
 	}
 
-	fn get_scopes(&self) -> &Vec<WitnessScope> {
-		&self.scopes
+	fn get_scope(&self) -> WitnessScope {
+		self.scope
 	}
 
-	fn get_scopes_mut(&mut self) -> &mut Vec<WitnessScope> {
-		&mut self.scopes
+	fn get_scope_mut(&mut self) -> &mut WitnessScope {
+		&mut self.scope
 	}
 
-	fn set_scopes(&mut self, scopes: Vec<WitnessScope>) {
-		self.scopes = scopes;
+	fn set_scope(&mut self, scope: WitnessScope) {
+		self.scope = scope;
 	}
 
 	fn get_allowed_contracts(&self) -> &Vec<H160> {
@@ -172,14 +190,14 @@ impl NeoSerializable for TransactionSigner {
 	/// Calculates the size of the serialized `TransactionSigner`.
 	fn size(&self) -> usize {
 		let mut size = (NeoConstants::HASH160_SIZE + 1) as usize;
-		if self.scopes.contains(&WitnessScope::CustomContracts) {
+		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS) {
 			size += self.get_allowed_contracts().var_size();
 		}
-		if self.scopes.contains(&WitnessScope::CustomGroups) {
+		if self.scope.contains(WitnessScope::CUSTOM_GROUPS) {
 			size += self.get_allowed_groups().var_size();
 		}
 
-		if self.scopes.contains(&WitnessScope::WitnessRules) {
+		if self.scope.contains(WitnessScope::WITNESS_RULES) {
 			size += self.get_rules().var_size();
 		}
 
@@ -189,18 +207,18 @@ impl NeoSerializable for TransactionSigner {
 	/// Encodes the `TransactionSigner` into bytes.
 	fn encode(&self, writer: &mut Encoder) {
 		writer.write_serializable_fixed(self.get_signer_hash());
-		writer.write_u8(WitnessScope::combine(self.scopes.as_slice()));
-		if self.scopes.contains(&WitnessScope::CustomContracts)
+		writer.write_u8(self.scope.to_byte());
+		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS)
 			&& let Err(e) = writer.write_serializable_variable_list(self.get_allowed_contracts())
 		{
 			tracing::warn!(error = %e, "Failed to encode transaction signer allowed contracts");
 		}
-		if self.scopes.contains(&WitnessScope::CustomGroups)
+		if self.scope.contains(WitnessScope::CUSTOM_GROUPS)
 			&& let Err(e) = writer.write_serializable_variable_list(self.get_allowed_groups())
 		{
 			tracing::warn!(error = %e, "Failed to encode transaction signer allowed groups");
 		}
-		if self.scopes.contains(&WitnessScope::WitnessRules)
+		if self.scope.contains(WitnessScope::WITNESS_RULES)
 			&& let Err(e) = writer.write_serializable_variable_list(self.get_rules())
 		{
 			tracing::warn!(error = %e, "Failed to encode transaction signer rules");
@@ -239,24 +257,25 @@ impl NeoSerializable for TransactionSigner {
 
 		let mut signer = TransactionSigner::default();
 		signer.set_signer_hash(reader.read_serializable()?);
-		let scopes = WitnessScope::split(reader.read_u8_safe()?);
-		WitnessScope::validate(&scopes)?;
-		signer.set_scopes(scopes);
-		if signer.get_scopes().contains(&WitnessScope::CustomContracts) {
+		let scope = WitnessScope::from_byte(reader.read_u8_safe()?)
+			.ok_or(TransactionError::InvalidTransaction)?;
+		validate_scope(scope)?;
+		signer.set_scope(scope);
+		if signer.get_scope().contains(WitnessScope::CUSTOM_CONTRACTS) {
 			signer.allowed_contracts = Some(read_bounded_list::<H160>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
 				"allowed contracts",
 			)?);
 		}
-		if signer.get_scopes().contains(&WitnessScope::CustomGroups) {
+		if signer.get_scope().contains(WitnessScope::CUSTOM_GROUPS) {
 			signer.allowed_groups = Some(read_bounded_list::<Secp256r1PublicKey>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
 				"allowed contract groups",
 			)?);
 		}
-		if signer.get_scopes().contains(&WitnessScope::WitnessRules) {
+		if signer.get_scope().contains(WitnessScope::WITNESS_RULES) {
 			signer.rules = Some(read_bounded_list::<WitnessRule>(
 				reader,
 				NeoConstants::MAX_SIGNER_SUBITEMS as usize,

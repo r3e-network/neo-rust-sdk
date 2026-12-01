@@ -1,8 +1,12 @@
 use num_enum::TryFromPrimitive;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use strum_macros::{Display, EnumString};
 
 /// Represents the state of a virtual machine.
+///
+/// This is the SDK's single VM-state type: it doubles as the RPC-facing
+/// upper-case string form ("HALT"/"FAULT") and carries the protocol byte
+/// tags shared with the node's `neo3_vm::VmState`.
 #[derive(
 	Display,
 	EnumString,
@@ -14,7 +18,6 @@ use strum_macros::{Display, EnumString};
 	Eq,
 	TryFromPrimitive,
 	Serialize,
-	Deserialize,
 	Default,
 )]
 #[repr(u8)]
@@ -33,6 +36,30 @@ pub enum VMState {
 	/// The virtual machine is in the "BREAK" state.
 	#[strum(serialize = "BREAK")]
 	Break = 4,
+}
+
+impl<'de> Deserialize<'de> for VMState {
+	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		let value = String::deserialize(deserializer)?;
+		// Some RPC responses report an empty state string for non-executed
+		// invocations; treat it as NONE.
+		if value.is_empty() {
+			return Ok(VMState::None);
+		}
+		match value.to_ascii_uppercase().as_str() {
+			"NONE" => Ok(VMState::None),
+			"HALT" => Ok(VMState::Halt),
+			"FAULT" => Ok(VMState::Fault),
+			"BREAK" => Ok(VMState::Break),
+			_ => Err(serde::de::Error::invalid_value(
+				serde::de::Unexpected::Str(&value),
+				&"a valid VMState string",
+			)),
+		}
+	}
 }
 
 impl VMState {
@@ -77,5 +104,8 @@ mod tests {
 		// The SDK wire form stays the RPC-facing upper-case names.
 		assert_eq!(serde_json::to_string(&VMState::Halt).unwrap(), "\"HALT\"");
 		assert_eq!(serde_json::from_str::<VMState>("\"FAULT\"").unwrap(), VMState::Fault);
+		// Merged NeoVMStateType semantics: empty string and any case accepted.
+		assert_eq!(serde_json::from_str::<VMState>("\"\"").unwrap(), VMState::None);
+		assert_eq!(serde_json::from_str::<VMState>("\"halt\"").unwrap(), VMState::Halt);
 	}
 }

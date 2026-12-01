@@ -64,7 +64,7 @@ mod gas_estimator_integration_tests {
 
 		// Create signer
 		let signer =
-			Signer::AccountSigner(AccountSigner::new(&test_account, WitnessScope::CalledByEntry));
+			Signer::AccountSigner(AccountSigner::new(&test_account, WitnessScope::CALLED_BY_ENTRY));
 
 		// Estimate gas
 		let estimated_gas =

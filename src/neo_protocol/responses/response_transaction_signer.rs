@@ -1,11 +1,11 @@
 #![allow(missing_docs)]
 
 use crate::{
-	builder::{SignerTrait, SignerType, WitnessRule, WitnessScope},
+	builder::{SignerTrait, SignerType, WitnessRule, WitnessScope, hash_rules},
 	crypto::Secp256r1PublicKey,
-	deserialize_scopes, deserialize_script_hash, deserialize_vec_script_hash,
+	deserialize_scope, deserialize_script_hash, deserialize_vec_script_hash,
 	neo_types::{deserialize_vec_public_key, serialize_vec_public_key},
-	serialize_scopes, serialize_script_hash, serialize_vec_script_hash,
+	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use neo3::TypeError;
 use primitive_types::H160;
@@ -20,9 +20,9 @@ pub struct RTransactionSigner {
 	pub account: H160,
 
 	#[serde(rename = "scopes", default)]
-	#[serde(serialize_with = "serialize_scopes")]
-	#[serde(deserialize_with = "deserialize_scopes")]
-	pub scopes: Vec<WitnessScope>,
+	#[serde(serialize_with = "serialize_scope")]
+	#[serde(deserialize_with = "deserialize_scope")]
+	pub scope: WitnessScope,
 
 	#[serde(rename = "allowedcontracts", default)]
 	#[serde(serialize_with = "serialize_vec_script_hash")]
@@ -42,46 +42,26 @@ pub struct RTransactionSigner {
 impl Hash for RTransactionSigner {
 	fn hash<H: Hasher>(&self, state: &mut H) {
 		self.account.hash(state);
-		self.scopes.hash(state);
+		self.scope.hash(state);
 		self.allowed_contracts.hash(state);
 		self.allowed_groups.hash(state);
-		self.rules.hash(state);
+		hash_rules(&self.rules, state);
 	}
 }
 
 impl RTransactionSigner {
-	pub fn new(account: H160, scopes: Vec<WitnessScope>) -> Self {
-		Self { account, scopes, allowed_contracts: vec![], allowed_groups: vec![], rules: vec![] }
+	pub fn new(account: H160, scope: WitnessScope) -> Self {
+		Self { account, scope, allowed_contracts: vec![], allowed_groups: vec![], rules: vec![] }
 	}
 
 	pub fn new_full(
 		account: H160,
-		scopes: Vec<WitnessScope>,
+		scope: WitnessScope,
 		allowed_contracts: Vec<H160>,
 		allowed_groups: Vec<Secp256r1PublicKey>,
 		rules: Vec<WitnessRule>,
 	) -> Self {
-		Self { account, scopes, allowed_contracts, allowed_groups, rules }
-	}
-
-	pub fn get_first_scope(&self) -> Result<&WitnessScope, TypeError> {
-		if self.scopes.is_empty() {
-			return Err(TypeError::IndexOutOfBounds(
-				"This transaction signer does not have any witness scopes. It might be malformed, since every transaction signer needs to have a witness scope specified.".to_string(),
-			));
-		}
-		self.get_scope(0)
-	}
-
-	pub fn get_scope(&self, index: usize) -> Result<&WitnessScope, TypeError> {
-		if index >= self.scopes.len() {
-			return Err(TypeError::IndexOutOfBounds(format!(
-				"This transaction signer only has {} witness scopes. Tried to access index {}.",
-				self.scopes.len(),
-				index
-			)));
-		}
-		Ok(&self.scopes[index])
+		Self { account, scope, allowed_contracts, allowed_groups, rules }
 	}
 
 	pub fn get_first_allowed_contract(&self) -> Result<&H160, TypeError> {
@@ -158,16 +138,16 @@ impl SignerTrait for RTransactionSigner {
 		self.account = signer_hash;
 	}
 
-	fn get_scopes(&self) -> &Vec<WitnessScope> {
-		&self.scopes
+	fn get_scope(&self) -> WitnessScope {
+		self.scope
 	}
 
-	fn get_scopes_mut(&mut self) -> &mut Vec<WitnessScope> {
-		&mut self.scopes
+	fn get_scope_mut(&mut self) -> &mut WitnessScope {
+		&mut self.scope
 	}
 
-	fn set_scopes(&mut self, scopes: Vec<WitnessScope>) {
-		self.scopes = scopes;
+	fn set_scope(&mut self, scope: WitnessScope) {
+		self.scope = scope;
 	}
 
 	fn get_allowed_contracts(&self) -> &Vec<H160> {
@@ -194,63 +174,3 @@ impl SignerTrait for RTransactionSigner {
 		&mut self.rules
 	}
 }
-
-// impl NeoSerializable for TransactionSigner {
-// 	type Error = TransactionError;
-
-// 	fn size(&self) -> usize {
-// 		let mut size = (NeoConstants::HASH160_SIZE + 1) as usize;
-// 		if self.scopes.contains(&WitnessScope::CustomContracts) {
-// 			size += &self.allowed_contracts.clone().unwrap().var_size();
-// 		}
-// 		if self.scopes.contains(&WitnessScope::CustomGroups) {
-// 			size += &self.allowed_groups.clone().unwrap().var_size();
-// 		}
-
-// 		if self.scopes.contains(&WitnessScope::WitnessRules) {
-// 			size += &self.rules.clone().unwrap().var_size();
-// 		}
-
-// 		size
-// 	}
-
-// 	fn encode(&self, writer: &mut Encoder) {
-// 		writer.write_serializable_fixed(self.get_signer_hash());
-// 		writer.write_u8(WitnessScope::combine(self.scopes.as_slice()));
-// 		if self.scopes.contains(&WitnessScope::CustomContracts) {
-// 			writer.write_serializable_variable_list(self.allowed_contracts.as_ref().unwrap());
-// 		}
-// 		if self.scopes.contains(&WitnessScope::CustomGroups) {
-// 			writer.write_serializable_variable_list(self.allowed_groups.as_ref().unwrap());
-// 		}
-// 		if self.scopes.contains(&WitnessScope::WitnessRules) {
-// 			writer.write_serializable_variable_list(self.rules.as_ref().unwrap());
-// 		}
-// 	}
-
-// 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
-// 	where
-// 		Self: Sized,
-// 	{
-// 		let mut signer = TransactionSigner::default();
-// 		signer.set_signer_hash(reader.read_serializable().unwrap());
-// 		let scopes = WitnessScope::split(reader.read_u8());
-// 		signer.set_scopes(scopes);
-// 		if signer.get_scopes().contains(&WitnessScope::CustomContracts) {
-// 			signer.allowed_contracts = Some(reader.read_serializable_list().unwrap());
-// 		}
-// 		if signer.get_scopes().contains(&WitnessScope::CustomGroups) {
-// 			signer.allowed_groups = Some(reader.read_serializable_list().unwrap());
-// 		}
-// 		if signer.get_scopes().contains(&WitnessScope::WitnessRules) {
-// 			signer.rules = Some(reader.read_serializable_list().unwrap());
-// 		}
-// 		Ok(signer)
-// 	}
-
-// 	fn to_array(&self) -> Vec<u8> {
-// 		let writer = &mut Encoder::new();
-// 		self.encode(writer);
-// 		writer.to_bytes()
-// 	}
-// }

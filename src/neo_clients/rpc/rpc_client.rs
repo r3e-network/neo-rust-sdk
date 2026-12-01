@@ -1289,7 +1289,7 @@ mod tests {
 		let account =
 			Account::from_wif("Kzt94tAAiZSgH7Yt4i25DW6jJFprZFPSqTgLr5dWmWgKDKCjXMfZ").unwrap();
 		let mut signer = AccountSigner::called_by_entry(&account).unwrap();
-		signer.scopes = vec![WitnessScope::Global, WitnessScope::CalledByEntry];
+		signer.scope = WitnessScope::GLOBAL | WitnessScope::CALLED_BY_ENTRY;
 		Signer::from(signer)
 	}
 

@@ -933,7 +933,7 @@ mod tests {
 	#[test]
 	fn test_try_to_array_rejects_signer_with_too_many_allowed_contracts() {
 		let mut signer = AccountSigner::none(&Account::from(H160::zero())).unwrap();
-		signer.set_scopes(vec![WitnessScope::CustomContracts]);
+		signer.set_scope(WitnessScope::CUSTOM_CONTRACTS);
 		signer
 			.get_allowed_contracts_mut()
 			.extend((0..=NeoConstants::MAX_SIGNER_SUBITEMS).map(|_| H160::zero()));
@@ -1000,7 +1000,7 @@ mod tests {
 		};
 
 		let mut signer = AccountSigner::none(&Account::from(H160::zero())).unwrap();
-		signer.set_scopes(vec![WitnessScope::CustomContracts]);
+		signer.set_scope(WitnessScope::CUSTOM_CONTRACTS);
 		signer
 			.get_allowed_contracts_mut()
 			.extend((0..=NeoConstants::MAX_SIGNER_SUBITEMS).map(|_| H160::zero()));

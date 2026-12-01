@@ -63,6 +63,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	convert::TryInto,
 	fmt,
+	str::FromStr,
 };
 
 use hex;
@@ -147,33 +148,41 @@ where
 	})
 }
 
-pub fn serialize_scopes<S>(scopes: &[WitnessScope], serializer: S) -> Result<S::Ok, S::Error>
+/// Serializes a witness scope as the SDK RPC name string
+/// (`"CalledByEntry"`, or comma-joined flags for combined scopes).
+pub fn serialize_scope<S>(scope: &WitnessScope, serializer: S) -> Result<S::Ok, S::Error>
 where
 	S: Serializer,
 {
-	let scopes_str = scopes
+	if *scope == WitnessScope::NONE {
+		return serializer.serialize_str("None");
+	}
+	let table = [
+		(WitnessScope::CALLED_BY_ENTRY, "CalledByEntry"),
+		(WitnessScope::CUSTOM_CONTRACTS, "CustomContracts"),
+		(WitnessScope::CUSTOM_GROUPS, "CustomGroups"),
+		(WitnessScope::WITNESS_RULES, "WitnessRules"),
+		(WitnessScope::GLOBAL, "Global"),
+	];
+	let names = table
 		.iter()
-		.map(ToString::to_string) // Using strum's ToString implementation
-		.collect::<Vec<String>>()
+		.filter(|(flag, _)| scope.has_flag(*flag))
+		.map(|(_, name)| *name)
+		.collect::<Vec<&'static str>>()
 		.join(",");
-	serializer.serialize_str(&scopes_str)
+	serializer.serialize_str(&names)
 }
 
-pub fn deserialize_scopes<'de, D>(deserializer: D) -> Result<Vec<WitnessScope>, D::Error>
+/// Deserializes a witness scope from the SDK RPC name string; accepts the
+/// canonical `|`/`,`-separated flag names for combined scopes.
+pub fn deserialize_scope<'de, D>(deserializer: D) -> Result<WitnessScope, D::Error>
 where
 	D: Deserializer<'de>,
 {
 	let s: String = Deserialize::deserialize(deserializer)?;
-	let scopes = s
-		.split(",")
-		.map(|x| {
-			x.trim().parse().map_err(|e| {
-				serde::de::Error::custom(format!("Failed to parse scope '{}': {}", x.trim(), e))
-			})
-		})
-		.collect::<Result<Vec<WitnessScope>, _>>()?;
-
-	Ok(scopes)
+	s.trim().parse::<WitnessScope>().map_err(|e| {
+		serde::de::Error::custom(format!("Failed to parse scope '{}': {}", s.trim(), e))
+	})
 }
 
 pub fn serialize_boolean_expression<S>(value: &bool, serializer: S) -> Result<S::Ok, S::Error>

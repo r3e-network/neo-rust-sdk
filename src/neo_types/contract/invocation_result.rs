@@ -4,11 +4,7 @@ use std::{
 };
 
 use primitive_types::H160;
-use serde::{
-	Deserialize, Deserializer, Serialize,
-	de::{self, Unexpected},
-};
-use strum_macros::{AsRefStr, EnumString};
+use serde::{Deserialize, Serialize};
 
 use crate::TypeError;
 use neo3::prelude::{ContractParameter, StackItem, deserialize_script_hash, serialize_script_hash};
@@ -41,42 +37,10 @@ fn default_gas_consumed() -> String {
 	"0".to_string()
 }
 
-#[derive(Serialize, EnumString, AsRefStr, Debug, PartialEq, Eq, Clone, Hash, Default)]
-#[strum(serialize_all = "UPPERCASE")]
-#[serde(rename_all = "UPPERCASE")]
-pub enum NeoVMStateType {
-	#[default]
-	None,
-	Halt,
-	Fault,
-	Break,
-}
-
-// Custom deserialization logic
-impl<'de> Deserialize<'de> for NeoVMStateType {
-	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		let value = String::deserialize(deserializer)?;
-
-		if value.is_empty() {
-			return Ok(NeoVMStateType::None); // Handle empty string as `None`
-		}
-		let value_lower = value.to_lowercase();
-
-		match value_lower.as_str() {
-			"none" => Ok(NeoVMStateType::None),
-			"halt" => Ok(NeoVMStateType::Halt),
-			"fault" => Ok(NeoVMStateType::Fault),
-			"break" => Ok(NeoVMStateType::Break),
-			_ => Err(de::Error::invalid_value(
-				Unexpected::Str(&value),
-				&"a valid NeoVMStateType string",
-			)),
-		}
-	}
-}
+/// The VM state reported by `invokefunction` responses is the SDK's shared
+/// [`VMState`] type; the name `NeoVMStateType` is kept as a facade alias so
+/// existing imports keep working.
+pub use crate::neo_types::VMState as NeoVMStateType;
 
 impl InvocationResult {
 	// constructor and helper methods

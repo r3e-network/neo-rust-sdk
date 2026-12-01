@@ -1010,14 +1010,14 @@ mod tests {
 		let signer_a = Signer::TransactionSigner(
 			crate::neo_builder::TransactionSigner::new(
 				crate::neo_types::ScriptHash::zero(),
-				vec![crate::neo_builder::WitnessScope::CalledByEntry],
+				crate::neo_builder::WitnessScope::CALLED_BY_ENTRY,
 			)
 			.unwrap(),
 		);
 		let signer_b = Signer::TransactionSigner(
 			crate::neo_builder::TransactionSigner::new(
 				crate::neo_types::ScriptHash::zero(),
-				vec![crate::neo_builder::WitnessScope::Global],
+				crate::neo_builder::WitnessScope::GLOBAL,
 			)
 			.unwrap(),
 		);

@@ -15,36 +15,7 @@ use async_trait::async_trait;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum RecordType {
-	None = 0,
-	Txt = 1,
-	A = 2,
-	Aaaa = 3,
-	Cname = 4,
-	Srv = 5,
-	Url = 6,
-	Oauth = 7,
-	Ipfs = 8,
-	Email = 9,
-	Dnssec = 10,
-	Tlsa = 11,
-	Smimea = 12,
-	Hippo = 13,
-	Http = 14,
-	Sshfp = 15,
-	Onion = 16,
-	Xmpp = 17,
-	Magnet = 18,
-	Tor = 19,
-	I2p = 20,
-	Git = 21,
-	Keybase = 22,
-	Briar = 23,
-	Zcash = 24,
-	Mini = 25,
-}
+use crate::neo_types::nns::RecordType;
 
 // NameState struct
 
@@ -327,7 +298,7 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 				"resolve".to_string(),
 				vec![
 					ContractParameter::from(name.name()),
-					ContractParameter::from(RecordType::Txt as u8),
+					ContractParameter::from(RecordType::TXT as u8),
 				],
 				None,
 			)

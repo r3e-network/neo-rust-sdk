@@ -34,10 +34,11 @@ pub trait SignerTrait {
 
 	fn set_signer_hash(&mut self, signer_hash: H160);
 
-	fn get_scopes(&self) -> &Vec<WitnessScope>;
-	fn get_scopes_mut(&mut self) -> &mut Vec<WitnessScope>;
+	/// Returns the witness scope flags for this signer.
+	fn get_scope(&self) -> WitnessScope;
+	fn get_scope_mut(&mut self) -> &mut WitnessScope;
 
-	fn set_scopes(&mut self, scopes: Vec<WitnessScope>);
+	fn set_scope(&mut self, scope: WitnessScope);
 
 	fn get_allowed_contracts(&self) -> &Vec<H160>;
 
@@ -54,7 +55,7 @@ pub trait SignerTrait {
 	// Set allowed contracts
 	fn set_allowed_contracts(&mut self, contracts: Vec<H160>) -> Result<(), BuilderError> {
 		// Validate
-		if self.get_scopes().contains(&WitnessScope::Global) {
+		if self.get_scope().has_flag(WitnessScope::GLOBAL) {
 			return Err(BuilderError::SignerConfiguration(
 				"Trying to set allowed contracts on a Signer with global scope.".to_string(),
 			));
@@ -69,21 +70,9 @@ pub trait SignerTrait {
 			)));
 		}
 
-		// Update state
-		// if !self.get_scopes().contains(&WitnessScope::CustomContracts) {
-		// 	if self.get_scopes().contains(&WitnessScope::None) {
-		// 		self.set_scopes(vec![WitnessScope::CustomContracts]);
-		// 	} else {
-		// 		self.get_scopes_mut().push(WitnessScope::CustomContracts);
-		// 	}
-		// }
-		// Remove WitnessScope::None if it is present
-		self.get_scopes_mut().retain(|scope| *scope != WitnessScope::None);
-
-		// Add WitnessScope::CustomContracts if it is not already present
-		if !self.get_scopes().contains(&WitnessScope::CustomContracts) {
-			self.get_scopes_mut().push(WitnessScope::CustomContracts);
-		}
+		// Update state. NONE carries no bits, so combining the flag simply
+		// drops it and marks the signer as scoped to the allowed contracts.
+		*self.get_scope_mut() |= WitnessScope::CUSTOM_CONTRACTS;
 
 		self.get_allowed_contracts_mut().extend(contracts);
 
@@ -92,7 +81,7 @@ pub trait SignerTrait {
 
 	// Set allowed groups
 	fn set_allowed_groups(&mut self, groups: Vec<Secp256r1PublicKey>) -> Result<(), BuilderError> {
-		if self.get_scopes().contains(&WitnessScope::Global) {
+		if self.get_scope().has_flag(WitnessScope::GLOBAL) {
 			return Err(BuilderError::SignerConfiguration(
 				"Trying to set allowed contract groups on a Signer with global scope.".to_string(),
 			));
@@ -107,11 +96,7 @@ pub trait SignerTrait {
 			)));
 		}
 
-		self.get_scopes_mut().retain(|scope| *scope != WitnessScope::None);
-
-		if !self.get_scopes().contains(&WitnessScope::CustomGroups) {
-			self.get_scopes_mut().push(WitnessScope::CustomGroups);
-		}
+		*self.get_scope_mut() |= WitnessScope::CUSTOM_GROUPS;
 
 		self.get_allowed_groups_mut().extend(groups);
 
@@ -120,7 +105,7 @@ pub trait SignerTrait {
 
 	fn set_rules(&mut self, mut rules: Vec<WitnessRule>) -> Result<&mut Self, BuilderError> {
 		if !rules.is_empty() {
-			if self.get_scopes().contains(&WitnessScope::Global) {
+			if self.get_scope().has_flag(WitnessScope::GLOBAL) {
 				return Err(BuilderError::SignerConfiguration(
 					"Trying to set witness rules on a Signer with global scope.".to_string(),
 				));
@@ -134,37 +119,20 @@ pub trait SignerTrait {
 			}
 
 			for rule in &rules {
-				self.check_depth(&rule.condition, WitnessCondition::MAX_NESTING_DEPTH as i8)?;
+				if !rule.is_valid() {
+					return Err(BuilderError::IllegalState(format!(
+						"A maximum nesting depth of {} is allowed for witness conditions",
+						WitnessCondition::MAX_NESTING_DEPTH
+					)));
+				}
 			}
 
-			if !self.get_scopes().contains(&WitnessScope::WitnessRules) {
-				self.get_scopes_mut().push(WitnessScope::WitnessRules);
-			}
+			*self.get_scope_mut() |= WitnessScope::WITNESS_RULES;
 
 			self.get_rules_mut().append(&mut rules);
 		}
 
 		Ok(self)
-	}
-
-	fn check_depth(&self, condition: &WitnessCondition, depth: i8) -> Result<(), BuilderError> {
-		if depth < 0 {
-			return Err(BuilderError::IllegalState(format!(
-				"A maximum nesting depth of {} is allowed for witness conditions",
-				WitnessCondition::MAX_NESTING_DEPTH
-			))); // ::)
-		}
-
-		match condition {
-			WitnessCondition::And(conditions) | WitnessCondition::Or(conditions) => {
-				for c in conditions {
-					self.check_depth(c, depth - 1)?
-				}
-			},
-			_ => (),
-		};
-
-		Ok(())
 	}
 
 	fn validate_subitems(&self, count: usize, _name: &str) -> Result<(), BuilderError> {
@@ -223,27 +191,27 @@ impl SignerTrait for Signer {
 		}
 	}
 
-	fn get_scopes(&self) -> &Vec<WitnessScope> {
+	fn get_scope(&self) -> WitnessScope {
 		match self {
-			Signer::AccountSigner(account_signer) => account_signer.get_scopes(),
-			Signer::ContractSigner(contract_signer) => contract_signer.get_scopes(),
-			Signer::TransactionSigner(transaction_signer) => transaction_signer.get_scopes(),
+			Signer::AccountSigner(account_signer) => account_signer.get_scope(),
+			Signer::ContractSigner(contract_signer) => contract_signer.get_scope(),
+			Signer::TransactionSigner(transaction_signer) => transaction_signer.get_scope(),
 		}
 	}
 
-	fn get_scopes_mut(&mut self) -> &mut Vec<WitnessScope> {
+	fn get_scope_mut(&mut self) -> &mut WitnessScope {
 		match self {
-			Signer::AccountSigner(account_signer) => account_signer.get_scopes_mut(),
-			Signer::ContractSigner(contract_signer) => contract_signer.get_scopes_mut(),
-			Signer::TransactionSigner(transaction_signer) => transaction_signer.get_scopes_mut(),
+			Signer::AccountSigner(account_signer) => account_signer.get_scope_mut(),
+			Signer::ContractSigner(contract_signer) => contract_signer.get_scope_mut(),
+			Signer::TransactionSigner(transaction_signer) => transaction_signer.get_scope_mut(),
 		}
 	}
 
-	fn set_scopes(&mut self, scopes: Vec<WitnessScope>) {
+	fn set_scope(&mut self, scope: WitnessScope) {
 		match self {
-			Signer::AccountSigner(account_signer) => account_signer.set_scopes(scopes),
-			Signer::ContractSigner(contract_signer) => contract_signer.set_scopes(scopes),
-			Signer::TransactionSigner(transaction_signer) => transaction_signer.set_scopes(scopes),
+			Signer::AccountSigner(account_signer) => account_signer.set_scope(scope),
+			Signer::ContractSigner(contract_signer) => contract_signer.set_scope(scope),
+			Signer::TransactionSigner(transaction_signer) => transaction_signer.set_scope(scope),
 		}
 	}
 
@@ -321,29 +289,26 @@ fn validate_serializable_subitems(count: usize, item_name: &str) -> Result<(), T
 pub(crate) fn validate_signer_serialization<S: SignerTrait>(
 	signer: &S,
 ) -> Result<(), TransactionError> {
-	if signer.get_scopes().contains(&WitnessScope::CustomContracts) {
+	if signer.get_scope().contains(WitnessScope::CUSTOM_CONTRACTS) {
 		validate_serializable_subitems(signer.get_allowed_contracts().len(), "allowed contracts")?;
 	}
 
-	if signer.get_scopes().contains(&WitnessScope::CustomGroups) {
+	if signer.get_scope().contains(WitnessScope::CUSTOM_GROUPS) {
 		validate_serializable_subitems(
 			signer.get_allowed_groups().len(),
 			"allowed contract groups",
 		)?;
 	}
 
-	if signer.get_scopes().contains(&WitnessScope::WitnessRules) {
+	if signer.get_scope().contains(WitnessScope::WITNESS_RULES) {
 		validate_serializable_subitems(signer.get_rules().len(), "rules")?;
 		for rule in signer.get_rules() {
-			signer
-				.check_depth(&rule.condition, WitnessCondition::MAX_NESTING_DEPTH as i8)
-				.map_err(|err| TransactionError::TransactionConfiguration(err.to_string()))?;
-			rule.condition.validate_serialization().map_err(|err| {
-				TransactionError::TransactionConfiguration(format!(
-					"Invalid witness condition: {}",
-					err
-				))
-			})?;
+			if !rule.is_valid() {
+				return Err(TransactionError::TransactionConfiguration(format!(
+					"Invalid witness condition: maximum nesting depth of {} exceeded",
+					WitnessCondition::MAX_NESTING_DEPTH
+				)));
+			}
 		}
 	}
 
@@ -442,14 +407,14 @@ impl Signer {
 		match self {
 			Signer::AccountSigner(account_signer) => try_build_transaction_signer(
 				account_signer.account.get_script_hash(),
-				account_signer.get_scopes(),
+				account_signer.get_scope(),
 				account_signer.get_allowed_contracts(),
 				account_signer.get_allowed_groups(),
 				account_signer.get_rules(),
 			),
 			Signer::ContractSigner(contract_signer) => try_build_transaction_signer(
 				*contract_signer.get_signer_hash(),
-				contract_signer.get_scopes(),
+				contract_signer.get_scope(),
 				contract_signer.get_allowed_contracts(),
 				contract_signer.get_allowed_groups(),
 				contract_signer.get_rules(),
@@ -499,14 +464,14 @@ impl From<ContractSigner> for Signer {
 
 fn try_build_transaction_signer(
 	signer_hash: H160,
-	scopes: &[WitnessScope],
+	scope: WitnessScope,
 	allowed_contracts: &[H160],
 	allowed_groups: &[Secp256r1PublicKey],
 	rules: &[WitnessRule],
 ) -> Result<TransactionSigner, BuilderError> {
 	TransactionSigner::new_full(
 		signer_hash,
-		scopes.to_vec(),
+		scope,
 		allowed_contracts.to_vec(),
 		allowed_groups.to_vec(),
 		rules.to_vec(),
@@ -539,7 +504,7 @@ impl Into<TransactionSigner> for Signer {
 		match self {
 			Signer::AccountSigner(account_signer) => try_build_transaction_signer(
 				account_signer.account.get_script_hash(),
-				account_signer.get_scopes(),
+				account_signer.get_scope(),
 				account_signer.get_allowed_contracts(),
 				account_signer.get_allowed_groups(),
 				account_signer.get_rules(),
@@ -547,7 +512,7 @@ impl Into<TransactionSigner> for Signer {
 			.expect("Signer already has valid scopes"),
 			Signer::ContractSigner(contract_signer) => try_build_transaction_signer(
 				*contract_signer.get_signer_hash(),
-				contract_signer.get_scopes(),
+				contract_signer.get_scope(),
 				contract_signer.get_allowed_contracts(),
 				contract_signer.get_allowed_groups(),
 				contract_signer.get_rules(),
@@ -669,7 +634,8 @@ mod tests {
 		ScriptHash, ScriptHashExtension,
 		builder::{
 			AccountSigner, BuilderError, ContractSigner, SignerTrait, TransactionError,
-			TransactionSigner, WitnessAction, WitnessCondition, WitnessRule, WitnessScope,
+			TransactionSigner, WitnessCondition, WitnessRule, WitnessRuleAction, WitnessScope,
+			uint160_from_script_hash,
 		},
 		codec::{Encoder, NeoSerializable},
 		config::NeoConstants,
@@ -701,7 +667,7 @@ mod tests {
 		let signer = AccountSigner::called_by_entry(&SCRIPT_HASH.deref().into()).unwrap();
 
 		assert_eq!(signer.signer_hash, *SCRIPT_HASH);
-		assert_eq!(signer.scopes, vec![WitnessScope::CalledByEntry]);
+		assert_eq!(signer.scope, WitnessScope::CALLED_BY_ENTRY);
 		assert!(signer.get_allowed_contracts().is_empty());
 		assert!(signer.get_allowed_groups().is_empty());
 	}
@@ -711,7 +677,7 @@ mod tests {
 		let signer = AccountSigner::global(&SCRIPT_HASH.deref().into()).unwrap();
 
 		assert_eq!(signer.signer_hash, *SCRIPT_HASH);
-		assert_eq!(signer.scopes, vec![WitnessScope::Global]);
+		assert_eq!(signer.scope, WitnessScope::GLOBAL);
 		assert!(signer.get_allowed_contracts().is_empty());
 		assert!(signer.get_allowed_groups().is_empty());
 	}
@@ -726,10 +692,8 @@ mod tests {
 
 		assert_eq!(signer.signer_hash, *SCRIPT_HASH);
 		assert_eq!(
-			signer.get_scopes().iter().cloned().collect::<HashSet<_>>(),
-			vec![WitnessScope::CalledByEntry, WitnessScope::CustomContracts]
-				.into_iter()
-				.collect()
+			signer.get_scope(),
+			WitnessScope::CALLED_BY_ENTRY | WitnessScope::CUSTOM_CONTRACTS
 		);
 		assert_eq!(
 			signer.get_allowed_contracts().iter().cloned().collect::<HashSet<_>>(),
@@ -747,7 +711,7 @@ mod tests {
 			.expect("Should be able to set allowed contracts in test");
 
 		assert_eq!(signer.signer_hash, *SCRIPT_HASH);
-		assert_eq!(signer.get_scopes(), &vec![WitnessScope::CustomContracts]);
+		assert_eq!(signer.get_scope(), WitnessScope::CUSTOM_CONTRACTS);
 		assert_eq!(
 			signer.get_allowed_contracts().iter().cloned().collect::<HashSet<_>>(),
 			vec![*SCRIPT_HASH1, *SCRIPT_HASH2].into_iter().collect()
@@ -764,7 +728,7 @@ mod tests {
 			.expect("Should be able to set allowed groups in test");
 
 		assert_eq!(signer.signer_hash, *SCRIPT_HASH);
-		assert_eq!(signer.get_scopes(), &vec![WitnessScope::CustomGroups]);
+		assert_eq!(signer.get_scope(), WitnessScope::CUSTOM_GROUPS);
 		assert_eq!(
 			signer.get_allowed_groups().iter().cloned().collect::<HashSet<_>>(),
 			vec![GROUP_PUB_KEY1.clone(), GROUP_PUB_KEY2.clone()].into_iter().collect()
@@ -885,7 +849,7 @@ mod tests {
 	#[test]
 	fn test_account_signer_try_to_array_rejects_too_many_allowed_contracts() {
 		let mut signer = AccountSigner::none(&SCRIPT_HASH.deref().into()).unwrap();
-		signer.set_scopes(vec![WitnessScope::CustomContracts]);
+		signer.set_scope(WitnessScope::CUSTOM_CONTRACTS);
 		signer
 			.get_allowed_contracts_mut()
 			.extend((0..=NeoConstants::MAX_SIGNER_SUBITEMS).map(|_| H160::zero()));
@@ -900,7 +864,7 @@ mod tests {
 	#[test]
 	fn test_contract_signer_try_to_array_rejects_too_many_allowed_groups() {
 		let mut signer = ContractSigner::called_by_entry(*SCRIPT_HASH, &[]);
-		signer.set_scopes(vec![WitnessScope::CustomGroups]);
+		signer.set_scope(WitnessScope::CUSTOM_GROUPS);
 		signer
 			.get_allowed_groups_mut()
 			.extend((0..=NeoConstants::MAX_SIGNER_SUBITEMS).map(|_| GROUP_PUB_KEY1.clone()));
@@ -914,15 +878,14 @@ mod tests {
 
 	#[test]
 	fn test_transaction_signer_try_to_array_rejects_rule_with_too_many_expressions() {
-		let mut signer =
-			TransactionSigner::new(*SCRIPT_HASH, vec![WitnessScope::WitnessRules]).unwrap();
+		let mut signer = TransactionSigner::new(*SCRIPT_HASH, WitnessScope::WITNESS_RULES).unwrap();
 		signer.get_rules_mut().push(WitnessRule::new(
-			WitnessAction::Allow,
-			WitnessCondition::And(
-				(0..=NeoConstants::MAX_SIGNER_SUBITEMS)
-					.map(|_| WitnessCondition::Boolean(true))
+			WitnessRuleAction::Allow,
+			WitnessCondition::And {
+				conditions: (0..=NeoConstants::MAX_SIGNER_SUBITEMS)
+					.map(|_| WitnessCondition::Boolean { value: true })
 					.collect(),
-			),
+			},
 		));
 
 		assert!(matches!(
@@ -934,10 +897,11 @@ mod tests {
 
 	#[test]
 	fn test_transaction_signer_try_to_array_rejects_too_many_rules() {
-		let mut signer =
-			TransactionSigner::new(*SCRIPT_HASH, vec![WitnessScope::WitnessRules]).unwrap();
-		let rule =
-			WitnessRule::new(WitnessAction::Allow, WitnessCondition::ScriptHash(*SCRIPT_HASH));
+		let mut signer = TransactionSigner::new(*SCRIPT_HASH, WitnessScope::WITNESS_RULES).unwrap();
+		let rule = WitnessRule::new(
+			WitnessRuleAction::Allow,
+			WitnessCondition::ScriptHash { hash: uint160_from_script_hash(&SCRIPT_HASH) },
+		);
 		signer
 			.get_rules_mut()
 			.extend((0..=NeoConstants::MAX_SIGNER_SUBITEMS).map(|_| rule.clone()));
@@ -958,7 +922,7 @@ mod tests {
 		let expected = format!(
 			"{}{:02x}",
 			hex::encode(SCRIPT_HASH.as_bytes()),
-			WitnessScope::Global.byte_repr()
+			WitnessScope::GLOBAL.to_byte()
 		);
 		assert_eq!(hex::encode(buffer.to_bytes()), expected);
 	}
@@ -971,7 +935,7 @@ mod tests {
 		let expected = format!(
 			"{}{:02x}02{}{}",
 			hex::encode(SCRIPT_HASH.as_bytes()),
-			WitnessScope::CustomContracts.byte_repr(),
+			WitnessScope::CUSTOM_CONTRACTS.to_byte(),
 			hex::encode(SCRIPT_HASH1.as_bytes()),
 			hex::encode(SCRIPT_HASH2.as_bytes())
 		);
@@ -989,7 +953,7 @@ mod tests {
 		let expected = format!(
 			"{}{:02x}02{}{}",
 			hex::encode(SCRIPT_HASH.as_bytes()),
-			WitnessScope::CustomGroups.byte_repr(),
+			WitnessScope::CUSTOM_GROUPS.to_byte(),
 			GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 			GROUP_PUB_KEY2.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 		);
@@ -1000,8 +964,8 @@ mod tests {
 	#[test]
 	fn test_serialize_multiple_scopes_contracts_groups_and_rules() {
 		let rule = WitnessRule::new(
-			WitnessAction::Allow,
-			WitnessCondition::CalledByContract(*SCRIPT_HASH1),
+			WitnessRuleAction::Allow,
+			WitnessCondition::CalledByContract { hash: uint160_from_script_hash(&SCRIPT_HASH1) },
 		);
 		let mut signer = AccountSigner::called_by_entry(&SCRIPT_HASH.deref().into()).unwrap();
 		signer
@@ -1023,7 +987,7 @@ mod tests {
 			"01",
 			"01",
 			"28",
-			hex::encode(SCRIPT_HASH1.as_bytes())
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array())
 		);
 
 		assert_eq!(signer.to_array(), hex::decode(&expected).unwrap());
@@ -1031,12 +995,12 @@ mod tests {
 
 	#[test]
 	fn test_fail_deserialize_too_many_contracts() {
-		let mut serialized = format!("{}1111", hex::encode(SCRIPT_HASH.as_bytes()));
+		let mut data = SCRIPT_HASH.as_bytes().to_vec();
+		data.push(0x11); // scope: CalledByEntry | CustomContracts
+		data.push(0x11); // list length 17 exceeds MAX_SIGNER_SUBITEMS
 		for _ in 0..=17 {
-			serialized.push_str(&hex::encode(SCRIPT_HASH1.as_bytes()));
+			data.extend_from_slice(SCRIPT_HASH1.as_bytes());
 		}
-		let mut data = hex::decode(&serialized).unwrap();
-		data.insert(0, 1);
 
 		let err = Signer::from_bytes(&data).unwrap_err();
 
@@ -1085,11 +1049,13 @@ mod tests {
 	#[test]
 	fn test_get_size() {
 		let rule = WitnessRule::new(
-			WitnessAction::Allow,
-			WitnessCondition::And(vec![
-				WitnessCondition::Boolean(true),
-				WitnessCondition::Boolean(false),
-			]),
+			WitnessRuleAction::Allow,
+			WitnessCondition::And {
+				conditions: vec![
+					WitnessCondition::Boolean { value: true },
+					WitnessCondition::Boolean { value: false },
+				],
+			},
 		);
 		let mut signer = AccountSigner::called_by_entry(&SCRIPT_HASH.deref().into()).unwrap();
 		signer
@@ -1126,10 +1092,12 @@ mod tests {
 	#[test]
 	fn test_serialize_deserialize_max_nested_rules() {
 		let rule = WitnessRule::new(
-			WitnessAction::Allow,
-			WitnessCondition::And(vec![WitnessCondition::And(vec![WitnessCondition::Boolean(
-				true,
-			)])]),
+			WitnessRuleAction::Allow,
+			WitnessCondition::And {
+				conditions: vec![WitnessCondition::And {
+					conditions: vec![WitnessCondition::Boolean { value: true }],
+				}],
+			},
 		);
 
 		let mut buffer = Encoder::new();
@@ -1145,8 +1113,10 @@ mod tests {
 
 	#[test]
 	fn test_fail_adding_rules_to_global_signer() {
-		let rule =
-			WitnessRule::new(WitnessAction::Allow, WitnessCondition::ScriptHash(*SCRIPT_HASH));
+		let rule = WitnessRule::new(
+			WitnessRuleAction::Allow,
+			WitnessCondition::ScriptHash { hash: uint160_from_script_hash(&SCRIPT_HASH) },
+		);
 
 		let mut signer = AccountSigner::global(&SCRIPT_HASH.deref().into()).unwrap();
 
@@ -1162,8 +1132,10 @@ mod tests {
 
 	#[test]
 	fn test_fail_adding_too_many_rules() {
-		let rule =
-			WitnessRule::new(WitnessAction::Allow, WitnessCondition::ScriptHash(*SCRIPT_HASH));
+		let rule = WitnessRule::new(
+			WitnessRuleAction::Allow,
+			WitnessCondition::ScriptHash { hash: uint160_from_script_hash(&SCRIPT_HASH) },
+		);
 
 		let mut signer = AccountSigner::none(&SCRIPT_HASH.deref().into()).unwrap();
 
@@ -1263,14 +1235,14 @@ mod tests {
 		let mut signer = AccountSigner::called_by_entry(&SCRIPT_HASH.deref().into()).unwrap();
 		signer.set_allowed_contracts(vec![*SCRIPT_HASH1]).unwrap();
 		let expected_hash = signer.get_script_hash();
-		let expected_scopes = signer.get_scopes().clone();
+		let expected_scope = signer.get_scope();
 		let expected_contracts = signer.get_allowed_contracts().clone();
 		let signer = Signer::from(signer);
 
 		let converted = signer.try_to_transaction_signer().unwrap();
 
 		assert_eq!(converted.account, expected_hash);
-		assert_eq!(converted.scopes, expected_scopes);
+		assert_eq!(converted.scope, expected_scope);
 		assert_eq!(converted.allowed_contracts, Some(expected_contracts));
 		assert_eq!(converted.allowed_groups, Some(Vec::new()));
 		assert_eq!(converted.rules, Some(Vec::new()));
@@ -1281,7 +1253,7 @@ mod tests {
 		let account =
 			Account::from_wif("Kzt94tAAiZSgH7Yt4i25DW6jJFprZFPSqTgLr5dWmWgKDKCjXMfZ").unwrap();
 		let mut account_signer = AccountSigner::called_by_entry(&account).unwrap();
-		account_signer.scopes = vec![WitnessScope::Global, WitnessScope::CalledByEntry];
+		account_signer.scope = WitnessScope::GLOBAL | WitnessScope::CALLED_BY_ENTRY;
 		let signer = Signer::from(account_signer);
 
 		let err = signer.try_to_transaction_signer().unwrap_err();
@@ -1297,8 +1269,8 @@ mod tests {
 	#[test]
 	fn test_serialize_with_multiple_scopes_contracts_groups_and_rules() {
 		let rule = WitnessRule::new(
-			WitnessAction::Allow,
-			WitnessCondition::CalledByContract(*SCRIPT_HASH1),
+			WitnessRuleAction::Allow,
+			WitnessCondition::CalledByContract { hash: uint160_from_script_hash(&SCRIPT_HASH1) },
 		);
 		let mut signer = AccountSigner::called_by_entry(&SCRIPT_HASH.deref().into()).unwrap();
 		signer
@@ -1320,7 +1292,7 @@ mod tests {
 			"01",
 			"01",
 			"28",
-			hex::encode(SCRIPT_HASH1.as_bytes())
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array())
 		);
 
 		assert_eq!(signer.to_array(), hex::decode(&expected).unwrap());
@@ -1341,7 +1313,7 @@ mod tests {
 			"01",
 			"01",
 			"28",
-			hex::encode(SCRIPT_HASH1.as_bytes())
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array())
 		);
 		let serialized = hex::decode(&data_str).unwrap();
 
@@ -1349,15 +1321,13 @@ mod tests {
 
 		assert_eq!(signer.get_signer_hash(), SCRIPT_HASH.deref());
 
-		let expected_scopes: HashSet<WitnessScope> = vec![
-			WitnessScope::CalledByEntry,
-			WitnessScope::CustomContracts,
-			WitnessScope::CustomGroups,
-			WitnessScope::WitnessRules,
-		]
-		.into_iter()
-		.collect();
-		assert_eq!(signer.get_scopes().iter().cloned().collect::<HashSet<_>>(), expected_scopes);
+		assert_eq!(
+			signer.get_scope(),
+			WitnessScope::CALLED_BY_ENTRY
+				| WitnessScope::CUSTOM_CONTRACTS
+				| WitnessScope::CUSTOM_GROUPS
+				| WitnessScope::WITNESS_RULES
+		);
 
 		assert_eq!(
 			signer.get_allowed_contracts().iter().cloned().collect::<HashSet<_>>(),
@@ -1370,7 +1340,10 @@ mod tests {
 		);
 
 		let rule = &signer.get_rules()[0];
-		assert_eq!(rule.action, WitnessAction::Allow);
-		assert_eq!(rule.condition, WitnessCondition::CalledByContract(*SCRIPT_HASH1));
+		assert_eq!(rule.action, WitnessRuleAction::Allow);
+		assert_eq!(
+			rule.condition,
+			WitnessCondition::CalledByContract { hash: uint160_from_script_hash(&SCRIPT_HASH1) }
+		);
 	}
 }

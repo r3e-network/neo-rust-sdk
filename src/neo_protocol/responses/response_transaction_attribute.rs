@@ -1,15 +1,7 @@
-use crate::builder::OracleResponseCode;
+pub use neo3_primitives::TransactionAttributeType;
+
 use primitive_types::H256;
 use serde::{Deserialize, Deserializer, Serialize};
-
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum TransactionAttributeType {
-	HighPriority,
-	OracleResponse,
-	NotValidBefore,
-	Conflicts,
-}
 
 #[derive(Debug, Serialize, Deserialize, Hash, Clone, PartialEq)]
 pub struct HighPriorityAttribute {}
@@ -52,52 +44,8 @@ pub enum TransactionAttributeEnum {
 pub struct OracleResponse {
 	pub(crate) id: u64,
 	#[serde(rename = "code")]
-	pub(crate) response_code: OracleResponseCode,
+	pub(crate) response_code: crate::builder::OracleResponseCode,
 	pub(crate) result: String,
-}
-
-impl TransactionAttributeType {
-	/// Converts this attribute type to the canonical
-	/// `neo3_primitives::TransactionAttributeType` owned by the node. The
-	/// canonical type carries the protocol byte values and additionally
-	/// defines `NotaryAssisted`, which the SDK response type does not
-	/// model; direct re-export is deferred to v5.
-	pub fn into_canonical(self) -> neo3_primitives::TransactionAttributeType {
-		match self {
-			TransactionAttributeType::HighPriority => {
-				neo3_primitives::TransactionAttributeType::HighPriority
-			},
-			TransactionAttributeType::OracleResponse => {
-				neo3_primitives::TransactionAttributeType::OracleResponse
-			},
-			TransactionAttributeType::NotValidBefore => {
-				neo3_primitives::TransactionAttributeType::NotValidBefore
-			},
-			TransactionAttributeType::Conflicts => {
-				neo3_primitives::TransactionAttributeType::Conflicts
-			},
-		}
-	}
-
-	/// Maps a canonical node attribute type back onto the SDK enum. Returns
-	/// `None` for types without an SDK variant (`NotaryAssisted`).
-	pub fn try_from_canonical(value: neo3_primitives::TransactionAttributeType) -> Option<Self> {
-		match value {
-			neo3_primitives::TransactionAttributeType::HighPriority => {
-				Some(TransactionAttributeType::HighPriority)
-			},
-			neo3_primitives::TransactionAttributeType::OracleResponse => {
-				Some(TransactionAttributeType::OracleResponse)
-			},
-			neo3_primitives::TransactionAttributeType::NotValidBefore => {
-				Some(TransactionAttributeType::NotValidBefore)
-			},
-			neo3_primitives::TransactionAttributeType::Conflicts => {
-				Some(TransactionAttributeType::Conflicts)
-			},
-			neo3_primitives::TransactionAttributeType::NotaryAssisted => None,
-		}
-	}
 }
 
 /// Custom deserialization function for height that handles both number and string JSON values.
@@ -120,23 +68,27 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn test_canonical_transaction_attribute_type_bridge_matches_node() {
+	fn test_transaction_attribute_type_is_canonical_node_type() {
+		// Byte values are the protocol type bytes emitted on the wire.
 		let pairs = [
 			(TransactionAttributeType::HighPriority, 0x01u8),
 			(TransactionAttributeType::OracleResponse, 0x11),
 			(TransactionAttributeType::NotValidBefore, 0x20),
 			(TransactionAttributeType::Conflicts, 0x21),
+			(TransactionAttributeType::NotaryAssisted, 0x22),
 		];
 		for (attr_type, byte) in pairs {
-			let canonical = attr_type.clone().into_canonical();
-			assert_eq!(canonical.to_byte(), byte);
-			assert_eq!(TransactionAttributeType::try_from_canonical(canonical), Some(attr_type));
+			assert_eq!(attr_type.to_byte(), byte);
 		}
+		// The canonical type serializes the numeric protocol byte, matching
+		// what real Neo nodes emit in RPC JSON.
+		assert_eq!(serde_json::to_string(&TransactionAttributeType::OracleResponse).unwrap(), "17");
 		assert_eq!(
-			TransactionAttributeType::try_from_canonical(
-				neo3_primitives::TransactionAttributeType::NotaryAssisted
-			),
-			None
+			serde_json::from_str::<TransactionAttributeType>("17").unwrap(),
+			TransactionAttributeType::OracleResponse
 		);
+		// Canonical node semantics: only Conflicts may repeat per transaction.
+		assert!(TransactionAttributeType::Conflicts.allows_multiple());
+		assert!(!TransactionAttributeType::NotaryAssisted.allows_multiple());
 	}
 }

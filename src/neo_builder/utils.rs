@@ -192,7 +192,7 @@ mod tests {
 	#[test]
 	fn test_signer_to_value_is_structured_json() {
 		let signer = Signer::TransactionSigner(
-			TransactionSigner::new(H160::zero(), vec![WitnessScope::CalledByEntry]).unwrap(),
+			TransactionSigner::new(H160::zero(), WitnessScope::CALLED_BY_ENTRY).unwrap(),
 		);
 
 		assert_eq!(signer.to_value(), serde_json::to_value(&signer).unwrap());
