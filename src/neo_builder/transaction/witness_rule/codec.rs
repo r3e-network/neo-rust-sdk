@@ -1,26 +1,21 @@
-//! SDK binary codec for the canonical witness-rule types.
+//! SDK binary codec facade for the canonical witness-rule types.
 //!
 //! `WitnessCondition` and `WitnessRule` are owned by the node crate
-//! (`neo3-primitives`) and deliberately know nothing about the SDK codec
-//! layer, so this module supplies the local `NeoSerializable`
-//! implementations. The byte layout mirrors the node's `neo-io` serializer
-//! and C# `WitnessCondition` exactly: a `WitnessConditionType` byte,
-//! C# `MaxSubitems` (16) / `MaxNestingDepth` (3) bounds, `UInt160` in wire
-//! (little-endian) order and fixed 33-byte compressed ECPoint groups.
+//! (`neo3-primitives`); their wire encoding, size accounting and bounds
+//! (C# `MaxSubitems` (16) / `MaxNestingDepth` (3), `UInt160` in wire
+//! (little-endian) order and fixed 33-byte compressed ECPoint groups) are
+//! the canonical `neo-io` codec. This module only bridges that codec to the
+//! SDK `Encoder`/`Decoder` layer and hosts the SDK-side hash/conversion
+//! helpers.
 
 use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
-use neo3_primitives::{
-	UInt160, WitnessCondition, WitnessConditionType, WitnessRule, WitnessRuleAction,
-};
+use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_primitives::{UInt160, WitnessCondition, WitnessRule};
 use primitive_types::H160;
 use std::hash::{Hash, Hasher};
-
-/// Size of a compressed ECPoint group on the wire (canonical
-/// `ECPOINT_COMPRESSED_SIZE`).
-const ECPOINT_SIZE: usize = 33;
 
 /// Converts the SDK big-endian [`H160`] into the canonical [`UInt160`]
 /// representing the same script hash.
@@ -63,34 +58,34 @@ impl NeoSerializable for WitnessCondition {
 		WitnessCondition::size(self)
 	}
 
+	/// Encodes through the canonical `neo-io` witness-rule codec.
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_u8(self.condition_type().to_byte());
-		match self {
-			WitnessCondition::Boolean { value } => writer.write_bool(*value),
-			WitnessCondition::Not { condition } => condition.encode(writer),
-			WitnessCondition::And { conditions } | WitnessCondition::Or { conditions } => {
-				if let Err(e) = writer.write_var_int(conditions.len() as i64) {
-					tracing::warn!(error = %e, "Failed to encode witness condition list length");
-				}
-				for condition in conditions {
-					condition.encode(writer);
-				}
-			},
-			WitnessCondition::ScriptHash { hash } | WitnessCondition::CalledByContract { hash } => {
-				writer.write_bytes(&hash.to_array());
-			},
-			WitnessCondition::Group { group } | WitnessCondition::CalledByGroup { group } => {
-				writer.write_bytes(group);
-			},
-			WitnessCondition::CalledByEntry => {},
+		let mut binary_writer = BinaryWriter::new();
+		if let Err(err) = Serializable::serialize(self, &mut binary_writer) {
+			tracing::warn!(error = %err, "Failed to encode witness condition");
 		}
+		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
+	/// Decodes through the canonical `neo-io` witness-rule codec.
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
 	where
 		Self: Sized,
 	{
-		decode_condition(reader, WitnessCondition::MAX_NESTING_DEPTH)
+		// Parse with the canonical codec on a copy of the decoder, then
+		// advance the real decoder by exactly the bytes the condition used.
+		let mut peek = reader.clone();
+		let bytes = peek
+			.read_bytes(peek.available())
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		let mut memory_reader = MemoryReader::new(&bytes);
+		let condition = <WitnessCondition as Serializable>::deserialize(&mut memory_reader)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		let consumed = bytes.len() - memory_reader.remaining();
+		reader
+			.read_bytes(consumed)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		Ok(condition)
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -108,19 +103,34 @@ impl NeoSerializable for WitnessRule {
 		WitnessRule::size(self)
 	}
 
+	/// Encodes through the canonical `neo-io` witness-rule codec.
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_u8(self.action.to_byte());
-		self.condition.encode(writer);
+		let mut binary_writer = BinaryWriter::new();
+		if let Err(err) = Serializable::serialize(self, &mut binary_writer) {
+			tracing::warn!(error = %err, "Failed to encode witness rule");
+		}
+		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
+	/// Decodes through the canonical `neo-io` witness-rule codec.
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
 	where
 		Self: Sized,
 	{
-		let action = WitnessRuleAction::from_byte(reader.read_u8_safe()?)
-			.ok_or(TransactionError::InvalidTransaction)?;
-		let condition = decode_condition(reader, WitnessCondition::MAX_NESTING_DEPTH)?;
-		Ok(WitnessRule { action, condition })
+		// Parse with the canonical codec on a copy of the decoder, then
+		// advance the real decoder by exactly the bytes the rule used.
+		let mut peek = reader.clone();
+		let bytes = peek
+			.read_bytes(peek.available())
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		let mut memory_reader = MemoryReader::new(&bytes);
+		let rule = <WitnessRule as Serializable>::deserialize(&mut memory_reader)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		let consumed = bytes.len() - memory_reader.remaining();
+		reader
+			.read_bytes(consumed)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
+		Ok(rule)
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -128,67 +138,6 @@ impl NeoSerializable for WitnessRule {
 		self.encode(&mut writer);
 		writer.to_bytes()
 	}
-}
-
-/// Decodes a condition, enforcing the C# nesting-depth budget.
-fn decode_condition(
-	reader: &mut Decoder,
-	depth: usize,
-) -> Result<WitnessCondition, TransactionError> {
-	if depth == 0 {
-		return Err(TransactionError::InvalidWitnessCondition);
-	}
-	let condition_type = WitnessConditionType::from_byte(reader.read_u8_safe()?)
-		.ok_or(TransactionError::InvalidTransaction)?;
-	match condition_type {
-		WitnessConditionType::Boolean => {
-			Ok(WitnessCondition::Boolean { value: reader.read_bool_safe()? })
-		},
-		WitnessConditionType::Not => {
-			Ok(WitnessCondition::Not { condition: Box::new(decode_condition(reader, depth - 1)?) })
-		},
-		WitnessConditionType::And | WitnessConditionType::Or => {
-			let len = read_bounded_len(reader, WitnessCondition::MAX_SUBITEMS)?;
-			let mut conditions = Vec::with_capacity(len);
-			for _ in 0..len {
-				conditions.push(decode_condition(reader, depth - 1)?);
-			}
-			if condition_type == WitnessConditionType::And {
-				Ok(WitnessCondition::And { conditions })
-			} else {
-				Ok(WitnessCondition::Or { conditions })
-			}
-		},
-		WitnessConditionType::ScriptHash => {
-			Ok(WitnessCondition::ScriptHash { hash: read_uint160(reader)? })
-		},
-		WitnessConditionType::CalledByContract => {
-			Ok(WitnessCondition::CalledByContract { hash: read_uint160(reader)? })
-		},
-		WitnessConditionType::Group => {
-			Ok(WitnessCondition::Group { group: reader.read_bytes(ECPOINT_SIZE)? })
-		},
-		WitnessConditionType::CalledByGroup => {
-			Ok(WitnessCondition::CalledByGroup { group: reader.read_bytes(ECPOINT_SIZE)? })
-		},
-		WitnessConditionType::CalledByEntry => Ok(WitnessCondition::CalledByEntry),
-	}
-}
-
-fn read_bounded_len(reader: &mut Decoder, max_len: usize) -> Result<usize, TransactionError> {
-	let len: usize = reader
-		.read_var_int()?
-		.try_into()
-		.map_err(|_| TransactionError::InvalidWitnessCondition)?;
-	if len > max_len {
-		return Err(TransactionError::InvalidWitnessCondition);
-	}
-	Ok(len)
-}
-
-fn read_uint160(reader: &mut Decoder) -> Result<UInt160, TransactionError> {
-	let bytes = reader.read_bytes(UInt160::LENGTH)?;
-	UInt160::from_bytes(&bytes).map_err(|_| TransactionError::InvalidTransaction)
 }
 
 #[cfg(test)]
@@ -200,7 +149,12 @@ mod tests {
 		crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 		neo_types::ScriptHashExtension,
 	};
+	use neo3_primitives::WitnessRuleAction;
 	use primitive_types::H160;
+
+	/// Size of a compressed ECPoint group on the wire (canonical
+	/// `ECPOINT_COMPRESSED_SIZE`).
+	const ECPOINT_SIZE: usize = 33;
 
 	fn group() -> Vec<u8> {
 		let mut bytes = vec![0x02];

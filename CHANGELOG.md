@@ -69,6 +69,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 15 of the node-convergence campaign delegates the
+  witness-rule binary codec to the node: the SDK's hand-rolled
+  `NeoSerializable` wire bodies for the canonical `WitnessCondition` and
+  `WitnessRule` (the per-variant `encode` match, `decode_condition` with its
+  depth budget, and the `read_bounded_len`/`read_uint160` helpers) were
+  deleted and now delegate to the canonical `neo-io` `Serializable` codec
+  via the SDK encoder bridge. Wire bytes are unchanged (the SDK codec was
+  written to mirror the node layout); encoding now additionally enforces
+  the canonical validation — empty composite conditions and composites
+  above `WitnessCondition::MAX_SUBITEMS` are rejected with the node's
+  errors instead of being silently serialized. All byte-layout,
+  round-trip and JSON tests pass unchanged.
 - **Breaking**: wave 14 of the node-convergence campaign delegates all
   signer wire encoding to the canonical `neo3_protocol::payloads::Signer`:
   the three SDK signer types (`AccountSigner`, `ContractSigner`,
