@@ -152,15 +152,16 @@ impl WitnessExt for Witness {
 	}
 
 	fn try_encode(&self, writer: &mut Encoder) -> Result<(), BuilderError> {
-		// SDK wire bound preserved: each script must fit the maximum transaction
-		// size (the canonical `Witness` bounds its own decoder at 1024 bytes).
+		// The node bounds each witness script at 1024 bytes (canonical
+		// `MAX_INVOCATION_SCRIPT`/`MAX_VERIFICATION_SCRIPT`); align the SDK
+		// to the same wire limit.
 		for (name, script) in
 			[("invocation", self.invocation_script()), ("verification", self.verification_script())]
 		{
-			if script.len() > NeoConstants::MAX_TRANSACTION_SIZE as usize {
+			if script.len() > NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize {
 				return Err(BuilderError::InvalidScript(format!(
-					"{name} script exceeds maximum transaction size of {} bytes",
-					NeoConstants::MAX_TRANSACTION_SIZE
+					"{name} script exceeds maximum witness script size of {} bytes",
+					NeoConstants::MAX_WITNESS_SCRIPT_SIZE
 				)));
 			}
 		}
@@ -205,12 +206,12 @@ impl NeoSerializable for Witness {
 
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error> {
 		let invocation = reader
-			.read_var_bytes_bounded(NeoConstants::MAX_TRANSACTION_SIZE as usize)
+			.read_var_bytes_bounded(NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize)
 			.map_err(|err| {
 				BuilderError::InvalidScript(format!("Failed to decode witness: {err}"))
 			})?;
 		let verification = reader
-			.read_var_bytes_bounded(NeoConstants::MAX_TRANSACTION_SIZE as usize)
+			.read_var_bytes_bounded(NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize)
 			.map_err(|err| {
 				BuilderError::InvalidScript(format!("Failed to decode witness: {err}"))
 			})?;

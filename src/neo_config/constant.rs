@@ -20,6 +20,12 @@ impl NeoConstants {
 	// Transactions & Contracts
 	pub const CURRENT_TX_VERSION: u8 = 0;
 	pub const MAX_TRANSACTION_SIZE: u32 = 102400;
+	/// Maximum witness (verification/invocation) script size on the node wire.
+	///
+	/// Matches the canonical `Witness` limits `MAX_INVOCATION_SCRIPT` and
+	/// `MAX_VERIFICATION_SCRIPT` (1024 bytes each, private in the node's
+	/// `neo-protocol/src/witness.rs`).
+	pub const MAX_WITNESS_SCRIPT_SIZE: u32 = 1024;
 	pub const MAX_TRANSACTION_ATTRIBUTES: u32 = 16;
 	pub const MAX_SIGNER_SUBITEMS: u32 = 16;
 	pub const MAX_MANIFEST_SIZE: u32 = 0xFFFF;

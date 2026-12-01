@@ -127,10 +127,12 @@ impl InvocationScript {
 	}
 
 	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), BuilderError> {
-		if self.script.len() > NeoConstants::MAX_TRANSACTION_SIZE as usize {
+		// The node bounds witness scripts at 1024 bytes (canonical
+		// `MAX_INVOCATION_SCRIPT`); align the SDK to the same wire limit.
+		if self.script.len() > NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize {
 			return Err(BuilderError::InvalidScript(format!(
-				"invocation script exceeds maximum transaction size of {} bytes",
-				NeoConstants::MAX_TRANSACTION_SIZE
+				"invocation script exceeds maximum witness script size of {} bytes",
+				NeoConstants::MAX_WITNESS_SCRIPT_SIZE
 			)));
 		}
 
@@ -202,7 +204,8 @@ impl NeoSerializable for InvocationScript {
 	}
 
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error> {
-		let script = reader.read_var_bytes_bounded(NeoConstants::MAX_TRANSACTION_SIZE as usize)?;
+		let script =
+			reader.read_var_bytes_bounded(NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize)?;
 		Ok(Self { script })
 	}
 	fn to_array(&self) -> Vec<u8> {
@@ -305,16 +308,19 @@ mod tests {
 
 	#[test]
 	fn test_try_to_array_rejects_oversized_script() {
-		let script =
-			InvocationScript::new_with_script(vec![
-				0_u8;
-				NeoConstants::MAX_TRANSACTION_SIZE as usize + 1
-			]);
+		// The node bounds witness scripts at 1024 bytes (canonical
+		// `MAX_INVOCATION_SCRIPT`).
+		let script = InvocationScript::new_with_script(vec![
+			0_u8;
+			NeoConstants::MAX_WITNESS_SCRIPT_SIZE
+				as usize
+				+ 1
+		]);
 
 		assert!(matches!(
 			script.try_to_array(),
 			Err(BuilderError::InvalidScript(message))
-				if message.contains("invocation script exceeds maximum transaction size")
+				if message.contains("invocation script exceeds maximum witness script size")
 		));
 	}
 }

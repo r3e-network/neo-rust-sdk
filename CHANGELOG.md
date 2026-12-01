@@ -69,6 +69,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 19 of the node-convergence campaign aligns the
+  witness-script wire bounds with the node: verification scripts,
+  invocation scripts and the builder `Witness` codec now reject scripts
+  above 1024 bytes (the canonical `Witness` limits `MAX_INVOCATION_SCRIPT`
+  and `MAX_VERIFICATION_SCRIPT`) on both encode and decode instead of the
+  previous 100KB transaction-size cap — the SDK no longer accepts witness
+  payloads the node would reject on the wire. The limit is exported as
+  `NeoConstants::MAX_WITNESS_SCRIPT_SIZE`; committee-sized multisig
+  scripts still fit. The transaction-size limit itself already matched
+  the canonical 102400-byte value.
 - **Breaking**: wave 18 of the node-convergence campaign flips the NEF file
   types to the canonical node types: `NefFile` and `MethodToken` are now
   re-exports of `neo3_smart_contract` (pinned v0.23.0) instead of local
