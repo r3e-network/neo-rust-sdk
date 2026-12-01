@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 24 of the node-convergence campaign replaces the SDK's
+  `StackItem` enum with a re-export of the canonical `neo3_vm::StackValue` and
+  adds the canonical `StackItemType` enum to the public surface. Variants are
+  the node's tuple forms (`StackItem::Integer(5)`, `StackItem::ByteString(bytes)`,
+  `StackItem::Map(vec![(key, value)])`, `StackItem::Interop(id)`), byte
+  payloads are raw bytes instead of Base64 text, `StackItem::Any` is gone (an
+  absent value is `StackItem::Null`) and `InteropInterface`/`MapEntry`/`Pointer
+  { .. }` struct variants are gone. The serde form is the node's JSON-RPC
+  `{"type", "value"}` envelope, so stack items parse from and render to exactly
+  what a Neo node sends. The SDK accessors move to a new `StackValueExt` trait
+  (`as_bool`, `as_string`, `as_int`, `as_array`, `as_array_ref`, `as_map`,
+  `as_map_entries`, `as_address`, `as_public_key`, `as_hash160`, `as_hash256`,
+  `len`, `is_empty`, `get`); the node's inherent `as_bytes`, `to_bigint`,
+  `item_type` and `item_type_name` stay on the type. Removed: the `From`
+  conversions from primitives, `H160` and `&str`, the `Display` impl, the type
+  tag constants (`MAP_VALUE` and friends, use `StackItemType`), `new_byte_string`
+  and the `InteropInterface`/`Iterator` payload variants. **Session iterators**:
+  `InteropInterface` stack items no longer carry their session id inside the
+  stack value, so `InvocationResult` records the wire `id` of every top-level
+  stack item in a new `iterator_ids` field (aligned with `stack`, restored on
+  serialization), read through `InvocationResult::iterator_id(index)`, and
+  `call_function_returning_iterator` reports `InvalidResponse` when the node
+  omits it. **Fixes**: `NameService::get_name_state` built its map keys
+  from non-Base64 text so the `name`/`expiration`/`admin` lookups never
+  matched the returned record, `get_roots` returned the debug text instead of
+  the root name, NEP-17 balances are decoded through the node's canonical
+  integer decoding instead of the legacy byte form, and `NotaryDeposit`,
+  `WhitelistedContract` and `ContractIdentifiers` accepted only `Struct { .. }`
+  payload shapes. Node-side
+  enabler (r3e-network/neo-rs `ba0ea2144`): `StackValue` wire serde and
+  wire-exact RPC client models.
+
 - **Breaking**: wave 23 of the node-convergence campaign replaces the SDK's
   `ContractParameter` struct with a direct `pub use` re-export of the canonical
   `neo3_smart_contract::ContractParameter` and adds the canonical

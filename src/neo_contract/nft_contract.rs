@@ -8,7 +8,7 @@ use crate::{
 		ContractError,
 		traits::{NonFungibleTokenTrait, SmartContractTrait, TokenTrait},
 	},
-	neo_types::{Bytes, ContractParameter, NNSName, StackItem},
+	neo_types::{Bytes, ContractParameter, NNSName, StackItem, StackValueExt},
 };
 
 #[derive(Debug)]
@@ -132,7 +132,7 @@ impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P>
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		let map = stack_item.as_map().ok_or_else(|| {
-			ContractError::UnexpectedReturnType(stack_item.to_string() + StackItem::MAP_VALUE)
+			ContractError::UnexpectedReturnType(format!("Expected Map, got {stack_item:?}"))
 		})?;
 
 		map.into_iter()

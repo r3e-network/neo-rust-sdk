@@ -249,21 +249,17 @@ mod tests {
 	#[test]
 	fn test_stack_item_creation() {
 		// Test different stack item types using the correct API
-		let integer_item = StackItem::Integer { value: 42.into() };
-		let boolean_item = StackItem::Boolean { value: true };
-		let byte_string_item = StackItem::new_byte_string("hello".as_bytes().to_vec());
-		let array_item = StackItem::Array {
-			value: vec![
-				StackItem::Integer { value: 1.into() },
-				StackItem::Integer { value: 2.into() },
-			],
-		};
+		let integer_item = StackItem::Integer(42.into());
+		let boolean_item = StackItem::Boolean(true);
+		let byte_string_item = StackItem::ByteString("hello".as_bytes().to_vec());
+		let array_item =
+			StackItem::Array(vec![StackItem::Integer(1.into()), StackItem::Integer(2.into())]);
 
 		// Verify stack item types using correct pattern matching
-		assert!(matches!(integer_item, StackItem::Integer { .. }));
-		assert!(matches!(boolean_item, StackItem::Boolean { .. }));
-		assert!(matches!(byte_string_item, StackItem::ByteString { .. }));
-		assert!(matches!(array_item, StackItem::Array { .. }));
+		assert!(matches!(integer_item, StackItem::Integer(..)));
+		assert!(matches!(boolean_item, StackItem::Boolean(..)));
+		assert!(matches!(byte_string_item, StackItem::ByteString(..)));
+		assert!(matches!(array_item, StackItem::Array(..)));
 	}
 
 	#[tokio::test]

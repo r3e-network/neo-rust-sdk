@@ -59,7 +59,7 @@ use crate::neo_clients::{APITrait, HttpProvider, RpcClient};
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 // use crate::neo_protocol::AccountTrait;
 use crate::neo_types::{
-	ContractParameter, NeoVMStateType, ScriptHash, ScriptHashExtension, StackItem,
+	ContractParameter, NeoVMStateType, ScriptHash, ScriptHashExtension, StackItem, StackValueExt,
 };
 use crate::sdk::DecimalAmount;
 use serde::{Deserialize, Serialize};
@@ -574,7 +574,7 @@ impl TransactionSimulator {
 	/// Decode a 20-byte script hash stack item into a Neo N3 address.
 	fn stack_item_to_address(item: &StackItem) -> Option<String> {
 		let bytes = item.as_bytes()?;
-		let script_hash = ScriptHash::from_slice(&bytes);
+		let script_hash = ScriptHash::from_slice(bytes);
 		Some(script_hash.to_address())
 	}
 
@@ -958,7 +958,7 @@ mod tests {
 	#[test]
 	fn test_extract_token_symbol_reads_first_stack_item() {
 		let result = InvocationResult {
-			stack: vec![StackItem::ByteString { value: "R0FT".to_string() }],
+			stack: vec![StackItem::ByteString(b"GAS".to_vec())],
 			..Default::default()
 		};
 
@@ -968,10 +968,7 @@ mod tests {
 
 	#[test]
 	fn test_extract_token_symbol_rejects_non_string_items() {
-		let result = InvocationResult {
-			stack: vec![StackItem::Map { value: vec![] }],
-			..Default::default()
-		};
+		let result = InvocationResult { stack: vec![StackItem::Map(vec![])], ..Default::default() };
 
 		let err = TransactionSimulator::extract_token_symbol(&result).unwrap_err();
 		match err {
@@ -1036,7 +1033,6 @@ mod tests {
 	#[tokio::test]
 	async fn test_transfer_notification_parses_real_state() {
 		use crate::neo_types::Notification as ContractNotification;
-		use base64::Engine;
 
 		let client = Arc::new(RpcClient::new(HttpProvider::new("http://localhost:10332").unwrap()));
 		let mut simulator = TransactionSimulator::new(client);
@@ -1044,17 +1040,11 @@ mod tests {
 		// NEP-17 Transfer state: [from(20 bytes), to(20 bytes), amount]
 		let from = [7u8; 20];
 		let to = [9u8; 20];
-		let state = StackItem::Array {
-			value: vec![
-				StackItem::ByteString {
-					value: base64::engine::general_purpose::STANDARD.encode(from),
-				},
-				StackItem::ByteString {
-					value: base64::engine::general_purpose::STANDARD.encode(to),
-				},
-				StackItem::Integer { value: 1_000_000 },
-			],
-		};
+		let state = StackItem::Array(vec![
+			StackItem::ByteString(from.to_vec()),
+			StackItem::ByteString(to.to_vec()),
+			StackItem::Integer(1_000_000),
+		]);
 		let notification = ContractNotification {
 			contract: crate::neo_types::ScriptHash::zero(),
 			event_name: "Transfer".to_string(),
@@ -1087,14 +1077,12 @@ mod tests {
 		let notification = ContractNotification {
 			contract: crate::neo_types::ScriptHash::zero(),
 			event_name: "Transfer".to_string(),
-			state: StackItem::Array {
-				value: vec![
-					StackItem::ByteString { value: "AAA=".to_string() },
-					StackItem::ByteString { value: "AAA=".to_string() },
-					StackItem::Integer { value: 1 },
-					StackItem::ByteString { value: "AAA=".to_string() },
-				],
-			},
+			state: StackItem::Array(vec![
+				StackItem::ByteString(vec![0, 0, 0]),
+				StackItem::ByteString(vec![0, 0, 0]),
+				StackItem::Integer(1),
+				StackItem::ByteString(vec![0, 0, 0]),
+			]),
 		};
 
 		assert!(simulator.parse_transfer_notification(&notification).await.is_none());

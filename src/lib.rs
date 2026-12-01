@@ -542,6 +542,9 @@ pub use crate::neo_types::{
 	// Additional types
 	ScryptParamsDef,
 	StackItem,
+	StackItemType,
+	StackValue,
+	StackValueExt,
 	StringExt,
 	TryBase64Encode,
 	TryStringExt,

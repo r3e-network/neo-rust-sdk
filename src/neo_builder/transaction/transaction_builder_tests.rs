@@ -15,7 +15,7 @@ mod tests {
 	)]
 
 	use crate::{
-		ContractParameter, ContractParameterExt, InvocationResult,
+		ContractParameter, ContractParameterExt, InvocationResult, StackValueExt,
 		builder::{
 			AccountSigner, BuilderError, Conflicts, ContractSigner, ScriptBuilder,
 			ScriptBuilderExt, Signer, TransactionAttribute, TransactionAttributeExt,

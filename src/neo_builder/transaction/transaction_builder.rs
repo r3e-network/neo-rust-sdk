@@ -58,7 +58,7 @@ use once_cell::sync::Lazy;
 use primitive_types::H160;
 // Import from neo_types
 use crate::neo_types::{
-	Bytes, ContractParameter, ContractParameterExt, InvocationResult, ScriptHash,
+	Bytes, ContractParameter, ContractParameterExt, InvocationResult, ScriptHash, StackValueExt,
 };
 
 // Import transaction types from neo_builder

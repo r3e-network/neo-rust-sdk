@@ -28,7 +28,8 @@ use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, NeoIterator, checked_vm_integer, traits::SmartContractTrait},
 	neo_types::{
-		ContractParameter, ContractParameterExt, ScriptHash, StackItem, WhitelistedContract,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem, StackValueExt,
+		WhitelistedContract,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -593,7 +594,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		match item {
-			StackItem::Any => Ok(None),
+			StackItem::Null => Ok(None),
 			_ => match item.as_int() {
 				Some(i) => Ok(Some(checked_vm_integer(i, "hardfork activation height")?)),
 				None => Err(ContractError::UnexpectedReturnType("Int".to_string())),
@@ -716,14 +717,12 @@ mod tests {
 			None,
 			None,
 			None,
-			vec![StackItem::InteropInterface {
-				id: iterator_id.to_string(),
-				interface: "IIterator".to_string(),
-			}],
+			vec![StackItem::Interop(0)],
 			None,
 			None,
 			Some(session_id.to_string()),
 		)
+		.with_iterator_ids(vec![Some(iterator_id.to_string())])
 	}
 
 	#[test]
@@ -761,7 +760,7 @@ mod tests {
 
 		provider.push_result(
 			"invokefunction",
-			serde_json::to_value(simple_invocation_result(vec![StackItem::Any])).unwrap(),
+			serde_json::to_value(simple_invocation_result(vec![StackItem::Null])).unwrap(),
 		);
 
 		let result = contract.get_hardfork_activation_height("Iara").await.unwrap();
@@ -776,10 +775,8 @@ mod tests {
 
 		provider.push_result(
 			"invokefunction",
-			serde_json::to_value(simple_invocation_result(vec![StackItem::Integer {
-				value: 13_000_000,
-			}]))
-			.unwrap(),
+			serde_json::to_value(simple_invocation_result(vec![StackItem::Integer(13_000_000)]))
+				.unwrap(),
 		);
 
 		let result = contract.get_hardfork_activation_height("Iara").await.unwrap();
@@ -847,7 +844,7 @@ mod tests {
 		provider.push_result_with_params(
 			"traverseiterator",
 			json!(["session-1", "iter-1", 1]),
-			serde_json::to_value(vec![StackItem::Integer { value: 7 }]).unwrap(),
+			serde_json::to_value(vec![StackItem::Integer(7)]).unwrap(),
 		);
 
 		let iterator = contract.get_blocked_accounts().await.unwrap();
@@ -874,7 +871,7 @@ mod tests {
 		provider.push_result_with_params(
 			"traverseiterator",
 			json!(["session-2", "iter-2", 1]),
-			serde_json::to_value(vec![StackItem::Integer { value: 11 }]).unwrap(),
+			serde_json::to_value(vec![StackItem::Integer(11)]).unwrap(),
 		);
 
 		let iterator = contract.get_whitelist_fee_contracts().await.unwrap();

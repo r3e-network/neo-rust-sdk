@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
 	Address, Bytes, ContractParameter, ContractParameterExt, NNSName, ScriptHash,
-	ScriptHashExtension, StackItem,
+	ScriptHashExtension, StackItem, StackValueExt,
 	builder::{AccountSigner, TransactionBuilder},
 	neo_clients::JsonRpcProvider,
 	neo_contract::{ContractError, NeoIterator, NftContract, TokenTrait},
@@ -36,6 +36,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 	async fn tokens_of(&mut self, owner: H160) -> Result<NeoIterator<Bytes, P>, ContractError> {
 		let mapper_fn = Arc::new(|item: StackItem| {
 			item.as_bytes()
+				.map(<[u8]>::to_vec)
 				.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))
 		});
 		self.call_function_returning_iterator(
@@ -328,6 +329,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 			vec![],
 			Arc::new(|item: StackItem| {
 				item.as_bytes()
+					.map(<[u8]>::to_vec)
 					.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))
 			}),
 		)
@@ -361,7 +363,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		let map = stack_item.as_map().ok_or_else(|| {
-			ContractError::UnexpectedReturnType(stack_item.to_string() + StackItem::MAP_VALUE)
+			ContractError::UnexpectedReturnType(format!("Expected Map, got {stack_item:?}"))
 		})?;
 
 		Ok(map
@@ -392,7 +394,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		let map = stack_item.as_map().ok_or_else(|| {
-			ContractError::UnexpectedReturnType(stack_item.to_string() + StackItem::MAP_VALUE)
+			ContractError::UnexpectedReturnType(format!("Expected Map, got {stack_item:?}"))
 		})?;
 
 		map.into_iter()

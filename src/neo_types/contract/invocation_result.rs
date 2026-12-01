@@ -4,13 +4,38 @@ use std::{
 };
 
 use primitive_types::H160;
-use serde::{Deserialize, Serialize};
+use serde::ser::{SerializeSeq, SerializeStruct};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::TypeError;
 use neo3::prelude::{ContractParameter, StackItem, deserialize_script_hash, serialize_script_hash};
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Hash, Clone)]
+/// The result of a contract invocation as reported by `invokefunction`.
+///
+/// Every field is the JSON-RPC wire form. Session iterators are the one value
+/// the node's [`StackItem`] cannot carry: an `InteropInterface` stack item has
+/// no payload, while the session needs its `id`. Those ids are kept in
+/// [`iterator_ids`](Self::iterator_ids), aligned with `stack`, and are restored
+/// onto the wire form on serialization.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct InvocationResult {
+	pub script: String,
+	pub state: NeoVMStateType,
+	pub gas_consumed: String,
+	pub exception: Option<String>,
+	pub notifications: Option<Vec<Notification>>,
+	pub diagnostics: Option<Diagnostics>,
+	pub stack: Vec<StackItem>,
+	pub tx: Option<String>,
+	pub pending_signature: Option<PendingSignature>,
+	pub session_id: Option<String>,
+	/// Session iterator id per stack item, aligned with `stack`.
+	pub iterator_ids: Vec<Option<String>>,
+}
+
+/// The wire fields of [`InvocationResult`]; the reading half of its serde form.
+#[derive(Deserialize)]
+struct InvocationResultWire {
 	#[serde(default)]
 	pub script: String,
 	#[serde(default)]
@@ -35,6 +60,132 @@ pub struct InvocationResult {
 
 fn default_gas_consumed() -> String {
 	"0".to_string()
+}
+
+impl<'de> Deserialize<'de> for InvocationResult {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		// Iterator ids only exist on the wire; buffer the response so they can be
+		// lifted out of `stack` before the stack items are decoded.
+		let value = serde_json::Value::deserialize(deserializer)?;
+		let iterator_ids = iterator_ids_from_value(&value);
+		let InvocationResultWire {
+			script,
+			state,
+			gas_consumed,
+			exception,
+			notifications,
+			diagnostics,
+			stack,
+			tx,
+			pending_signature,
+			session_id,
+		} = InvocationResultWire::deserialize(value).map_err(serde::de::Error::custom)?;
+		Ok(Self {
+			script,
+			state,
+			gas_consumed,
+			exception,
+			notifications,
+			diagnostics,
+			stack,
+			tx,
+			pending_signature,
+			session_id,
+			iterator_ids,
+		})
+	}
+}
+
+/// Returns the session iterator id carried by each top-level stack item.
+fn iterator_ids_from_value(value: &serde_json::Value) -> Vec<Option<String>> {
+	value
+		.get("stack")
+		.and_then(serde_json::Value::as_array)
+		.map(|stack| stack.iter().map(iterator_id_from_value).collect())
+		.unwrap_or_default()
+}
+
+/// Reads the `id` of an `InteropInterface` stack item, as text or number.
+fn iterator_id_from_value(item: &serde_json::Value) -> Option<String> {
+	if item.get("type")?.as_str()? != "InteropInterface" {
+		return None;
+	}
+	match item.get("id")? {
+		serde_json::Value::String(id) => Some(id.clone()),
+		serde_json::Value::Number(id) => Some(id.to_string()),
+		_ => None,
+	}
+}
+
+impl Serialize for InvocationResult {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let stack = StackWithIteratorIds { items: &self.stack, iterator_ids: &self.iterator_ids };
+		let mut state = serializer.serialize_struct("InvocationResult", 10)?;
+		state.serialize_field("script", &self.script)?;
+		state.serialize_field("state", &self.state)?;
+		state.serialize_field("gasconsumed", &self.gas_consumed)?;
+		state.serialize_field("exception", &self.exception)?;
+		state.serialize_field("notifications", &self.notifications)?;
+		state.serialize_field("diagnostics", &self.diagnostics)?;
+		state.serialize_field("stack", &stack)?;
+		state.serialize_field("tx", &self.tx)?;
+		state.serialize_field("pendingsignature", &self.pending_signature)?;
+		state.serialize_field("session", &self.session_id)?;
+		state.end()
+	}
+}
+
+/// A stack rendered with the session iterator ids restored.
+struct StackWithIteratorIds<'a> {
+	items: &'a [StackItem],
+	iterator_ids: &'a [Option<String>],
+}
+
+impl Serialize for StackWithIteratorIds<'_> {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let mut sequence = serializer.serialize_seq(Some(self.items.len()))?;
+		for (item, id) in self.items.iter().zip(self.iterator_ids.iter()) {
+			let item = SessionStackItem { item, id: id.as_deref() };
+			sequence.serialize_element(&item)?;
+		}
+		// Extra items without a recorded id keep the plain stack item form.
+		for item in self.items.iter().skip(self.iterator_ids.len()) {
+			sequence.serialize_element(item)?;
+		}
+		sequence.end()
+	}
+}
+
+/// The `InteropInterface` envelope of a session iterator.
+struct InteropWireItem<'a> {
+	id: &'a str,
+}
+
+impl Serialize for InteropWireItem<'_> {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let mut state = serializer.serialize_struct("InteropInterface", 3)?;
+		state.serialize_field("type", "InteropInterface")?;
+		state.serialize_field("id", self.id)?;
+		state.serialize_field("interface", "IIterator")?;
+		state.end()
+	}
+}
+
+/// One stack item, with its session id when it is an iterator handle.
+struct SessionStackItem<'a> {
+	item: &'a StackItem,
+	id: Option<&'a str>,
+}
+
+impl Serialize for SessionStackItem<'_> {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		match (self.item, self.id) {
+			(StackItem::Interop(_) | StackItem::Iterator(_), Some(id)) => {
+				InteropWireItem { id }.serialize(serializer)
+			},
+			_ => self.item.serialize(serializer),
+		}
+	}
 }
 
 /// The VM state reported by `invokefunction` responses is the SDK's shared
@@ -68,11 +219,23 @@ impl InvocationResult {
 			tx,
 			pending_signature,
 			session_id,
+			iterator_ids: Vec::new(),
 		}
 	}
 
 	pub fn has_state_fault(&self) -> bool {
 		!matches!(self.state, NeoVMStateType::Halt)
+	}
+
+	/// Returns the session iterator id of the top-level stack item at `index`.
+	pub fn iterator_id(&self, index: usize) -> Option<&str> {
+		self.iterator_ids.get(index).and_then(Option::as_deref)
+	}
+
+	/// Replaces the per-stack-item session iterator ids.
+	pub fn with_iterator_ids(mut self, iterator_ids: Vec<Option<String>>) -> Self {
+		self.iterator_ids = iterator_ids;
+		self
 	}
 
 	pub fn get_first_stack_item(&self) -> Result<&StackItem, TypeError> {
@@ -139,6 +302,7 @@ impl Default for InvocationResult {
 			tx: None,
 			pending_signature: None,
 			session_id: None,
+			iterator_ids: Vec::new(),
 		}
 	}
 }
@@ -279,5 +443,52 @@ mod tests {
 
 		result.state = NeoVMStateType::Halt;
 		assert!(!result.has_state_fault());
+	}
+
+	#[test]
+	fn session_iterator_ids_survive_the_roundtrip() {
+		let wire = serde_json::json!({
+			"script": "00",
+			"state": "HALT",
+			"gasconsumed": "1",
+			"session": "session-1",
+			"stack": [
+				{"type": "InteropInterface", "id": "iter-1", "interface": "IIterator"},
+				{"type": "Integer", "value": "5"}
+			]
+		});
+		let result: InvocationResult = serde_json::from_value(wire.clone()).unwrap();
+		assert_eq!(result.iterator_id(0), Some("iter-1"));
+		assert_eq!(result.iterator_id(1), None);
+		assert_eq!(result.iterator_id(2), None);
+		assert_eq!(result.stack, vec![StackItem::Interop(0), StackItem::Integer(5)]);
+
+		// The ids are not part of the stack values themselves.
+		assert_eq!(
+			serde_json::to_value(&result.stack).unwrap(),
+			serde_json::json!([{"type": "InteropInterface"}, {"type": "Integer", "value": "5"}])
+		);
+		// Serializing the whole result restores the session envelopes.
+		let rendered = serde_json::to_value(&result).unwrap();
+		assert_eq!(rendered["stack"], wire["stack"]);
+		assert_eq!(rendered["session"], "session-1");
+	}
+
+	#[test]
+	fn numeric_iterator_ids_are_read_as_text() {
+		let result: InvocationResult = serde_json::from_value(serde_json::json!({
+			"stack": [{"type": "InteropInterface", "id": 7}]
+		}))
+		.unwrap();
+		assert_eq!(result.iterator_id(0), Some("7"));
+	}
+
+	#[test]
+	fn non_iterator_stack_items_never_record_an_id() {
+		let result: InvocationResult = serde_json::from_value(serde_json::json!({
+			"stack": [{"type": "ByteString", "value": "AQ==", "id": "not-an-iterator"}]
+		}))
+		.unwrap();
+		assert_eq!(result.iterator_ids, vec![None]);
 	}
 }

@@ -8,7 +8,7 @@ use crate::{
 	neo_contract::{ContractError, traits::SmartContractTrait},
 	neo_crypto::Secp256r1PublicKey,
 	neo_types::{
-		ContractParameter, ContractParameterExt, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem, StackValueExt,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -60,7 +60,7 @@ impl<'a, P: JsonRpcProvider + 'static> RoleManagement<'a, P> {
 				let bytes = item.as_bytes().ok_or_else(|| {
 					ContractError::UnexpectedReturnType("Public key bytes".to_string())
 				})?;
-				Secp256r1PublicKey::from_bytes(&bytes)
+				Secp256r1PublicKey::from_bytes(bytes)
 					.map_err(|e| ContractError::InvalidResponse(format!("Invalid public key: {e}")))
 			})
 			.collect::<Result<Vec<Secp256r1PublicKey>, ContractError>>()?;
@@ -146,7 +146,7 @@ impl Role {
 
 impl From<Role> for StackItem {
 	fn from(role: Role) -> Self {
-		StackItem::Integer { value: role.byte() as i64 }
+		StackItem::Integer(role.byte() as i64)
 	}
 }
 

@@ -9,6 +9,7 @@ use crate::{
 	neo_contract::{ContractError, SmartContractTrait, checked_vm_integer},
 	neo_types::{
 		ContractParameter, ContractParameterExt, ContractState, NefFile, ScriptHash, StackItem,
+		StackValueExt,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -97,7 +98,7 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 				bytes.len()
 			)));
 		}
-		Ok(ScriptHash::from_slice(&bytes))
+		Ok(ScriptHash::from_slice(bytes))
 	}
 
 	pub async fn get_contract_hashes(&self) -> Result<ContractIdentifiers, ContractError> {
@@ -125,7 +126,7 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		match item {
-			StackItem::Any => Ok(None),
+			StackItem::Null => Ok(None),
 			_ => {
 				let id = item
 					.as_int()

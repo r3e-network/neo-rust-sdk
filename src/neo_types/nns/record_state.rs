@@ -2,7 +2,7 @@ use std::hash::Hash;
 
 use serde::{Deserialize, Serialize};
 
-use crate::neo_types::StackItem;
+use crate::neo_types::{StackItem, StackValueExt};
 
 use super::RecordType;
 
@@ -20,7 +20,7 @@ impl RecordState {
 
 	pub fn from_stack_item(item: &StackItem) -> Result<Self, &'static str> {
 		match item {
-			StackItem::Array { value: vec } if vec.len() == 3 => {
+			StackItem::Array(vec) if vec.len() == 3 => {
 				if let Some(name) = vec[0].as_string()
 					&& let Some(byte) = vec[1].as_int()
 					&& let Ok(record_type) = RecordType::try_from(byte as u8)

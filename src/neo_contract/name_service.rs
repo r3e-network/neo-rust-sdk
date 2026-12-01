@@ -2,6 +2,7 @@ use std::{string::ToString, sync::Arc};
 
 use crate::{
 	ContractParameter, ContractParameterExt, NNSName, ScriptHash, ScriptHashExtension, StackItem,
+	StackValueExt,
 	builder::TransactionBuilder,
 	deserialize_script_hash, deserialize_script_hash_option,
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
@@ -88,7 +89,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 		self.call_function_returning_iterator(
 			Self::ROOTS,
 			args,
-			Arc::new(|item: StackItem| Ok(item.to_string())),
+			Arc::new(|item: StackItem| {
+				item.as_string()
+					.ok_or_else(|| ContractError::UnexpectedReturnType("String".to_string()))
+			}),
 		)
 		.await
 	}
@@ -202,7 +206,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 			.ok_or(ContractError::InvalidResponse("Expected map result".to_string()))?;
 
 		// Find the name property in the map
-		let name_key = StackItem::ByteString { value: Self::NAME_PROPERTY.to_string() };
+		let name_key = StackItem::ByteString(Self::NAME_PROPERTY.as_bytes().to_vec());
 		let name_item = map_hash.get(&name_key).ok_or(ContractError::InvalidResponse(format!(
 			"Missing {} property",
 			Self::NAME_PROPERTY
@@ -212,7 +216,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 		})?;
 
 		// Find the expiration property in the map
-		let expiration_key = StackItem::ByteString { value: Self::EXPIRATION_PROPERTY.to_string() };
+		let expiration_key = StackItem::ByteString(Self::EXPIRATION_PROPERTY.as_bytes().to_vec());
 		let expiration_item =
 			map_hash.get(&expiration_key).ok_or(ContractError::InvalidResponse(format!(
 				"Missing {} property",
@@ -227,7 +231,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 		let expiration = checked_vm_integer(expiration, "NNS expiration")?;
 
 		// Find the admin property in the map
-		let admin_key = StackItem::ByteString { value: Self::ADMIN_PROPERTY.to_string() };
+		let admin_key = StackItem::ByteString(Self::ADMIN_PROPERTY.as_bytes().to_vec());
 		let admin_item = map_hash.get(&admin_key).ok_or(ContractError::InvalidResponse(
 			format!("Missing {} property", Self::ADMIN_PROPERTY),
 		))?;
@@ -330,7 +334,7 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 			)));
 		}
 
-		Ok(H160::from_slice(&bytes))
+		Ok(H160::from_slice(bytes))
 	}
 }
 

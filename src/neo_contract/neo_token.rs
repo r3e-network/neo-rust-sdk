@@ -12,7 +12,7 @@ use crate::{
 	neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_protocol::Account,
 	neo_types::{
-		ContractParameter, ContractParameterExt, NNSName, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, NNSName, ScriptHash, StackItem, StackValueExt,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -112,7 +112,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 
-		let StackItem::Array { value: array } = item else {
+		let StackItem::Array(array) = item else {
 			return Err(ContractError::UnexpectedReturnType("Candidates".to_string()));
 		};
 
@@ -218,7 +218,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 
 		item.as_bytes()
 			.filter(|bytes| bytes.len() == 20)
-			.map(|bytes| H160::from_slice(&bytes))
+			.map(H160::from_slice)
 			.ok_or_else(|| ContractError::InvalidResponse("Invalid committee address".to_string()))
 	}
 
@@ -254,8 +254,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 
 		match result {
-			StackItem::Any => Ok(AccountState::with_no_balance()),
-			StackItem::Array { value: items } if items.len() >= 3 => {
+			StackItem::Null => Ok(AccountState::with_no_balance()),
+			StackItem::Array(items) if items.len() >= 3 => {
 				let balance = items[0].as_int().ok_or_else(|| {
 					ContractError::InvalidResponse(
 						"Account state balance is not an integer".to_string(),
@@ -265,7 +265,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 				// Neo 3.9+ includes last_gas_per_vote as the 4th element
 				let last_gas_per_vote = if items.len() >= 4 { items[3].as_int() } else { None };
 
-				if matches!(items[2], StackItem::Any) {
+				if matches!(items[2], StackItem::Null) {
 					Ok(AccountState {
 						balance,
 						balance_height: update_height,
@@ -278,7 +278,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 							"Account state public key is not a byte array".to_string(),
 						)
 					})?;
-					let pubkey = Secp256r1PublicKeyExt::from_bytes(&bytes).map_err(|_| {
+					let pubkey = Secp256r1PublicKeyExt::from_bytes(bytes).map_err(|_| {
 						ContractError::InvalidResponse(
 							"Account state public key is invalid".to_string(),
 						)
@@ -306,7 +306,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 
-		let StackItem::Array { value: array } = stack_item else {
+		let StackItem::Array(array) = stack_item else {
 			return Err(ContractError::UnexpectedReturnType("Expected Array".to_string()));
 		};
 
@@ -394,10 +394,10 @@ pub struct Candidate {
 
 impl Candidate {
 	fn from(items: Vec<StackItem>) -> Result<Self, ContractError> {
-		let key = items.first().and_then(StackItem::as_public_key).ok_or_else(|| {
+		let key = items.first().and_then(StackValueExt::as_public_key).ok_or_else(|| {
 			ContractError::InvalidResponse("Candidate public key is missing or invalid".to_string())
 		})?;
-		let votes = items.get(1).and_then(StackItem::as_int).ok_or_else(|| {
+		let votes = items.get(1).and_then(StackValueExt::as_int).ok_or_else(|| {
 			ContractError::InvalidResponse("Candidate votes is missing or invalid".to_string())
 		})?;
 		Ok(Self { public_key: key, votes })

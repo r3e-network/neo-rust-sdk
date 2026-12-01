@@ -1,616 +1,292 @@
-use base64::Engine;
-use std::{collections::HashMap, fmt};
+//! Facade over the canonical NeoVM stack value defined by the node (`neo3_vm`).
+//!
+//! [`StackItem`] is a re-export of [`StackValue`]: the SDK keeps the familiar
+//! name and adds the [`StackValueExt`] accessors on top of the node type. The
+//! serde form is the JSON-RPC `{"type": ..., "value": ...}` envelope, so a
+//! `StackItem` parses from and renders to exactly what a Neo node sends.
+//!
+//! - Integer, Boolean, ByteString and Buffer carry their payload as a tuple:
+//!   `StackItem::Integer(5)`, `StackItem::ByteString(b"Neo".to_vec())`.
+//! - Byte payloads are raw bytes, never Base64 text.
+//! - A map is a list of `(key, value)` pairs.
+//! - `StackItem::Any` is a type tag only: absent values arrive as `StackItem::Null`.
 
-/// This module defines the `StackItem` enum and `MapEntry` struct, which are used to represent items on the Neo virtual machine stack.
-/// `StackItem` is a recursive enum that can represent any type of value that can be stored on the stack, including arrays, maps, and custom types.
-/// `MapEntry` is a simple struct that represents a key-value pair in a `StackItem::Map`.
-/// The `StackItem` enum also provides several utility methods for converting between different types and formats.
+use std::collections::HashMap;
+
+use num_traits::Zero;
 use primitive_types::{H160, H256};
-use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt};
 use neo3::prelude::{Address, ScriptHashExtension};
 
-/// The `StackItem` enum represents an item on the Neo virtual machine stack.
+/// SDK name for the canonical NeoVM stack value.
+pub use StackValue as StackItem;
+/// The canonical NeoVM stack item type tag.
 ///
-/// # Memory Layout Considerations
+/// ```rust
+/// use neo3::neo_types::StackItemType;
 ///
-/// This enum is designed for use in Neo VM stack operations and JSON-RPC serialization.
-/// Current size: **48 bytes** (on 64-bit platforms).
-///
-/// ## Variant Size Analysis
-///
-/// | Variant | Payload Size | Notes |
-/// |---------|-------------|-------|
-/// | `Any` | 0 bytes | Unit type |
-/// | `Pointer` | 8 bytes | i64 value |
-/// | `Boolean` | 8 bytes | bool + padding |
-/// | `Integer` | 8 bytes | i64 value |
-/// | `ByteString` | 24 bytes | String (ptr + len + cap) |
-/// | `Buffer` | 24 bytes | String (ptr + len + cap) |
-/// | `Array` | 24 bytes | Vec (ptr + len + cap on heap) |
-/// | `Struct` | 24 bytes | Vec (ptr + len + cap on heap) |
-/// | `Map` | 24 bytes | `Vec<MapEntry>` (ptr + len + cap on heap) |
-/// | `InteropInterface` | **48 bytes** | Two Strings (largest variant) |
-///
-/// ## Boxing Considerations
-///
-/// While boxing large enum variants is a common Rust optimization technique, **boxing `Array`,
-/// `Struct`, or `Map` would NOT reduce the enum size** because `InteropInterface` (48 bytes)
-/// is already larger than the `Vec` variants (24 bytes each).
-///
-/// To actually reduce the enum size, we would need to:
-/// 1. **Box `InteropInterface`** - This would reduce the enum from 48 bytes to 32 bytes
-/// 2. **Use a single `String` or `Arc<str>` for `InteropInterface`** - Depends on usage patterns
-///
-/// ## Performance Trade-offs
-///
-/// The current design prioritizes:
-/// - **Cache locality**: No pointer indirection for most variants
-/// - **Zero-allocation access**: Direct access to Array/Map elements without dereferencing
-/// - **Clone efficiency**: Simple memcpy for small variants
-///
-/// Boxing would trade:
-/// - **Extra heap allocation** for Array/Map/InteropInterface creation
-/// - **Pointer indirection** on every Array/Map access
-/// - **Better memory density** when storing many small variants (Boolean, Integer)
-///
-/// ## Future Optimization
-///
-/// If profiling shows memory pressure from `StackItem` allocations, consider:
-/// 1. Boxing only `InteropInterface` (gains 16 bytes per enum)
-/// 2. Using `Box<str>` instead of `String` where mutability isn't needed
-/// 3. Investigating arena allocation patterns for VM execution
-///
-/// # Serialization Note
-///
-/// This type uses externally tagged serialization (`#[serde(tag = "type")]`) to match
-/// Neo's JSON-RPC response format. Any changes to variant structure must maintain
-/// backward compatibility with the Neo node RPC API.
-#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type")]
-pub enum StackItem {
-	/// Represents any type of value.
-	#[serde(rename = "Any")]
-	Any,
+/// assert_eq!(StackItemType::ByteString.to_byte(), 0x28);
+/// assert_eq!(StackItemType::from_byte(0x28), Some(StackItemType::ByteString));
+/// assert_eq!(StackItemType::InteropInterface.name(), "InteropInterface");
+/// ```
+pub use neo3_vm::StackItemType;
+/// The canonical NeoVM stack value.
+pub use neo3_vm::StackValue;
 
-	/// Represents a pointer to another stack item.
-	#[serde(rename = "Pointer")]
-	Pointer {
-		#[serde(deserialize_with = "deserialize_integer_from_string")]
-		value: i64,
-	},
+/// SDK accessors for the canonical [`StackValue`].
+///
+/// Only behaviour the node does not define lives here. For anything the node
+/// provides, use the inherent method directly:
+///
+/// - [`StackValue::as_bytes`] borrows the bytes of `BigInteger`, `ByteString`
+///   and `Buffer` values.
+/// - [`StackValue::to_bigint`] converts integers, including byte-encoded ones.
+/// - [`StackValue::item_type`] reports the NeoVM type tag.
+/// - `format!("{item:?}")` renders the debug form.
+///
+/// ```rust
+/// use neo3::neo_types::{StackItem, StackValueExt};
+///
+/// let name = StackItem::ByteString(b"Neo".to_vec());
+/// assert_eq!(name.as_string().as_deref(), Some("Neo"));
+///
+/// let state = StackItem::Array(vec![StackItem::Integer(7), StackItem::Boolean(true)]);
+/// assert_eq!(state.get(0).and_then(|item| item.as_int()), Some(7));
+/// assert_eq!(state.get(1).and_then(|item| item.as_bool()), Some(true));
+/// ```
+pub trait StackValueExt {
+	/// Returns the boolean value of a `Boolean` or non-zero `Integer`.
+	fn as_bool(&self) -> Option<bool>;
 
-	/// Represents a boolean value.
-	#[serde(rename = "Boolean")]
-	Boolean { value: bool },
+	/// Returns the text of a `ByteString`, `Buffer`, `Integer`, `Boolean` or `BigInteger`.
+	fn as_string(&self) -> Option<String>;
 
-	/// Represents an integer value.
-	#[serde(rename = "Integer")]
-	Integer {
-		#[serde(deserialize_with = "deserialize_integer_from_string")]
-		value: i64,
-	},
+	/// Returns a clone of the items of an `Array` or `Struct`.
+	fn as_array(&self) -> Option<Vec<StackItem>>;
 
-	/// Represents a byte string value.
-	#[serde(rename = "ByteString")]
-	ByteString {
-		value: String, // base64 encoded
-	},
+	/// Returns the items of an `Array` or `Struct` without cloning.
+	fn as_array_ref(&self) -> Option<&[StackItem]>;
 
-	/// Represents a buffer value.
-	#[serde(rename = "Buffer")]
-	Buffer {
-		value: String, // base64 encoded
-	},
+	/// Returns the `i64` value of an `Integer`, `Boolean`, `Pointer` or a fitting `BigInteger`.
+	fn as_int(&self) -> Option<i64>;
 
-	/// Represents an array of stack items.
-	///
-	/// # Performance Note
-	/// The `Vec<StackItem>` is stored inline in the enum variant. While `Vec` itself is only
-	/// 24 bytes (pointer + length + capacity on the stack), the heap-allocated elements
-	/// are separate. See the enum-level documentation for memory layout considerations.
-	///
-	/// Arrays are commonly used in Neo VM execution results and smart contract return values.
-	/// Use `as_array()` to access elements without cloning when possible.
-	#[serde(rename = "Array")]
-	Array { value: Vec<StackItem> },
+	/// Returns the entries of a `Map` as a `HashMap`, cloning every entry.
+	fn as_map(&self) -> Option<HashMap<StackItem, StackItem>>;
 
-	/// Represents a struct of stack items.
-	///
-	/// # Note
-	/// Similar to `Array`, but represents a struct type in the Neo VM. The memory layout
-	/// and performance characteristics are identical to `Array`.
-	#[serde(rename = "Struct")]
-	Struct { value: Vec<StackItem> },
+	/// Returns the entries of a `Map` without cloning.
+	fn as_map_entries(&self) -> Option<&[(StackItem, StackItem)]>;
 
-	/// Represents a map of stack items.
-	///
-	/// # Performance Note
-	/// Maps are stored as `Vec<MapEntry>` rather than `HashMap` to maintain deterministic
-	/// iteration order (required for Neo VM consistency) and reduce memory overhead.
-	/// Use `as_map()` to convert to `HashMap<StackItem, StackItem>` when needed.
-	#[serde(rename = "Map")]
-	Map { value: Vec<MapEntry> },
+	/// Returns the `Address` of a 20-byte `ByteString` or `Buffer`.
+	fn as_address(&self) -> Option<Address>;
 
-	/// Represents an interop interface.
-	///
-	/// # Memory Note
-	/// This is the **largest variant** (48 bytes) due to storing two `String` values.
-	/// It determines the overall enum size. If memory optimization becomes critical,
-	/// consider boxing this variant or using `Box<str>` for immutable strings.
-	///
-	/// InteropInterface is used to represent external objects (like iterators) that
-	/// cannot be directly serialized but can be referenced by ID in subsequent operations.
-	#[serde(rename = "InteropInterface")]
-	InteropInterface { id: String, interface: String },
+	/// Returns the `Secp256r1PublicKey` of a 33-byte `ByteString` or `Buffer`.
+	fn as_public_key(&self) -> Option<Secp256r1PublicKey>;
+
+	/// Returns the `H160` of a 20-byte `ByteString` or `Buffer`.
+	fn as_hash160(&self) -> Option<H160>;
+
+	/// Returns the `H256` of a 32-byte `ByteString` or `Buffer`.
+	fn as_hash256(&self) -> Option<H256>;
+
+	/// Returns the item count of an `Array` or `Struct`.
+	fn len(&self) -> Option<usize>;
+
+	/// Returns whether an `Array` or `Struct` is empty.
+	fn is_empty(&self) -> Option<bool>;
+
+	/// Returns a clone of the item at `index` of an `Array` or `Struct`.
+	fn get(&self, index: usize) -> Option<StackItem>;
 }
 
-fn deserialize_integer_from_string<'de, D>(deserializer: D) -> Result<i64, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	// let value_str = String::deserialize(deserializer)?;
-	// value_str.parse::<i64>().map_err(serde::de::Error::custom)
-	// First, try to deserialize the input as a string
-	struct StringOrIntVisitor;
-
-	impl<'de> Visitor<'de> for StringOrIntVisitor {
-		type Value = i64;
-
-		fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-			formatter.write_str("a string or integer")
-		}
-
-		fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-		where
-			E: serde::de::Error,
-		{
-			value.parse::<i64>().map_err(serde::de::Error::custom)
-		}
-
-		fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-		where
-			E: serde::de::Error,
-		{
-			value.parse::<i64>().map_err(serde::de::Error::custom)
-		}
-
-		fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-		where
-			E: serde::de::Error,
-		{
-			Ok(value)
-		}
-
-		fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-		where
-			E: serde::de::Error,
-		{
-			i64::try_from(value)
-				.map_err(|_| serde::de::Error::custom(format!("u64 value {} overflows i64", value)))
-		}
-	}
-
-	deserializer.deserialize_any(StringOrIntVisitor)
-}
-
-/// The `MapEntry` struct represents a key-value pair in a `StackItem::Map`.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub struct MapEntry {
-	/// The key of the map entry.
-	pub key: StackItem,
-	/// The value of the map entry.
-	pub value: StackItem,
-}
-
-impl StackItem {
-	/// The string value for `StackItem::Any`.
-	pub const ANY_VALUE: &'static str = "Any";
-
-	/// The string value for `StackItem::Pointer`.
-	pub const POINTER_VALUE: &'static str = "Pointer";
-
-	/// The string value for `StackItem::Boolean`.
-	pub const BOOLEAN_VALUE: &'static str = "Boolean";
-
-	/// The string value for `StackItem::Integer`.
-	pub const INTEGER_VALUE: &'static str = "Integer";
-
-	/// The string value for `StackItem::ByteString`.
-	pub const BYTE_STRING_VALUE: &'static str = "ByteString";
-
-	/// The string value for `StackItem::Buffer`.
-	pub const BUFFER_VALUE: &'static str = "Buffer";
-
-	/// The string value for `StackItem::Array`.
-	pub const ARRAY_VALUE: &'static str = "Array";
-
-	/// The string value for `StackItem::Struct`.
-	pub const STRUCT_VALUE: &'static str = "Struct";
-
-	/// The string value for `StackItem::Map`.
-	pub const MAP_VALUE: &'static str = "Map";
-
-	/// The string value for `StackItem::InteropInterface`.
-	pub const INTEROP_INTERFACE_VALUE: &'static str = "InteropInterface";
-
-	/// The byte value for `StackItem::Any`.
-	pub const ANY_BYTE: u8 = 0x00;
-
-	/// The byte value for `StackItem::Pointer`.
-	pub const POINTER_BYTE: u8 = 0x10;
-
-	/// The byte value for `StackItem::Boolean`.
-	pub const BOOLEAN_BYTE: u8 = 0x20;
-
-	/// The byte value for `StackItem::Integer`.
-	pub const INTEGER_BYTE: u8 = 0x21;
-
-	/// The byte value for `StackItem::ByteString`.
-	pub const BYTE_STRING_BYTE: u8 = 0x28;
-
-	/// The byte value for `StackItem::Buffer`.
-	pub const BUFFER_BYTE: u8 = 0x30;
-
-	/// The byte value for `StackItem::Array`.
-	pub const ARRAY_BYTE: u8 = 0x40;
-
-	/// The byte value for `StackItem::Struct`.
-	pub const STRUCT_BYTE: u8 = 0x41;
-
-	/// The byte value for `StackItem::Map`.
-	pub const MAP_BYTE: u8 = 0x48;
-
-	/// The byte value for `StackItem::InteropInterface`.
-	pub const INTEROP_INTERFACE_BYTE: u8 = 0x60;
-
-	pub fn new_byte_string(byte_array: Vec<u8>) -> Self {
-		let byte_string = base64::engine::general_purpose::STANDARD.encode(byte_array);
-		StackItem::ByteString { value: byte_string }
-	}
-
-	/// Returns the boolean value of a `StackItem::Boolean` or `StackItem::Integer`.
-	pub fn as_bool(&self) -> Option<bool> {
+impl StackValueExt for StackValue {
+	fn as_bool(&self) -> Option<bool> {
 		match self {
-			StackItem::Boolean { value } => Some(*value),
-			StackItem::Integer { value } => Some(*value != 0),
+			StackItem::Boolean(value) => Some(*value),
+			StackItem::Integer(value) => Some(*value != 0),
+			StackItem::BigInteger(_) => self.to_bigint().map(|value| !value.is_zero()),
 			_ => None,
 		}
 	}
 
-	/// Returns the string value of a `StackItem::ByteString`, `StackItem::Buffer`, `StackItem::Integer`, or `StackItem::Boolean`.
-	pub fn as_string(&self) -> Option<String> {
+	fn as_string(&self) -> Option<String> {
 		match self {
-			StackItem::ByteString { value } | StackItem::Buffer { value } => {
-				let bytes =
-					base64::engine::general_purpose::STANDARD.decode(value.trim_end()).ok()?;
-				Some(String::from_utf8_lossy(&bytes).into_owned())
+			StackItem::ByteString(bytes) | StackItem::Buffer(bytes) => {
+				Some(String::from_utf8_lossy(bytes).into_owned())
 			},
-			StackItem::Integer { value } => Some(value.to_string()),
-			StackItem::Boolean { value } => Some(value.to_string()),
+			StackItem::Integer(value) => Some(value.to_string()),
+			StackItem::Boolean(value) => Some(value.to_string()),
+			StackItem::BigInteger(_) => self.to_bigint().map(|value| value.to_string()),
 			_ => None,
 		}
 	}
 
-	/// Returns the string representation of a `StackItem`.
-	#[allow(clippy::inherent_to_string)]
-	pub fn to_string(&self) -> String {
+	fn as_array(&self) -> Option<Vec<StackItem>> {
 		match self {
-			StackItem::Any => "Any".to_string(),
-			StackItem::Pointer { value: pointer } => format!("Pointer{{value={}}}", pointer),
-			StackItem::Boolean { value: boolean } => format!("Boolean{{value={}}}", boolean),
-			StackItem::Integer { value: integer } => format!("Integer{{value={}}}", integer),
-			StackItem::ByteString { value: byte_string } => {
-				format!("ByteString{{value={:?}}}", byte_string)
-			},
-			StackItem::Buffer { value: buffer } => format!("Buffer{{value={:?}}}", buffer),
-			StackItem::Array { value: array } => {
-				let values = array.iter().map(StackItem::to_string).collect::<Vec<_>>().join(", ");
-				format!("Array{{value=[{}]}}", values)
-			},
-			StackItem::Struct { value: _struct } => {
-				let values =
-					_struct.iter().map(StackItem::to_string).collect::<Vec<_>>().join(", ");
-				format!("Struct{{value=[{}]}}", values)
-			},
-			StackItem::Map { value: map_value } => {
-				// Iterate over pairs of elements in the vector
-				// (assuming the vector has an even number of elements)
-				let entries = map_value
-					.iter()
-					.map(|entry| {
-						format!("{} -> {}", entry.key.to_string(), entry.value.to_string())
-					})
-					.collect::<Vec<_>>()
-					.join(", ");
-				format!("Map{{{{{}}}}}", entries)
-			},
-			StackItem::InteropInterface { id, interface } => {
-				format!("InteropInterface{{id={}, interface={}}}", id, interface)
-			},
-		}
-	}
-
-	/// Returns the byte representation of a `StackItem::ByteString`, `StackItem::Buffer`, or `StackItem::Integer`.
-	pub fn as_bytes(&self) -> Option<Vec<u8>> {
-		match self {
-			StackItem::ByteString { value } | StackItem::Buffer { value } => {
-				base64::engine::general_purpose::STANDARD.decode(value.trim_end()).ok()
-			},
-			//Some(value.trim_end().as_bytes().to_vec()),
-			StackItem::Integer { value } => {
-				let bytes = value.to_le_bytes();
-				let mut result = bytes.to_vec();
-				// Trim to minimal two's complement representation
-				if *value >= 0 {
-					while result.len() > 1 && *result.last().unwrap() == 0 {
-						if result[result.len() - 2] & 0x80 != 0 {
-							break;
-						}
-						result.pop();
-					}
-				} else {
-					while result.len() > 1 && *result.last().unwrap() == 0xFF {
-						if result[result.len() - 2] & 0x80 == 0 {
-							break;
-						}
-						result.pop();
-					}
-				}
-				Some(result)
-			},
+			StackItem::Array(value) | StackItem::Struct(value) => Some(value.clone()),
 			_ => None,
 		}
 	}
 
-	/// Returns the array value of a `StackItem::Array` or `StackItem::Struct`.
-	///
-	/// # Performance Note
-	/// This method clones the entire `Vec`. For read-only access, prefer `as_array_ref()`.
-	/// Use this when you need ownership of the array elements.
-	pub fn as_array(&self) -> Option<Vec<StackItem>> {
+	fn as_array_ref(&self) -> Option<&[StackItem]> {
 		match self {
-			StackItem::Array { value } | StackItem::Struct { value } => Some(value.clone()),
+			StackItem::Array(value) | StackItem::Struct(value) => Some(value.as_slice()),
 			_ => None,
 		}
 	}
 
-	/// Returns a reference to the array value without cloning.
-	///
-	/// # Performance
-	/// This is more efficient than `as_array()` when you only need to read the data,
-	/// as it avoids cloning the `Vec<StackItem>` and all its elements.
-	///
-	/// # Example
-	/// ```rust
-	/// use neo3::neo_types::StackItem;
-	///
-	/// let stack_item = StackItem::Array { value: vec![StackItem::Integer { value: 1 }] };
-	/// if let Some(arr) = stack_item.as_array_ref() {
-	///     for item in arr {
-	///         println!("{:?}", item);
-	///     }
-	/// }
-	/// ```
-	pub fn as_array_ref(&self) -> Option<&[StackItem]> {
+	fn as_int(&self) -> Option<i64> {
 		match self {
-			StackItem::Array { value } | StackItem::Struct { value } => Some(value.as_slice()),
+			StackItem::Integer(value) => Some(*value),
+			StackItem::Boolean(value) => Some(i64::from(*value)),
+			StackItem::Pointer(value) => Some(*value),
+			StackItem::BigInteger(_) => self.to_i128()?.try_into().ok(),
 			_ => None,
 		}
 	}
 
-	/// Returns the integer value of a `StackItem::Integer` or `StackItem::Boolean`.
-	pub fn as_int(&self) -> Option<i64> {
+	fn as_map(&self) -> Option<HashMap<StackItem, StackItem>> {
+		self.as_map_entries().map(|entries| entries.iter().cloned().collect())
+	}
+
+	fn as_map_entries(&self) -> Option<&[(StackItem, StackItem)]> {
 		match self {
-			StackItem::Integer { value } => Some(*value),
-			StackItem::Boolean { value } => Some(if *value { 1 } else { 0 }),
-			StackItem::Pointer { value } => Some(*value),
+			StackItem::Map(entries) => Some(entries.as_slice()),
 			_ => None,
 		}
 	}
 
-	/// Returns the map value of a `StackItem::Map`.
-	///
-	/// # Performance Note
-	/// This method constructs a new `HashMap` by cloning all key-value pairs.
-	/// For read-only access without HashMap conversion, prefer `as_map_entries()`.
-	pub fn as_map(&self) -> Option<HashMap<StackItem, StackItem>> {
-		match self {
-			StackItem::Map { value } => {
-				let mut map = HashMap::new();
-				for entry in value {
-					map.insert(entry.key.clone(), entry.value.clone());
-				}
-				Some(map)
-			},
-			_ => None,
+	fn as_address(&self) -> Option<Address> {
+		let bytes = self.as_bytes()?;
+		if bytes.len() != 20 {
+			return None;
 		}
+		let mut reversed = bytes.to_vec();
+		reversed.reverse();
+		Some(H160::from_slice(&reversed).to_address())
 	}
 
-	/// Returns a reference to the underlying map entries without conversion.
-	///
-	/// # Performance
-	/// This is more efficient than `as_map()` when you only need to iterate over
-	/// entries, as it avoids creating a `HashMap` and cloning all elements.
-	/// Note that lookup by key is O(n) in the returned slice.
-	///
-	/// # Example
-	/// ```rust
-	/// use neo3::neo_types::{StackItem, MapEntry};
-	///
-	/// let stack_item = StackItem::Map {
-	///     value: vec![MapEntry {
-	///         key: StackItem::Integer { value: 1 },
-	///         value: StackItem::Boolean { value: true },
-	///     }],
-	/// };
-	/// if let Some(entries) = stack_item.as_map_entries() {
-	///     for entry in entries {
-	///         println!("{:?} -> {:?}", entry.key, entry.value);
-	///     }
-	/// }
-	/// ```
-	pub fn as_map_entries(&self) -> Option<&[MapEntry]> {
-		match self {
-			StackItem::Map { value } => Some(value.as_slice()),
-			_ => None,
+	fn as_public_key(&self) -> Option<Secp256r1PublicKey> {
+		Secp256r1PublicKeyExt::from_bytes(self.as_bytes()?).ok()
+	}
+
+	fn as_hash160(&self) -> Option<H160> {
+		let bytes = self.as_bytes()?;
+		if bytes.len() != 20 {
+			return None;
 		}
+		Some(H160::from_slice(bytes))
 	}
 
-	/// Returns the `Address` value of a `StackItem::ByteString` or `StackItem::Buffer`.
-	pub fn as_address(&self) -> Option<Address> {
-		self.as_bytes().and_then(|mut bytes| {
-			if bytes.len() != 20 {
-				return None;
-			}
-			bytes.reverse();
-			Some(H160::from_slice(&bytes).to_address())
-		})
-	}
-
-	/// Returns the `Secp256r1PublicKey` value of a `StackItem::ByteString` or `StackItem::Buffer`.
-	pub fn as_public_key(&self) -> Option<Secp256r1PublicKey> {
-		self.as_bytes().and_then(|bytes| Secp256r1PublicKeyExt::from_bytes(&bytes).ok())
-	}
-
-	/// Returns the `H160` value of a `StackItem::ByteString` or `StackItem::Buffer`.
-	pub fn as_hash160(&self) -> Option<H160> {
-		self.as_bytes().and_then(|bytes| {
-			if bytes.len() != 20 {
-				return None;
-			}
-			Some(H160::from_slice(&bytes))
-		})
-	}
-
-	/// Returns the `H256` value of a `StackItem::ByteString` or `StackItem::Buffer`.
-	pub fn as_hash256(&self) -> Option<H256> {
-		self.as_bytes().and_then(|bytes| {
-			if bytes.len() != 32 {
-				return None;
-			}
-			Some(H256::from_slice(&bytes))
-		})
-	}
-
-	pub fn as_interop(&self, interface_name: &str) -> Option<StackItem> {
-		match self {
-			StackItem::Integer { value } => Some(StackItem::InteropInterface {
-				id: value.to_string(),
-				interface: interface_name.to_string(),
-			}),
-			StackItem::Boolean { value } => Some(StackItem::InteropInterface {
-				id: value.to_string(),
-				interface: interface_name.to_string(),
-			}),
-			StackItem::ByteString { value } => Some(StackItem::InteropInterface {
-				id: value.to_string(),
-				interface: interface_name.to_string(),
-			}),
-			StackItem::Buffer { value } => Some(StackItem::InteropInterface {
-				id: value.to_string(),
-				interface: interface_name.to_string(),
-			}),
-			_ => None,
+	fn as_hash256(&self) -> Option<H256> {
+		let bytes = self.as_bytes()?;
+		if bytes.len() != 32 {
+			return None;
 		}
+		Some(H256::from_slice(bytes))
 	}
 
-	pub fn len(&self) -> Option<usize> {
-		match self {
-			StackItem::Array { value } | StackItem::Struct { value } => Some(value.len()),
-			_ => None,
-		}
+	fn len(&self) -> Option<usize> {
+		self.as_array_ref().map(<[StackItem]>::len)
 	}
 
-	pub fn is_empty(&self) -> Option<bool> {
+	fn is_empty(&self) -> Option<bool> {
 		self.len().map(|len| len == 0)
 	}
 
-	pub fn get(&self, index: usize) -> Option<StackItem> {
-		self.as_array().and_then(|arr| arr.get(index).cloned())
-	}
-
-	pub fn get_iterator_id(&self) -> Option<&String> {
-		if let StackItem::InteropInterface { id, .. } = self { Some(id) } else { None }
-	}
-
-	pub fn get_interface_name(&self) -> Option<&String> {
-		if let StackItem::InteropInterface { interface, .. } = self {
-			Some(interface)
-		} else {
-			None
-		}
+	fn get(&self, index: usize) -> Option<StackItem> {
+		self.as_array_ref()?.get(index).cloned()
 	}
 }
 
-impl From<String> for StackItem {
-	fn from(value: String) -> Self {
-		StackItem::ByteString {
-			value: base64::engine::general_purpose::STANDARD.encode(value.as_bytes()),
-		}
-	}
-}
+#[cfg(test)]
+mod tests {
+	use neo3::prelude::ScriptHash;
 
-impl From<H160> for StackItem {
-	fn from(value: H160) -> Self {
-		StackItem::ByteString {
-			value: base64::engine::general_purpose::STANDARD.encode(value.as_bytes()),
-		}
-	}
-}
+	use super::*;
 
-impl From<u8> for StackItem {
-	fn from(value: u8) -> Self {
-		StackItem::Integer { value: value as i64 }
+	#[test]
+	fn scalar_accessors_follow_the_node_value_shape() {
+		assert_eq!(StackItem::Boolean(true).as_bool(), Some(true));
+		assert_eq!(StackItem::Integer(0).as_bool(), Some(false));
+		assert_eq!(StackItem::Integer(7).as_int(), Some(7));
+		assert_eq!(StackItem::Boolean(true).as_int(), Some(1));
+		assert_eq!(StackItem::Pointer(3).as_int(), Some(3));
+		assert_eq!(StackItem::BigInteger(vec![0xff, 0x00]).as_int(), Some(255));
+		assert_eq!(StackItem::BigInteger(vec![0x00; 17]).as_int(), None);
+		assert_eq!(StackItem::Integer(-1).as_string().as_deref(), Some("-1"));
+		assert_eq!(StackItem::Boolean(true).as_string().as_deref(), Some("true"));
+		assert_eq!(StackItem::ByteString(b"Neo".to_vec()).as_string().as_deref(), Some("Neo"));
+		assert_eq!(StackItem::Buffer(b"n4".to_vec()).as_string().as_deref(), Some("n4"));
+		assert_eq!(StackItem::BigInteger(vec![0x0a]).as_string().as_deref(), Some("10"));
+		assert_eq!(StackItem::Null.as_string(), None);
 	}
-}
 
-impl From<i8> for StackItem {
-	fn from(value: i8) -> Self {
-		StackItem::Integer { value: value as i64 }
+	#[test]
+	fn byte_accessors_only_accept_exact_widths() {
+		let hash_bytes = vec![0xab; 20];
+		let hash = StackItem::ByteString(hash_bytes.clone());
+		assert_eq!(hash.as_hash160(), Some(H160::from_slice(&hash_bytes)));
+		assert_eq!(hash.as_hash256(), None);
+		assert_eq!(
+			StackItem::Buffer(vec![0xcd; 32]).as_hash256(),
+			Some(H256::from_slice(&[0xcd; 32]))
+		);
+		assert_eq!(StackItem::Integer(5).as_hash160(), None);
+		assert_eq!(StackItem::Null.as_public_key(), None);
+		assert_eq!(StackItem::Integer(5).as_address(), None);
 	}
-}
 
-impl From<u16> for StackItem {
-	fn from(value: u16) -> Self {
-		StackItem::Integer { value: value as i64 }
-	}
-}
+	#[test]
+	fn compound_accessors_cover_arrays_structs_and_maps() {
+		let array = StackItem::Array(vec![StackItem::Integer(1), StackItem::Integer(2)]);
+		assert_eq!(array.len(), Some(2));
+		assert_eq!(array.is_empty(), Some(false));
+		assert_eq!(array.get(1), Some(StackItem::Integer(2)));
+		assert_eq!(array.get(2), None);
+		assert_eq!(array.as_array_ref().map(<[StackItem]>::len), Some(2));
+		assert_eq!(
+			StackItem::Struct(vec![StackItem::Null]).as_array(),
+			Some(vec![StackItem::Null])
+		);
 
-impl From<i16> for StackItem {
-	fn from(value: i16) -> Self {
-		StackItem::Integer { value: value as i64 }
+		let map = StackItem::Map(vec![
+			(StackItem::ByteString(b"to".to_vec()), StackItem::Integer(7)),
+			(StackItem::ByteString(b"from".to_vec()), StackItem::Null),
+		]);
+		let entries = map.as_map_entries().expect("map entries");
+		assert_eq!(
+			entries,
+			&[
+				(StackItem::ByteString(b"to".to_vec()), StackItem::Integer(7)),
+				(StackItem::ByteString(b"from".to_vec()), StackItem::Null),
+			]
+		);
+		assert_eq!(
+			map.as_map()
+				.and_then(|values| values.get(&StackItem::ByteString(b"to".to_vec())).cloned()),
+			Some(StackItem::Integer(7))
+		);
+		assert_eq!(StackItem::Null.len(), None);
 	}
-}
 
-impl From<u32> for StackItem {
-	fn from(value: u32) -> Self {
-		StackItem::Integer { value: value as i64 }
+	#[test]
+	fn wire_form_is_the_json_rpc_envelope() {
+		let text = r#"{"type":"Map","value":[{"key":{"type":"ByteString","value":"bmFtZQ=="},"value":{"type":"Integer","value":"5"}}]}"#;
+		let item: StackItem = serde_json::from_str(text).expect("wire stack item");
+		let entries = item.as_map_entries().expect("map entries");
+		assert_eq!(entries[0].0.as_string().as_deref(), Some("name"));
+		assert_eq!(entries[0].1.as_int(), Some(5));
+		assert_eq!(serde_json::to_string(&item).unwrap(), text);
 	}
-}
 
-impl From<i32> for StackItem {
-	fn from(value: i32) -> Self {
-		StackItem::Integer { value: value as i64 }
-	}
-}
-
-impl From<u64> for StackItem {
-	fn from(value: u64) -> Self {
-		if let Ok(v) = i64::try_from(value) {
-			StackItem::Integer { value: v }
-		} else {
-			StackItem::ByteString {
-				value: base64::engine::general_purpose::STANDARD.encode(value.to_le_bytes()),
-			}
-		}
-	}
-}
-impl From<&str> for StackItem {
-	fn from(value: &str) -> Self {
-		StackItem::ByteString {
-			value: base64::engine::general_purpose::STANDARD.encode(value.as_bytes()),
-		}
+	#[test]
+	fn address_accessor_decodes_version_bytes() {
+		let hash = H160::repeat_byte(0x11);
+		let mut reversed = hash.as_bytes().to_vec();
+		reversed.reverse();
+		let item = StackItem::ByteString(reversed);
+		let expected = ScriptHash::from_slice(hash.as_bytes()).to_address();
+		assert_eq!(item.as_address(), Some(expected));
 	}
 }

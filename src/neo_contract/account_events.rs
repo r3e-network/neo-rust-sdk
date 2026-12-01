@@ -284,16 +284,15 @@ impl AccountEventQuery {
 	/// `account.as_bytes()`.
 	fn stack_item_contains_account(state: &StackItem, account: &H160) -> bool {
 		match state {
-			StackItem::Array { value } | StackItem::Struct { value } => {
+			StackItem::Array(value) | StackItem::Struct(value) => {
 				value.iter().any(|item| Self::stack_item_contains_account(item, account))
 			},
-			StackItem::Map { value } => value.iter().any(|entry| {
-				Self::stack_item_contains_account(&entry.key, account)
-					|| Self::stack_item_contains_account(&entry.value, account)
+			StackItem::Map(entries) => entries.iter().any(|(key, value)| {
+				Self::stack_item_contains_account(key, account)
+					|| Self::stack_item_contains_account(value, account)
 			}),
-			StackItem::ByteString { .. } | StackItem::Buffer { .. } => match state.as_bytes() {
-				Some(bytes) => bytes.len() == 20 && bytes.as_slice() == account.as_bytes(),
-				None => false,
+			StackItem::ByteString(bytes) | StackItem::Buffer(bytes) => {
+				bytes.as_slice() == account.as_bytes()
 			},
 			_ => false,
 		}
@@ -506,25 +505,20 @@ mod tests {
 
 	/// A `ByteString` stack item wrapping the 20-byte value of `hash`.
 	fn account_byte_string(hash: H160) -> StackItem {
-		StackItem::new_byte_string(hash.as_bytes().to_vec())
+		StackItem::ByteString(hash.as_bytes().to_vec())
 	}
 
 	/// A `Buffer` stack item wrapping the raw 20-byte value of `hash`.
 	///
-	/// Mirrors [`StackItem::new_byte_string`] (base64-encoded payload) but emits
-	/// the `Buffer` variant so traversal of both leaf byte types is exercised.
+	/// Same payload as [`account_byte_string`] but as the `Buffer` variant, so
+	/// traversal of both leaf byte types is exercised.
 	fn account_buffer(hash: H160) -> StackItem {
-		use base64::Engine;
-		StackItem::Buffer {
-			value: base64::engine::general_purpose::STANDARD.encode(hash.as_bytes()),
-		}
+		StackItem::Buffer(hash.as_bytes().to_vec())
 	}
 
 	/// A `Transfer`-shaped notification whose state references `account`.
 	fn account_notification(contract: H160, event_name: &str, account: H160) -> LogNotification {
-		let state = StackItem::Array {
-			value: vec![account_byte_string(account), StackItem::Integer { value: 42 }],
-		};
+		let state = StackItem::Array(vec![account_byte_string(account), StackItem::Integer(42)]);
 		LogNotification::new(contract, event_name.to_string(), state)
 	}
 
@@ -656,7 +650,7 @@ mod tests {
 		assert!(!query.matches_account(&account_notification(contract, "Transfer", other_account)));
 
 		// Negative: no byte-string payload at all.
-		let empty = LogNotification::new(contract, "Transfer".to_string(), StackItem::Any);
+		let empty = LogNotification::new(contract, "Transfer".to_string(), StackItem::Null);
 		assert!(!query.matches_account(&empty));
 	}
 
@@ -678,15 +672,13 @@ mod tests {
 
 	#[test]
 	fn matches_account_traverses_complex_state_and_rejects_wrong_length() {
-		use crate::neo_types::MapEntry;
-
 		let account = sample_account();
 		let other_account = H160::repeat_byte(0xbb);
 		let contract = sample_contract();
 		let query = AccountEventQuery::new(account);
 
 		// Positive: a `Buffer` leaf (not a `ByteString`) that matches the account.
-		let buffer_state = StackItem::Array { value: vec![account_buffer(account)] };
+		let buffer_state = StackItem::Array(vec![account_buffer(account)]);
 		assert!(query.matches_account(&LogNotification::new(
 			contract,
 			"Transfer".to_string(),
@@ -694,17 +686,13 @@ mod tests {
 		)));
 
 		// Positive: the account is buried deep inside a nested Struct -> Map -> Array.
-		let nested_state = StackItem::Struct {
-			value: vec![
-				StackItem::Integer { value: 7 },
-				StackItem::Map {
-					value: vec![MapEntry {
-						key: StackItem::new_byte_string(b"to".to_vec()),
-						value: StackItem::Array { value: vec![account_byte_string(account)] },
-					}],
-				},
-			],
-		};
+		let nested_state = StackItem::Struct(vec![
+			StackItem::Integer(7),
+			StackItem::Map(vec![(
+				StackItem::ByteString(b"to".to_vec()),
+				StackItem::Array(vec![account_byte_string(account)]),
+			)]),
+		]);
 		assert!(query.matches_account(&LogNotification::new(
 			contract,
 			"Transfer".to_string(),
@@ -712,8 +700,7 @@ mod tests {
 		)));
 
 		// Negative: a 19-byte `ByteString` must NOT match (wrong length).
-		let short_state =
-			StackItem::Array { value: vec![StackItem::new_byte_string(vec![0xaa; 19])] };
+		let short_state = StackItem::Array(vec![StackItem::ByteString(vec![0xaa; 19])]);
 		assert!(!query.matches_account(&LogNotification::new(
 			contract,
 			"Transfer".to_string(),
@@ -721,14 +708,10 @@ mod tests {
 		)));
 
 		// Negative: an equally deep structure that only references a different account.
-		let other_nested = StackItem::Struct {
-			value: vec![StackItem::Map {
-				value: vec![MapEntry {
-					key: StackItem::new_byte_string(b"to".to_vec()),
-					value: StackItem::Array { value: vec![account_buffer(other_account)] },
-				}],
-			}],
-		};
+		let other_nested = StackItem::Struct(vec![StackItem::Map(vec![(
+			StackItem::ByteString(b"to".to_vec()),
+			StackItem::Array(vec![account_buffer(other_account)]),
+		)])]);
 		assert!(!query.matches_account(&LogNotification::new(
 			contract,
 			"Transfer".to_string(),

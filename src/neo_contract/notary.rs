@@ -15,7 +15,7 @@ use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, checked_vm_integer, traits::SmartContractTrait},
 	neo_types::{
-		ContractParameter, ContractParameterExt, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem, StackValueExt,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -35,7 +35,7 @@ impl NotaryDeposit {
 	/// Creates a new NotaryDeposit from a stack item.
 	pub fn from_stack_item(item: &StackItem) -> Result<Self, String> {
 		match item {
-			StackItem::Struct { value } | StackItem::Array { value } if value.len() >= 2 => {
+			StackItem::Struct(value) | StackItem::Array(value) if value.len() >= 2 => {
 				let amount = value[0].as_int().ok_or_else(|| "Invalid amount".to_string())?;
 
 				let till = value[1]
@@ -264,12 +264,10 @@ mod tests {
 
 	#[test]
 	fn test_notary_deposit_from_stack_item() {
-		let item = StackItem::Struct {
-			value: vec![
-				StackItem::Integer { value: 1000000000 }, // 10 GAS
-				StackItem::Integer { value: 100000 },     // block height
-			],
-		};
+		let item = StackItem::Struct(vec![
+			StackItem::Integer(1000000000), // 10 GAS
+			StackItem::Integer(100000),     // block height
+		]);
 
 		let deposit = NotaryDeposit::from_stack_item(&item).unwrap();
 		assert_eq!(deposit.amount, 1000000000i64);
@@ -279,9 +277,7 @@ mod tests {
 	#[test]
 	fn notary_deposit_rejects_invalid_block_height() {
 		for till in [-1_i64, i64::from(u32::MAX) + 1] {
-			let item = StackItem::Struct {
-				value: vec![StackItem::Integer { value: 1 }, StackItem::Integer { value: till }],
-			};
+			let item = StackItem::Struct(vec![StackItem::Integer(1), StackItem::Integer(till)]);
 
 			assert!(NotaryDeposit::from_stack_item(&item).is_err());
 		}

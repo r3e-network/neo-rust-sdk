@@ -57,12 +57,12 @@
 //! ### Working with stack items
 //!
 //! ```rust
-//! use neo3::neo_types::StackItem;
+//! use neo3::neo_types::{StackItem, StackValueExt};
 //!
 //! // Create stack items of various types
-//! let int_item = StackItem::Integer { value: 123 };
-//! let bool_item = StackItem::Boolean { value: true };
-//! let bytes_item = StackItem::new_byte_string(b"Neo".to_vec());
+//! let int_item = StackItem::Integer(123);
+//! let bool_item = StackItem::Boolean(true);
+//! let bytes_item = StackItem::ByteString(b"Neo".to_vec());
 //!
 //! // Access values from stack items
 //! assert_eq!(int_item.as_int(), Some(123));

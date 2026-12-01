@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ContractNef;
 use neo3::prelude::{
-	ContractManifest, InvocationResult, StackItem, deserialize_script_hash, serialize_script_hash,
-	*,
+	ContractManifest, InvocationResult, StackItem, StackValueExt, deserialize_h160,
+	deserialize_script_hash, serialize_h160, serialize_script_hash,
 };
 
 #[derive(Clone, Debug, Hash, Serialize, Deserialize, PartialEq)]
@@ -34,14 +34,15 @@ impl ContractState {
 		stack_item: &StackItem,
 	) -> Result<ContractIdentifiers, &'static str> {
 		match stack_item {
-			StackItem::Struct { value } if value.len() >= 2 => {
+			StackItem::Struct(value) if value.len() >= 2 => {
 				let id = value[0]
 					.as_int()
 					.ok_or("Failed to get contract ID as integer from stack item")?;
 
 				let mut v = value[1]
 					.as_bytes()
-					.ok_or("Failed to get contract hash as bytes from stack item")?;
+					.ok_or("Failed to get contract hash as bytes from stack item")?
+					.to_vec();
 
 				if v.len() != 20 {
 					return Err("Contract hash must be 20 bytes");

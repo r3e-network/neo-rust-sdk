@@ -8,7 +8,7 @@
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
-use crate::neo_types::StackItem;
+use crate::neo_types::{StackItem, StackValueExt};
 
 /// Represents a contract method that is whitelisted for fee exemption.
 ///
@@ -46,14 +46,9 @@ impl WhitelistedContract {
 	/// [contract_hash, method, arg_count, fixed_fee]
 	pub fn from_stack_item(item: &StackItem) -> Result<Self, String> {
 		match item {
-			StackItem::Struct { value } | StackItem::Array { value } if value.len() >= 4 => {
+			StackItem::Struct(value) | StackItem::Array(value) if value.len() >= 4 => {
 				let contract_hash =
-					value[0]
-						.as_bytes()
-						.and_then(|bytes| {
-							if bytes.len() == 20 { Some(H160::from_slice(&bytes)) } else { None }
-						})
-						.ok_or_else(|| "Invalid contract hash".to_string())?;
+					value[0].as_hash160().ok_or_else(|| "Invalid contract hash".to_string())?;
 
 				let method =
 					value[1].as_string().ok_or_else(|| "Invalid method name".to_string())?;

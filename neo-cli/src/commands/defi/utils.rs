@@ -226,7 +226,7 @@ pub async fn get_token_decimals(
 		Ok(result) => {
 			if let Some(item) = result.stack.first() {
 				match item {
-					StackItem::Integer { value } => {
+					StackItem::Integer(value) => {
 						// Convert to u8
 						value.to_u8().ok_or_else(|| {
 							CliError::InvalidInput(format!(

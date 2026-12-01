@@ -13,7 +13,7 @@ use crate::{
 	neo_contract::{ContractError, NeoIterator},
 	neo_types::{
 		Bytes, ContractManifest, ContractManifestExt, ContractParameter, InvocationResult, OpCode,
-		ScriptHash, StackItem,
+		ScriptHash, StackItem, StackValueExt,
 	},
 };
 
@@ -203,7 +203,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 			)));
 		}
 
-		Ok(H160::from_slice(&bytes))
+		Ok(H160::from_slice(bytes))
 	}
 
 	async fn call_function_returning_iterator<U>(
@@ -227,18 +227,25 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		let item = output
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
-		let StackItem::InteropInterface { id, interface: _ } = item else {
+		// Session iterators arrive as an InteropInterface whose id lives outside the
+		// stack value itself (see `InvocationResult::iterator_id`).
+		if !matches!(item, StackItem::Interop(_) | StackItem::Iterator(_)) {
 			return Err(ContractError::UnexpectedReturnType(format!(
 				"Expected InteropInterface, got {:?}",
 				item
 			)));
-		};
+		}
+		let iterator_id = output.iterator_id(0).ok_or_else(|| {
+			ContractError::InvalidResponse(
+				"InteropInterface stack item carries no iterator id".to_string(),
+			)
+		})?;
 
 		let provider = self.provider().ok_or_else(|| {
 			ContractError::ProviderNotSet("Provider is required for iterator traversal".to_string())
 		})?;
 
-		Ok(NeoIterator::new(session_id, id.clone(), mapper, Some(provider)))
+		Ok(NeoIterator::new(session_id, iterator_id.to_string(), mapper, Some(provider)))
 	}
 
 	async fn call_function_and_unwrap_iterator<U>(

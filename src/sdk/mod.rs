@@ -104,11 +104,12 @@ use crate::{
 	neo_types::VMState,
 	neo_types::{
 		ContractParameter, ContractParameterExt, ScriptHash, ScriptHashExtension, StackItem,
+		StackValueExt,
 	},
 	neo_wallets::wallet::Wallet,
 };
 use hex_literal::hex;
-use num_bigint::{BigInt, Sign};
+use num_bigint::Sign;
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -1780,10 +1781,11 @@ fn invalid_balance_response(token: &str, detail: impl Into<String>) -> NeoError 
 }
 
 fn parse_balance_stack_item_u64(item: &StackItem, token: &str) -> Result<u64, NeoError> {
-	let bytes = item.as_bytes().ok_or_else(|| {
-		invalid_balance_response(token, "balance stack item is not byte-convertible")
-	})?;
-	let value = BigInt::from_signed_bytes_le(&bytes);
+	// The node decodes the BigInteger little-endian magnitude bytes for us; this
+	// covers Integer as well as out-of-i64-range BigInteger balances.
+	let value = item
+		.to_bigint()
+		.ok_or_else(|| invalid_balance_response(token, "balance stack item is not an integer"))?;
 
 	match value.sign() {
 		Sign::Minus => Err(invalid_balance_response(token, "balance cannot be negative")),
@@ -2035,7 +2037,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_balance_stack_item_u64_rejects_negative_value() {
-		let item = StackItem::Integer { value: -1 };
+		let item = StackItem::Integer(-1);
 		let err = parse_balance_stack_item_u64(&item, "NEO").unwrap_err();
 
 		match err {

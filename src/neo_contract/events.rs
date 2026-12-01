@@ -318,7 +318,7 @@ mod tests {
 	}
 
 	fn notification(contract: H160, event_name: &str) -> LogNotification {
-		LogNotification::new(contract, event_name.to_string(), StackItem::Any)
+		LogNotification::new(contract, event_name.to_string(), StackItem::Null)
 	}
 
 	fn application_log(tx_hash: H256, notifications: Vec<LogNotification>) -> ApplicationLog {
