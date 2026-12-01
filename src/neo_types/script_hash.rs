@@ -437,7 +437,11 @@ mod tests {
 		let mut buffer = Encoder::new();
 		H160::from_hex(hex_str).unwrap().encode(&mut buffer);
 
-		assert_eq!(buffer.to_bytes(), data);
+		// The codec writes the node's little-endian `UInt160` wire form; the
+		// SDK `H160` stores big-endian display order (the reverse).
+		let mut expected = data.clone();
+		expected.reverse();
+		assert_eq!(buffer.to_bytes(), expected);
 		assert_eq!(
 			hex::encode(<H160 as ScriptHashExtension>::from_slice(&data).unwrap().as_bytes()),
 			hex_str
@@ -486,9 +490,10 @@ mod tests {
 		);
 
 		let hash = H160::from_public_key(&hex::decode(public_key).unwrap()).unwrap();
+		// The codec `to_array` now yields the node's little-endian wire form,
+		// which is the digest order (no display-order reversal).
 		let hash = hash.to_array();
-		let mut expected = hex::decode(&script).unwrap().sha256_ripemd160();
-		expected.reverse();
+		let expected = hex::decode(&script).unwrap().sha256_ripemd160();
 		assert_eq!(hash, expected);
 	}
 

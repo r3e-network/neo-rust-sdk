@@ -1,9 +1,6 @@
 use std::fmt::Debug;
 
-use crate::{
-	codec::{CodecError, Decoder, Encoder},
-	config::NeoConstants,
-};
+use crate::codec::{CodecError, Decoder, Encoder};
 use neo3_io::var_int;
 use neo3_primitives::{UInt160, UInt256};
 use primitive_types::{H160, H256};
@@ -19,54 +16,65 @@ pub trait NeoSerializable {
 	fn to_array(&self) -> Vec<u8>;
 }
 
+// The canonical node wires hash primitives little-endian (`UInt160` in
+// `neo-io`), while the SDK `H160` stores big-endian display order, so the
+// bytes are reversed on both directions.
 impl NeoSerializable for H160 {
 	type Error = CodecError;
 	fn size(&self) -> usize {
-		H160::len_bytes()
+		UInt160::LENGTH
 	}
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_bytes(self.as_fixed_bytes());
+		let mut wire = *self.as_fixed_bytes();
+		wire.reverse();
+		writer.write_bytes(&wire);
 	}
 
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
 	where
 		Self: Sized,
 	{
-		let bytes = reader.read_bytes(NeoConstants::HASH160_SIZE as usize)?;
-		<H160 as crate::neo_types::ScriptHashExtension>::from_slice(&bytes)
-			.map_err(|_| CodecError::InvalidFormat)
+		let mut display = <[u8; 20]>::try_from(reader.read_bytes(UInt160::LENGTH)?)
+			.map_err(|_| CodecError::InvalidFormat)?;
+		display.reverse();
+		Ok(H160(display))
 	}
 
 	fn to_array(&self) -> Vec<u8> {
-		self.as_bytes().to_vec()
+		let mut wire = self.as_fixed_bytes().to_vec();
+		wire.reverse();
+		wire
 	}
 }
 
+// Mirrors the canonical `UInt256` wire form: little-endian bytes, reversed
+// from the SDK `H256` big-endian display order.
 impl NeoSerializable for H256 {
 	type Error = CodecError;
 
 	fn size(&self) -> usize {
-		H256::len_bytes()
+		UInt256::LENGTH
 	}
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_bytes(self.as_bytes());
+		let mut wire = *self.as_fixed_bytes();
+		wire.reverse();
+		writer.write_bytes(&wire);
 	}
 
 	fn decode(reader: &mut Decoder) -> Result<Self, CodecError>
 	where
 		Self: Sized,
 	{
-		let bytes = reader.read_bytes(NeoConstants::HASH256_SIZE as usize)?;
-		if bytes.len() != 32 {
-			return Err(CodecError::InvalidFormat);
-		}
-		let mut arr = [0u8; 32];
-		arr.copy_from_slice(&bytes);
-		Ok(H256(arr))
+		let mut display = <[u8; 32]>::try_from(reader.read_bytes(UInt256::LENGTH)?)
+			.map_err(|_| CodecError::InvalidFormat)?;
+		display.reverse();
+		Ok(H256(display))
 	}
 
 	fn to_array(&self) -> Vec<u8> {
-		self.as_bytes().to_vec()
+		let mut wire = self.as_fixed_bytes().to_vec();
+		wire.reverse();
+		wire
 	}
 }
 

@@ -69,6 +69,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 17 of the node-convergence campaign fixes the codec-root
+  hash primitives to the node wire: the SDK `NeoSerializable` impls for
+  `H160`/`H256` now write and read the canonical little-endian
+  `UInt160`/`UInt256` wire form (reversing the SDK's big-endian display
+  bytes on both directions) instead of the previous big-endian layout,
+  and `size()` reports the canonical `UInt160::LENGTH`/`UInt256::LENGTH`.
+  **Wire fix**: NEF `MethodToken` script-hash tokens were serialized
+  byte-reversed compared to the node and now match it exactly (the same
+  divergence the waves 13/14 `Conflicts`/signer fixes corrected).
+  Tests asserting the legacy big-endian layout were ported; RPC JSON DTOs
+  are untouched.
 - **Breaking**: wave 16 of the node-convergence campaign delegates the
   transaction wire codec to the canonical
   `neo3_protocol::payloads::Transaction`: the SDK `Transaction` gained
