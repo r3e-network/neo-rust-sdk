@@ -185,13 +185,19 @@ impl KeyPair {
 		Ok(Self::from_secret_key(&private_key))
 	}
 
-	/// WARNING: Creates a KeyPair with a PLACEHOLDER private key.
-	/// This KeyPair CANNOT be used for signing. It exists only for
-	/// public-key-only operations like address derivation.
+	/// Creates a public-key-only `KeyPair` from the 64-byte uncompressed public key
+	/// (x || y, without the `0x04` prefix).
+	///
+	/// It holds no private key: address and script-hash derivation work, while
+	/// signing and WIF export fail with `CryptoError::KeyError`.
 	///
 	/// # Arguments
 	///
 	/// * `public_key` - The 64-byte uncompressed public key (x || y, without the 0x04 prefix).
+	///
+	/// # Errors
+	///
+	/// `CryptoError` when the bytes are not a point on secp256r1.
 	pub fn from_public_key(public_key: &[u8; 64]) -> Result<Self, CryptoError> {
 		let public_key = Secp256r1PublicKey::from_slice(public_key)?;
 		Ok(Self { private_key: None, public_key })

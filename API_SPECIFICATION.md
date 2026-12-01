@@ -1,4 +1,7 @@
-# NeoRust SDK - API Specification v1.4.0
+# NeoRust SDK - API Specification
+
+The authoritative API reference is the rustdoc of the published crate
+(<https://docs.rs/neo3>).
 
 ## Table of Contents
 1. [Core APIs](#core-apis)
@@ -345,14 +348,15 @@ let hash = hash256(data);
 ### NEP-2 Encryption
 
 ```rust
-use neo3::neo_crypto::Nep2;
+use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+use neo3::neo_protocol::NEP2;
 
-// Encrypt private key
-let encrypted = Nep2::encrypt(&private_key, "password")?;
-println!("Encrypted: {}", encrypted);
+// Encrypt a key pair (NEP-6 scrypt parameters); the result is the NEP-2 string.
+let key_pair = KeyPair::from_secret_key(&Secp256r1PrivateKey::new_random());
+let encrypted = NEP2::encrypt("password", &key_pair)?;
 
-// Decrypt private key
-let decrypted = Nep2::decrypt(&encrypted, "password")?;
+// Decrypt it back into the key pair.
+let decrypted = NEP2::decrypt("password", &encrypted)?;
 ```
 
 ## Error Handling
@@ -472,22 +476,5 @@ let results = futures::future::try_join_all(transactions).await?;
 
 ---
 
-## API Versioning
-
-Current API Version: **1.4.0**
-
-### Breaking Changes Policy
-- Major version (2.0.0): Breaking API changes
-- Minor version (1.1.0): New features, backward compatible
-- Patch version (1.4.0): Bug fixes only
-
-### Deprecation Policy
-1. Mark as deprecated with warning
-2. Maintain for 2 minor versions
-3. Remove in next major version
-
----
-
-**Last Updated**: January 20, 2026  
-**API Status**: Stable  
-**Next Review**: v1.4.0
+**Last reviewed**: crate 4.0.0 (cryptography section). The other sections have
+not been re-verified against the crate; use the rustdoc for exact signatures.

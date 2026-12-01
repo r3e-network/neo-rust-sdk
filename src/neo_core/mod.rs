@@ -24,3 +24,6 @@ pub use neo3_json;
 
 /// Canonical crypto: hashing, Base58/Base64/hex, EC curves, signatures.
 pub use neo3_crypto;
+
+/// Canonical wallets: keys, NEP-2, NEP-6, signing service.
+pub use neo3_wallets;

@@ -4565,6 +4565,7 @@ dependencies = [
  "neo-rpc-client",
  "neo-smart-contract",
  "neo-vm",
+ "neo-wallets",
  "num-bigint",
  "num-traits",
  "num_enum",

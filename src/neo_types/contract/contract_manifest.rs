@@ -47,8 +47,9 @@
 //! - [`ContractPermission`] / [`ContractPermissionDescriptor`]
 //! - [`WildCardContainer`] — the `"*"` wildcard for `trusts` and `methods`
 //!
-//! SDK ergonomics (tolerant parsing, a neutral placeholder, index accessors)
-//! live in the [`ContractManifestExt`] facade trait.
+//! SDK ergonomics (index accessors) live in the [`ContractManifestExt`] facade
+//! trait. A manifest is only ever obtained by deserializing one that carries
+//! the required `name` and `abi`; the SDK does not backfill or invent manifests.
 
 pub use neo3_smart_contract::{
 	ContractAbi, ContractEventDescriptor, ContractGroup, ContractManifest,
@@ -66,26 +67,6 @@ use crate::TypeError;
 
 /// SDK ergonomics layered on top of the canonical [`ContractManifest`].
 pub trait ContractManifestExt: Sized {
-	/// Parses a manifest from JSON, backfilling the fields the canonical
-	/// (C#-matching) model requires but trimmed-down manifests may omit.
-	///
-	/// `name` defaults to an empty string and `abi` to an empty method/event
-	/// set, mirroring the defaults the legacy SDK model carried.
-	///
-	/// # Errors
-	///
-	/// Returns [`TypeError::Deserialization`] when the payload is not valid
-	/// JSON or cannot be deserialized even after backfilling.
-	fn parse_lossy(json: &str) -> Result<ContractManifest, TypeError>;
-
-	/// Returns a neutral manifest: empty name, empty groups/standards, default
-	/// ABI, no permissions and no trusts.
-	///
-	/// The canonical type intentionally has no `Default` (the C# node always
-	/// requires `name` and `abi` on real manifests); this substitutes for it at
-	/// call sites that only need a placeholder.
-	fn default_manifest() -> Self;
-
 	/// Returns a reference to the supported standard at the given index.
 	///
 	/// # Errors
@@ -134,31 +115,6 @@ pub trait ContractManifestExt: Sized {
 }
 
 impl ContractManifestExt for ContractManifest {
-	fn parse_lossy(json: &str) -> Result<ContractManifest, TypeError> {
-		let mut value: serde_json::Value =
-			serde_json::from_str(json).map_err(|e| TypeError::Deserialization(e.to_string()))?;
-		if let Some(obj) = value.as_object_mut() {
-			// The canonical model requires `name` and `abi`, exactly like the
-			// C# node; backfill them for manifests that omit the fields.
-			obj.entry("name").or_insert(serde_json::Value::String(String::new()));
-			obj.entry("abi").or_insert(serde_json::json!({ "methods": [], "events": [] }));
-		}
-		serde_json::from_value(value).map_err(|e| TypeError::Deserialization(e.to_string()))
-	}
-
-	fn default_manifest() -> Self {
-		ContractManifest {
-			name: String::new(),
-			groups: Vec::new(),
-			features: std::collections::HashMap::new(),
-			supported_standards: Vec::new(),
-			abi: ContractAbi::default(),
-			permissions: Vec::new(),
-			trusts: WildCardContainer::default(),
-			extra: None,
-		}
-	}
-
 	fn get_supported_standard(&self, index: usize) -> Result<&String, TypeError> {
 		if index >= self.supported_standards.len() {
 			return Err(TypeError::IndexOutOfBounds(format!(
@@ -260,7 +216,8 @@ mod tests {
 
 	#[test]
 	fn parses_the_canonical_manifest_wire_format() {
-		let manifest = ContractManifest::parse_lossy(FULL_MANIFEST).expect("valid manifest");
+		let manifest: ContractManifest =
+			serde_json::from_str(FULL_MANIFEST).expect("valid manifest");
 		assert_eq!(manifest.name, "NEP17");
 		assert_eq!(manifest.supported_standards, vec!["NEP-17".to_string()]);
 		assert_eq!(manifest.abi.methods.len(), 1);
@@ -276,21 +233,30 @@ mod tests {
 	}
 
 	#[test]
-	fn parse_lossy_backfills_the_required_fields() {
-		let manifest = ContractManifest::parse_lossy(r#"{"name": "MyToken"}"#).expect("manifest");
-		assert_eq!(manifest.name, "MyToken");
-		assert!(manifest.abi.methods.is_empty());
+	fn deserialization_requires_the_manifest_name_and_abi() {
+		// Like the C# node, the canonical model never invents a missing
+		// `name` or `abi`: such a manifest is rejected, not backfilled.
+		assert!(serde_json::from_str::<ContractManifest>(r#"{"name": "MyToken"}"#).is_err());
+		assert!(
+			serde_json::from_str::<ContractManifest>(r#"{"abi": {"methods": [], "events": []}}"#)
+				.is_err()
+		);
+		assert!(serde_json::from_str::<ContractManifest>("{}").is_err());
+		assert!(serde_json::from_str::<ContractManifest>("null").is_err());
 
-		let manifest = ContractManifest::parse_lossy("{}").expect("manifest");
-		assert_eq!(manifest.name, "");
-
-		assert!(ContractManifest::parse_lossy("null").is_err());
+		let minimal: ContractManifest =
+			serde_json::from_str(r#"{"name": "MyToken", "abi": {"methods": [], "events": []}}"#)
+				.expect("name and abi are the only required fields");
+		assert_eq!(minimal.name, "MyToken");
+		assert!(minimal.abi.methods.is_empty());
 	}
 
 	#[test]
-	fn default_manifest_matches_the_legacy_placeholder() {
-		let manifest = ContractManifest::default_manifest();
-		assert_eq!(manifest.name, "");
+	fn empty_lists_have_no_first_entry() {
+		let manifest: ContractManifest =
+			serde_json::from_str(r#"{"name": "", "abi": {"methods": [], "events": []}}"#)
+				.expect("manifest");
+		assert!(manifest.name.is_empty());
 		assert!(manifest.groups.is_empty());
 		assert!(manifest.permissions.is_empty());
 		assert!(manifest.trusts.count() == 0);
@@ -324,7 +290,7 @@ mod tests {
 
 	#[test]
 	fn wildcard_trusts_have_no_concrete_entries() {
-		let manifest = ContractManifest::parse_lossy(&FULL_MANIFEST.replace(
+		let manifest: ContractManifest = serde_json::from_str(&FULL_MANIFEST.replace(
 			r#""trusts": ["0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5"]"#,
 			r#""trusts": "*""#,
 		))

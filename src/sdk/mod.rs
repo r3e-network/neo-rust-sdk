@@ -612,11 +612,12 @@ pub async fn build_and_send_transfer(
 	memo: Option<&str>,
 	max_attempts: u32,
 	fee_policy: FeePolicy,
-	sponsor: Option<ScriptHash>,
+	sponsor: Option<&crate::neo_contract::gasless::GaslessConfig>,
 ) -> Result<TxHash, NeoError> {
 	use crate::neo_builder::{
 		AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
 	};
+	use crate::neo_contract::gasless::build_sponsored_signers;
 	use crate::neo_types::ScriptHashExtension;
 
 	let to_hash = ScriptHash::from_address(to).map_err(|e| invalid_address_error("to", to, e))?;
@@ -661,20 +662,18 @@ pub async fn build_and_send_transfer(
 	let signer = AccountSigner::called_by_entry(from_account)
 		.map_err(|e| NeoError::transaction("Failed to create signer", e))?;
 
-	// When a sponsor is supplied, build a gas-less signer set: the sponsor is
-	// placed first as the fee-payer (`None` scope) and the sender follows as
-	// `CalledByEntry`. A placeholder relayer witness is prepared for the sponsor
-	// to complete off-chain. Non-sponsored transfers keep their existing single
-	// signer, so this is purely additive.
-	let signers: Vec<crate::builder::Signer> = if let Some(sponsor_hash) = sponsor {
-		use crate::neo_contract::gasless::{build_sponsored_signers, setup_relayer_witness_for_tx};
-
-		// Prepare the placeholder relayer witness (sponsor signs off-chain).
-		let _relayer_witness = setup_relayer_witness_for_tx(sponsor_hash);
-		build_sponsored_signers(from_account, sponsor_hash)
-			.map_err(|e| NeoError::transaction("Failed to build sponsored signers", e))?
-	} else {
-		vec![signer.into()]
+	// A sponsor, when supplied, is the fee payer: it becomes the first signer with
+	// a `None` scope and signs the transaction with its own key alongside the
+	// sender.
+	let signers: Vec<crate::builder::Signer> = match sponsor {
+		Some(sponsor) => {
+			if let Err(err) = sponsor.permits_contract(&contract_hash) {
+				return Err(NeoError::transaction("Sponsor policy rejected the transfer", err));
+			}
+			build_sponsored_signers(from_account, sponsor.sponsor())
+				.map_err(|e| NeoError::transaction("Failed to build sponsored signers", e))?
+		},
+		None => vec![signer.into()],
 	};
 
 	let current_height =
@@ -685,8 +684,8 @@ pub async fn build_and_send_transfer(
 
 	let script = sb.to_bytes();
 
-	// A sponsored transaction has its fees covered by the sponsor, so estimate
-	// with a fixed (non-priority) policy; otherwise use the caller's policy.
+	// A sponsored transaction's fees come out of the sponsor's pocket under its
+	// own policy, so the caller's priority margin does not apply to it.
 	let effective_fee_policy = if sponsor.is_some() { FeePolicy::default() } else { fee_policy };
 
 	// Estimate fees dynamically (priority-aware) via the GasEstimator before
@@ -707,6 +706,14 @@ pub async fn build_and_send_transfer(
 		.sign()
 		.await
 		.map_err(|e| NeoError::transaction("Failed to sign transfer", e))?;
+
+	// The sponsor's fee cap applies to the signed transaction, before anything
+	// reaches the network.
+	if let Some(sponsor) = sponsor {
+		sponsor
+			.permits_transaction_fee(tx.sys_fee, tx.net_fee)
+			.map_err(|e| NeoError::transaction("Sponsor policy rejected the transfer fee", e))?;
+	}
 
 	let result =
 		send_tx_with_retry(&mut tx, max_attempts, DEFAULT_RETRY_DELAY, "send transfer transaction")
@@ -1103,7 +1110,8 @@ impl Neo {
 	/// let neo = Neo::testnet().await?;
 	/// let wallet = Wallet::new();
 	/// let nef_bytes = Vec::new();
-	/// let manifest = "{}".to_string();
+	/// // A deployment manifest must carry at least the contract `name` and `abi`.
+	/// let manifest = r#"{"name":"MyContract","abi":{"methods":[],"events":[]}}"#.to_string();
 	///
 	/// let contract_hash = neo.deploy_contract(&wallet, nef_bytes, manifest).await?;
 	/// println!("Contract deployed: {}", contract_hash);
@@ -1131,9 +1139,7 @@ impl Neo {
 		use crate::neo_builder::{
 			AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
 		};
-		use crate::neo_types::{
-			ContractManifest, ContractManifestExt, NefFile, NefFileExt, ScriptHashExtension,
-		};
+		use crate::neo_types::{ContractManifest, NefFile, NefFileExt, ScriptHashExtension};
 		use crate::neo_wallets::WalletTrait;
 
 		let max_attempts = self.config.retries.saturating_add(1);
@@ -1150,15 +1156,16 @@ impl Neo {
 		})?;
 
 		let manifest_bytes = manifest.as_bytes().to_vec();
-		// Tolerant parse: `name`/`abi` are backfilled when a trimmed manifest
-		// omits them (the canonical model requires both, matching C#).
+		// Strict parse, exactly as the node validates the deployment: a manifest
+		// without `name` or `abi` is rejected here instead of being sent to fail
+		// on-chain.
 		let manifest_struct: ContractManifest =
-			ContractManifest::parse_lossy(&manifest).map_err(|e| NeoError::Validation {
+			serde_json::from_str(&manifest).map_err(|e| NeoError::Validation {
 				message: format!("Invalid manifest JSON: {}", e),
 				field: "manifest".to_string(),
 				value: None,
 				recovery: ErrorRecovery::new()
-					.suggest("Ensure the manifest is valid JSON")
+					.suggest("Ensure the manifest is valid JSON with `name` and `abi` fields")
 					.suggest("Provide the full contract manifest"),
 			})?;
 
@@ -1717,7 +1724,8 @@ pub struct Transfer {
 	amount: u64,
 	token: Token,
 	memo: Option<String>,
-	sponsor: Option<ScriptHash>,
+	/// The fee sponsor and its spending policy, if the transfer is sponsored.
+	sponsor: Option<crate::neo_contract::gasless::GaslessConfig>,
 }
 
 impl Transfer {
@@ -1733,10 +1741,25 @@ impl Transfer {
 		self
 	}
 
-	/// Optionally configure a sponsor (paymaster) address for gasless transaction
+	/// Sponsor the transfer's fees: `sponsor` pays instead of the sender.
+	///
+	/// The sponsor is the transaction's first signer and signs it here, so it
+	/// must hold its private key. Use [`Transfer::with_gasless_config`] to also
+	/// limit what it pays for.
 	#[must_use]
-	pub fn with_sponsor(mut self, sponsor: ScriptHash) -> Self {
-		self.sponsor = Some(sponsor);
+	pub fn with_sponsor(mut self, sponsor: &crate::neo_protocol::Account) -> Self {
+		self.sponsor = Some(crate::neo_contract::gasless::GaslessConfig::new(sponsor.clone()));
+		self
+	}
+
+	/// Sponsor the transfer's fees under a spending policy
+	/// (contract allow-list, fee cap).
+	#[must_use]
+	pub fn with_gasless_config(
+		mut self,
+		config: crate::neo_contract::gasless::GaslessConfig,
+	) -> Self {
+		self.sponsor = Some(config);
 		self
 	}
 
@@ -1758,7 +1781,7 @@ impl Transfer {
 			// already-known-transaction handling in the send path.
 			1,
 			FeePolicy::default(), // Default policy for the Transfer builder
-			self.sponsor,
+			self.sponsor.as_ref(),
 		)
 		.await
 	}

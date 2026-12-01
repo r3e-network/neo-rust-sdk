@@ -1256,7 +1256,6 @@ where
 mod tests {
 	use super::*;
 	use crate::{
-		ContractManifestExt,
 		neo_builder::{
 			AccountSigner, OracleResponse, OracleResponseCode, TransactionAttribute, WitnessScope,
 		},
@@ -1329,6 +1328,10 @@ mod tests {
 		NefFile::new("test-compiler".to_string(), vec![0x11, 0x40])
 	}
 
+	fn named_test_manifest() -> ContractManifest {
+		ContractManifest::new("test-contract".to_string())
+	}
+
 	#[tokio::test]
 	async fn create_contract_deployment_transaction_rejects_invalid_nef_before_request() {
 		let provider = MockProvider::new();
@@ -1337,11 +1340,7 @@ mod tests {
 		nef.compiler = "x".repeat(65);
 
 		let err = client
-			.create_contract_deployment_transaction(
-				nef,
-				ContractManifest::default_manifest(),
-				vec![],
-			)
+			.create_contract_deployment_transaction(nef, named_test_manifest(), vec![])
 			.await
 			.unwrap_err();
 		assert_parse_error(err, "NEF");
@@ -1356,12 +1355,7 @@ mod tests {
 		nef.compiler = "x".repeat(65);
 
 		let err = client
-			.create_contract_update_transaction(
-				H160::zero(),
-				nef,
-				ContractManifest::default_manifest(),
-				vec![],
-			)
+			.create_contract_update_transaction(H160::zero(), nef, named_test_manifest(), vec![])
 			.await
 			.unwrap_err();
 		assert_parse_error(err, "NEF");

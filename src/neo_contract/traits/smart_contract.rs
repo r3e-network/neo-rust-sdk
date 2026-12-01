@@ -12,8 +12,8 @@ use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, NeoIterator},
 	neo_types::{
-		Bytes, ContractManifest, ContractManifestExt, ContractParameter, InvocationResult, OpCode,
-		ScriptHash, StackItem, StackValueExt,
+		Bytes, ContractManifest, ContractParameter, InvocationResult, OpCode, ScriptHash,
+		StackItem, StackValueExt,
 	},
 };
 
@@ -25,32 +25,22 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 	const DEFAULT_ITERATOR_COUNT: usize = 100;
 	type P: JsonRpcProvider;
 
-	async fn try_name(&self) -> Result<String, ContractError> {
-		let name = self.try_get_manifest().await?.name;
+	/// Returns the contract's name as declared in its on-chain manifest.
+	///
+	/// # Errors
+	///
+	/// Returns the manifest lookup error ([`ContractError::ProviderNotSet`] when
+	/// the contract has no provider, otherwise the node's error) when the
+	/// manifest cannot be fetched, or [`ContractError::InvalidResponse`] when
+	/// the manifest carries no name.
+	async fn name(&self) -> Result<String, ContractError> {
+		let name = self.get_manifest().await?.name;
 		if name.is_empty() {
 			return Err(ContractError::InvalidResponse(
 				"Contract manifest is missing name".to_string(),
 			));
 		}
 		Ok(name)
-	}
-
-	async fn name(&self) -> String {
-		self.try_name().await.unwrap_or_else(|err| {
-			let fallback = self.script_hash().to_hex();
-			tracing::warn!(
-				error = %err,
-				fallback = %fallback,
-				"Failed to resolve contract name; returning contract hash"
-			);
-			fallback
-		})
-	}
-	/// Attempts to set the contract name. Ignored by default since most
-	/// contract wrappers derive their name from the on-chain manifest.
-	/// Override in implementations that support mutable names.
-	fn set_name(&mut self, _name: String) {
-		tracing::debug!("set_name ignored for this contract type");
 	}
 
 	fn script_hash(&self) -> H160;
@@ -318,7 +308,14 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		Ok(ScriptHash::from_script(&script.to_bytes()))
 	}
 
-	async fn try_get_manifest(&self) -> Result<ContractManifest, ContractError> {
+	/// Fetches the contract's manifest from the node.
+	///
+	/// # Errors
+	///
+	/// Returns [`ContractError::ProviderNotSet`] when the contract has no
+	/// provider, otherwise the node's error for `getcontractstate` (unknown
+	/// contract, transport failure).
+	async fn get_manifest(&self) -> Result<ContractManifest, ContractError> {
 		let provider = self.provider().ok_or_else(|| {
 			ContractError::ProviderNotSet(
 				"Provider is required to fetch contract manifest".to_string(),
@@ -327,13 +324,6 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 
 		let state = provider.get_contract_state(self.script_hash()).await?;
 		Ok(state.manifest)
-	}
-
-	async fn get_manifest(&self) -> ContractManifest {
-		self.try_get_manifest().await.unwrap_or_else(|err| {
-			tracing::warn!(error = %err, "Failed to fetch contract manifest; returning default");
-			ContractManifest::default_manifest()
-		})
 	}
 }
 
@@ -397,18 +387,18 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn test_try_get_manifest_returns_provider_not_set_without_provider() {
+	async fn test_get_manifest_returns_provider_not_set_without_provider() {
 		let contract = TestContract::without_provider(H160::repeat_byte(0x11));
 
 		assert!(matches!(
-			contract.try_get_manifest().await,
+			contract.get_manifest().await,
 			Err(ContractError::ProviderNotSet(message))
 				if message.contains("contract manifest")
 		));
 	}
 
 	#[tokio::test]
-	async fn test_try_get_manifest_returns_manifest_from_provider() {
+	async fn test_get_manifest_returns_manifest_from_provider() {
 		let hash = H160::repeat_byte(0x22);
 		let manifest = test_manifest("TestContract");
 		let provider = MockProvider::new();
@@ -419,12 +409,12 @@ mod tests {
 		);
 		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
 
-		let fetched = contract.try_get_manifest().await.unwrap();
+		let fetched = contract.get_manifest().await.unwrap();
 		assert_eq!(fetched.name, "TestContract");
 	}
 
 	#[tokio::test]
-	async fn test_try_name_returns_manifest_name() {
+	async fn test_name_returns_manifest_name() {
 		let hash = H160::repeat_byte(0x33);
 		let manifest = test_manifest("FriendlyName");
 		let provider = MockProvider::new();
@@ -435,11 +425,11 @@ mod tests {
 		);
 		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
 
-		assert_eq!(contract.try_name().await.unwrap(), "FriendlyName");
+		assert_eq!(contract.name().await.unwrap(), "FriendlyName");
 	}
 
 	#[tokio::test]
-	async fn test_try_name_rejects_missing_manifest_name() {
+	async fn test_name_rejects_missing_manifest_name() {
 		let hash = H160::repeat_byte(0x34);
 		let manifest = test_manifest("");
 		let provider = MockProvider::new();
@@ -455,37 +445,24 @@ mod tests {
 		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
 
 		assert!(matches!(
-			contract.try_name().await,
+			contract.name().await,
 			Err(ContractError::InvalidResponse(message))
 				if message.contains("missing name")
 		));
 	}
 
 	#[tokio::test]
-	async fn test_name_returns_contract_hash_when_manifest_name_missing() {
-		let hash = H160::repeat_byte(0x35);
-		let provider = MockProvider::new();
-		provider.push_result_with_params(
-			"getcontractstate",
-			json!([hash.to_hex()]),
-			serde_json::to_value(test_contract_state(hash, ContractManifest::default_manifest()))
-				.unwrap(),
-		);
-		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
+	async fn test_get_manifest_propagates_the_node_error_for_an_unknown_contract() {
+		let hash = H160::repeat_byte(0x44);
+		let contract = TestContract::with_provider(hash, RpcClient::new(MockProvider::new()));
 
-		assert_eq!(contract.name().await, hash.to_hex());
+		assert!(contract.get_manifest().await.is_err());
 	}
 
 	#[tokio::test]
-	async fn test_get_manifest_returns_default_without_provider() {
-		let contract = TestContract::without_provider(H160::repeat_byte(0x44));
-		assert!(contract.get_manifest().await.name.is_empty());
-	}
-
-	#[tokio::test]
-	async fn test_name_returns_contract_hash_without_provider() {
+	async fn test_name_propagates_the_provider_error() {
 		let hash = H160::repeat_byte(0x55);
 		let contract = TestContract::without_provider(hash);
-		assert_eq!(contract.name().await, hash.to_hex());
+		assert!(matches!(contract.name().await, Err(ContractError::ProviderNotSet(_))));
 	}
 }

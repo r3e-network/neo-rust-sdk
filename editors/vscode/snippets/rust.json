@@ -94,6 +94,7 @@
       "use neo3::prelude::*;",
       "",
       "// Deploy a smart contract from its compiled NEF bytes and manifest JSON.",
+      "// The manifest must be valid JSON carrying at least `name` and `abi`.",
       "let nef_bytes = fs::read(\"${1:contract.nef}\")?;",
       "let manifest = fs::read_to_string(\"${2:contract.manifest.json}\")?;",
       "let contract_hash = neo.deploy_contract(&${3:wallet}, nef_bytes, manifest).await?;",
@@ -129,6 +130,7 @@
     "body": [
       "use neo3::prelude::*;",
       "use neo3::neo_contract::NftContract;",
+      "use neo3::neo_contract::traits::NonFungibleTokenTrait;",
       "",
       "// NEP-11 non-fungible token contract bound to an RPC client.",
       "let mut nft = NftContract::new(&${1:contract_hash}, Some(&${2:client}));",
@@ -138,8 +140,9 @@
       "let owner = nft.owner_of(token_id.clone()).await?;",
       "println!(\"owner: {owner}\");",
       "",
-      "// Transfer the token to a new owner.",
-      "let builder = nft.transfer(&${4:to_account}, token_id, None).await?;",
+      "// Build the transfer transaction (returns a TransactionBuilder to sign).",
+      "let to = ScriptHash::from_address(\"${4:NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc}\")?;",
+      "let builder = nft.transfer(&${5:from_account}, to, token_id, None).await?;",
       "$0"
     ],
     "description": "NEP-11 NFT: query owner_of and transfer via NftContract."
@@ -194,7 +197,7 @@
       "",
       "// Temporary, limited-permission session key derived from a parent key.",
       "let config = SessionKeyConfig::transfer_only(${1:expiry_block}, ${2:1_000_000_000});",
-      "let mut signer = SessionSigner::new(${3:session_pubkey}, ${4:parent_key}, config)",
+      "let signer = SessionSigner::new(${3:session_pubkey}, ${4:parent_key}, config)",
       "\t.with_current_block(${5:current_block});",
       "",
       "if !signer.is_expired() {",
@@ -205,25 +208,26 @@
     ],
     "description": "Create a limited-permission SessionSigner from a SessionKeyConfig."
   },
-  "Neo gas-less relayer (sponsored tx)": {
+  "Neo sponsored (gas-less) transfer": {
     "prefix": "neo-gasless",
     "scope": "rust",
     "body": [
-      "use neo3::neo_contract::gasless::{GaslessConfig, RelayerClient, RelayerPolicy};",
       "use neo3::prelude::*;",
       "",
-      "// Sponsored (\"gas-less\") transaction: the sponsor pays the fees.",
-      "let policy = RelayerPolicy::new().with_max_fee(${1:100_000_000});",
-      "let config = GaslessConfig::new(${2:sponsor_hash}).with_policy(policy);",
-      "let relayer = RelayerClient::new(config.clone());",
+      "// Sponsored (\"gas-less\") transfer: the sponsor pays the fees.",
+      "// On Neo N3 the first signer pays, so the sponsor is added as the first",
+      "// signer with no witness scope and must hold an unlocked private key.",
+      "let policy = SponsorPolicy::new().with_max_fee(${1:100_000_000});",
+      "let sponsor = GaslessConfig::new(${2:sponsor_account}).with_policy(policy);",
       "",
-      "let sponsored = relayer",
-      "\t.build_sponsored_call(&${3:contract}, \"${4:transfer}\", vec![$5], &${6:user_account}, &config)",
+      "let tx_hash = Transfer::new(${3:user_wallet}, \"${4:to_address}\", ${5:amount}, Token::${6|GAS,NEO|})",
+      "\t.with_gasless_config(sponsor)",
+      "\t.execute(&${7:client})",
       "\t.await?;",
-      "println!(\"sponsored script bytes: {}\", sponsored.script.len());",
+      "println!(\"sponsored transfer sent: {tx_hash}\");",
       "$0"
     ],
-    "description": "Build a sponsored (gas-less) contract call with RelayerClient."
+    "description": "Send a transfer whose fees are paid by a sponsor (GaslessConfig + SponsorPolicy)."
   },
   "Neo dynamic fee policy": {
     "prefix": "neo-fee",

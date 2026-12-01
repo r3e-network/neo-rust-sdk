@@ -1,105 +1,103 @@
-# NEP2 Implementation
+# NEP-2
 
-NEP2 (Neo Extended Protocol 2) is a standard for encrypting and decrypting private keys in the Neo blockchain.
+NEP-2 is the passphrase-protected encoding of a Neo private key, shared by every
+Neo wallet (neo-cli, Neonsdk, neo-go, polynetwork).
 
-## Overview
-
-The NEP2 standard provides a secure method to store private keys by encrypting them with a user passphrase. This enhances security by ensuring that even if the encrypted key is obtained by an attacker, it cannot be used without the passphrase.
+The SDK does not implement the format itself: `neo3::neo_protocol::NEP2` is a
+facade over the node's `neo-wallets` crate (`neo3::neo_core::neo3_wallets`), so
+a key written by the SDK opens in any other wallet and the other way round.
 
 ## Structure
 
-A NEP2 encrypted private key has the following format:
+A NEP-2 key is 39 bytes in Base58Check (58 characters, starting with `6P`):
 
-1. A prefix identifying it as a NEP2 encrypted key (always starts with "6P")
-2. A one-byte flag indicating the version (0x01)
-3. A two-byte flag for compression/encryption (0x42, 0xE0)
-4. A four-byte address hash for verification
-5. Encrypted private key data (32 bytes)
-6. A four-byte Base58Check checksum
+| Bytes | Content                                        |
+|-------|------------------------------------------------|
+| 0-1   | `0x01 0x42` prefix                             |
+| 2     | reserved, `0xe0`                               |
+| 3-6   | address hash: first 4 bytes of the address's hash256 |
+| 7-38  | AES-256-ECB encrypted private key              |
 
-## Encryption Process
+The address hash is the first four bytes of SHA-256(SHA-256(address)) of the
+account the key controls, where `address` is the Base58Check address text
+(`N...`).
 
-1. Calculate the address hash from the private key's corresponding address
-2. Derive an encryption key using scrypt with the passphrase and address hash
-3. Split the derived key into two 32-byte halves
-4. XOR the private key with the first half
-5. Encrypt the result with AES-256-ECB using the second half as the key
-6. Assemble the final data structure with flags, address hash, and encrypted data
-7. Encode using Base58Check
+## Encryption
 
-## Decryption Process
+1. Derive the account's public key from the private key and its address.
+2. Run scrypt over the passphrase with the address hash as salt
+   (`N = 16384`, `r = 8`, `p = 8`, 64-byte output).
+3. XOR the 32-byte private key with the first half of the output.
+4. Encrypt with AES-256-ECB under the second half (two independent blocks).
+5. Assemble prefix, address hash and ciphertext; encode as Base58Check.
 
-1. Decode the NEP2 string using Base58Check
-2. Validate the format, version, and flags
-3. Extract the address hash and encrypted data
-4. Derive a decryption key using scrypt with the passphrase and address hash
-5. Split the derived key into two 32-byte halves
-6. Decrypt the encrypted data with AES-256-ECB using the second half
-7. XOR the result with the first half to get the original private key
-8. Verify that the address hash matches the one calculated from the decrypted key
+## Decryption
 
-## Security Considerations
+1. Decode Base58Check; validate the length and the prefix bytes.
+2. Run the same scrypt derivation with the embedded address hash as salt.
+3. Decrypt and XOR to recover the candidate private key.
+4. Derive its address hash and compare with the embedded one. A mismatch is a
+   wrong passphrase.
 
-- The NEP2 standard uses scrypt as a key derivation function, which is designed to be computationally intensive, making brute force attacks difficult
-- The standard parameters (N=16384, r=8, p=8) provide a good balance between security and performance
-- The address hash verification ensures that the decryption was successful with the correct password
-- Always use strong passphrases to protect against dictionary attacks
+## Security
 
-## Usage in NeoRust
+- scrypt is memory-hard: the standard parameters need 16 MiB and take a
+  noticeable fraction of a second, which is what makes brute force expensive.
+  Do not lower them for keys that leave your process.
+- A wrong passphrase yields a random key, which is why the address hash check
+  is the password check; the comparison is constant-time.
+- Parameters above 1 GiB of scrypt scratch memory are refused, so an untrusted
+  wallet file cannot force a fatal allocation.
+- The SDK refuses an empty passphrase.
+- The private key is zeroized after use.
+
+## Usage
 
 ```rust,no_run
-use NeoRust::prelude::{KeyPair, NEP2};
-use p256::elliptic_curve::rand_core::OsRng;
-use NeoRust::prelude::Secp256r1PrivateKey;
+use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+use neo3::neo_protocol::NEP2;
 
-// Generate a key pair
-let key_pair = KeyPair::from_secret_key(&Secp256r1PrivateKey::random(&mut OsRng));
+let key_pair = KeyPair::from_secret_key(&Secp256r1PrivateKey::new_random());
 
-// Encrypt the key pair
+// Encrypt with the standard parameters
 let encrypted = NEP2::encrypt("my-secure-password", &key_pair).expect("Encryption failed");
 
 // Decrypt the key pair
-let decrypted_key_pair = NEP2::decrypt("my-secure-password", &encrypted).expect("Decryption failed");
+let decrypted_key_pair = NEP2::decrypt("my-secure-password", &encrypted)
+    .expect("Decryption failed");
 ```
 
-## Advanced Usage with Custom Parameters
+`encrypt_async` / `decrypt_async` do the same off the async runtime's worker
+threads.
+
+## Custom parameters
+
+The `scrypt` crate names its cost parameter `log N` (`14` is the standard
+`16384`). Only use other values for keys that stay inside your own system.
 
 ```rust,no_run
-use NeoRust::prelude::{KeyPair, NEP2};
-use p256::elliptic_curve::rand_core::OsRng;
+use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+use neo3::neo_protocol::NEP2;
 use scrypt::Params;
-use NeoRust::prelude::Secp256r1PrivateKey;
 
-// Generate a key pair
-let key_pair = KeyPair::from_secret_key(&Secp256r1PrivateKey::random(&mut OsRng));
+let key_pair = KeyPair::from_secret_key(&Secp256r1PrivateKey::new_random());
+let params = Params::new(15, 8, 8).unwrap();
 
-// Custom scrypt parameters (more secure but slower)
-let params = Params::new(15, 8, 8, 32).unwrap();
-
-// Encrypt with custom parameters
-let encrypted = NEP2::encrypt_with_params("my-secure-password", &key_pair, params.clone())
+let encrypted = NEP2::encrypt_with_params("my-secure-password", &key_pair, params)
     .expect("Encryption failed");
-
-// Decrypt with the same parameters
 let decrypted_key_pair = NEP2::decrypt_with_params("my-secure-password", &encrypted, params)
     .expect("Decryption failed");
 ```
 
-## Error Handling
+## Errors
 
-The NEP2 implementation provides detailed error information through the `Nep2Error` enum:
+`NEP2` returns `neo3::neo_crypto::Nep2Error`:
 
-```rust,no_run
-pub enum Nep2Error {
-    InvalidPassphrase(String),
-    InvalidFormat(String),
-    InvalidPrivateKey(String),
-    EncryptionError(String),
-    DecryptionError(String),
-    VerificationFailed(String),
-    ScryptError(String),
-    Base58Error(String),
-}
-```
-
-This allows for proper error handling in applications using the NEP2 functionality.
+| Variant             | Cause                                                    |
+|---------------------|----------------------------------------------------------|
+| `InvalidPassphrase` | The passphrase is empty                                  |
+| `InvalidFormat`     | The string is not a well-formed NEP-2 key                |
+| `InvalidPrivateKey` | No private key to encrypt, or the recovered bytes are not a key |
+| `VerificationFailed`| The passphrase does not match the key                     |
+| `ScryptError`       | The parameters are invalid or exceed the memory bound     |
+| `EncryptionError` / `DecryptionError` | AES or a worker failure       |

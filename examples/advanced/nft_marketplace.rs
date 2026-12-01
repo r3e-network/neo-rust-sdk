@@ -179,11 +179,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		Err(e) => eprintln!("⚠ Could not fetch total supply: {:?}", e),
 	}
 
-	let name = nft_contract.name().await;
-	if !name.is_empty() {
-		println!("✓ Contract name: {}", name);
-	} else {
-		println!("ℹ Contract name: Not set");
+	match nft_contract.name().await {
+		Ok(name) => println!("✓ Contract name: {}", name),
+		Err(e) => eprintln!("⚠ Could not fetch contract name: {:?}", e),
 	}
 
 	// ============================================

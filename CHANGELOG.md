@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking**: `ContractManifestExt::parse_lossy` and `default_manifest`. `parse_lossy`
+  backfilled a missing `"name"`/`"abi"` before parsing and `default_manifest`
+  returned an empty manifest that no contract deployed; both let a caller continue with a
+  manifest the chain would reject. `Neo::deploy_contract` now parses the
+  deployment manifest strictly, exactly as the node does, and reports a `Validation`
+  error when `name` or `abi` is missing.
+- **Breaking**: `SmartContractTrait::try_name`, `try_get_manifest` and `set_name`.
+  `name()` used to return the script hash when the manifest could not be read. `name()`
+  now returns `Result<String, ContractError>` and `get_manifest()` returns
+  `Result<ContractManifest, ContractError>`; an unreadable manifest or an empty name is an
+  error instead of a made-up value.
+- **Breaking**: the relayer API (`RelayerClient`, `RelayerPolicy`,
+  `RelayerClient::build_sponsored_call`). Its output could never be sent: the sponsor
+  was a key-less signer with `Global` scope, its witness was a discarded placeholder and
+  `relayer_sign` wrote 64 zero bytes as a signature. See `Changed` for the replacement.
+- The `neo-contract` language of the VSCode extension (`.neo`/`.neomanifest` grammar and
+  language configuration). There is no Neo contract source format: the extension now
+  contributes the audited Rust snippets only. Its metadata pointed at a different
+  repository and a version two majors behind the crate.
+- `test_gasless_fixes.rs`/`test_gasless_fixes.exe` (a program that only printed "passed"
+  without checking anything), `diff_v3_3_0.patch` and `verify-extension-simple.ps1` from the
+  repository root, and the stale v3.2.0 status reports (`IMPLEMENTATION_STATUS.md`,
+  `STATUS_V3.2.0.md`, `V3.2.0_COMPLETE_STATUS.md`).
 - **Breaking**: the `sgx` and `neo_sgx` modules, the `sgx` and `no_std` features, the
   `sgx_enclave` example and the SGX guide. `sgx::QuoteVerifier` trusted a
   placeholder Intel root key, had no certificate revocation check and accepted
@@ -21,6 +44,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sponsored ("gas-less") transfers are now real transactions. Neo N3 has no paymaster: the
+  **first signer** pays the fees. `build_sponsored_signers(sender, sponsor)` places the
+  sponsor first with no witness scope and the sender second with `CalledByEntry`, and
+  `TransactionBuilder::sign()` creates a real signature for both, so the sponsor's private
+  key must be on the signing machine. `GaslessConfig` now holds the sponsor `Account`
+  (`GaslessConfig::new(sponsor)`, `with_policy`) and `SponsorPolicy`
+  (`max_fee_per_tx`, `allowed_contracts`) is checked against the target contract before
+  signing and against the signed fees before sending. `Transfer::with_sponsor(&account)` and
+  `Transfer::with_gasless_config(config)` attach it to the high-level transfer. An external
+  relaying service is out of scope for this SDK.
+- `TestNode` snapshots restore every token contract it tracked. `restore_snapshot` rebuilt a
+  single hard-coded contract (`H160::from_low_u64_le(1)`) and zeroed every other token's
+  balances; `NodeSnapshot::contract_storage` and `ContractState`' storage/NFT fields were
+  never restored. A snapshot now restores balances per token contract and state created after
+  the snapshot is discarded.
+- `NeoFSClient::get_owner_id` returns the owner's Neo N3 address (a NeoFS `user.ID` is the
+  N3 address) and rejects a text that is not an address. It used to return the string form of
+  the account's public key, which names no NeoFS owner.
 - The `yubi` feature imported `Secp256r1PublicKey` without using it, so an
   `--all-features` build failed under warnings-as-errors.
 - `tests/gas_estimator_integration_tests.rs` (compiled only with `--features mock`)
@@ -38,6 +79,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: NEP-2 is a facade over the node's `neo-wallets` crate (`neo3-wallets`
+  dependency, `crate::neo_core::neo3_wallets` re-export). `NEP2::encrypt`/`decrypt` (NEP-6
+  scrypt parameters) and `encrypt_with_params`/`decrypt_with_params` are kept and now run
+  the node's implementation, so keys written by other wallets open unchanged; a custom
+  scrypt cost above the node's bound is refused. Removed with the SDK-owned scrypt/AES
+  code: `encrypt_for_test_vector`, `decrypt_for_test_vector`, `encrypt_test_vector` and
+  `decrypt_test_vector` (the last two returned a canned key and ignored the password).
+- Every VSCode snippet was compiled against the crate: `neo-nft` imports
+  `NonFungibleTokenTrait` and passes a `ScriptHash` recipient, `neo-gasless` uses
+  `GaslessConfig`/`SponsorPolicy`/`Transfer::with_gasless_config`, `neo-session` no longer
+  binds a needless `mut`, `neo-deploy` states the manifest requirement.
+- `API_SPECIFICATION.md` no longer calls itself the v1.4.0 specification of a versioning policy
+  the crate never had; its NEP-2 section shows the real `neo3::neo_protocol::NEP2` API and
+  the document points at the rustdoc as the authority.
 - **Breaking**: wave 25 of the node-convergence campaign makes the SDK depend on
   the node directly (`neo3-rpc-client`, `neo3_json`, `neo3_vm`, `neo3_primitives`,
   `neo3_protocol`) and deletes every SDK-owned wire model that duplicated a node

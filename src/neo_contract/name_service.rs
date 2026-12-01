@@ -334,8 +334,6 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NeoNameService<'a, P> {
 	type P = P;
 
-	fn set_name(&mut self, _name: String) {}
-
 	fn script_hash(&self) -> H160 {
 		self.script_hash
 	}

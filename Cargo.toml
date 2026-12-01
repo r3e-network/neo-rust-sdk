@@ -193,6 +193,8 @@ neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/ne
 neo3-vm = { package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-protocol = { package = "neo-protocol", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-smart-contract = { package = "neo-smart-contract", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+# NEP-2 / NEP-6 key and wallet formats (`ScryptParameters`, `nep2`).
+neo3-wallets = { package = "neo-wallets", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0", default-features = false }
 # JSON-RPC wire models and the shared RPC error vocabulary (C# `RpcClient` DTOs).
 neo3-rpc-client = { package = "neo-rpc-client", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 

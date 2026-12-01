@@ -21,6 +21,7 @@ use crate::{
 		Part, SessionToken,
 	},
 	neo_protocol::Account,
+	neo_types::{ScriptHash, ScriptHashExtension},
 };
 use async_trait::async_trait;
 use base64;
@@ -140,24 +141,34 @@ impl NeoFSClient {
 		self
 	}
 
-	/// Gets the account's owner ID
+	/// The NeoFS owner of the configured account, as an [`OwnerId`].
+	///
+	/// A NeoFS `user.ID` is the account's Neo N3 address (the Base58Check form of
+	/// its verification-script hash), so the owner is identified by that address:
+	/// the one of the attached [`Account`], otherwise `NeoFSAuth::wallet_address`.
+	///
+	/// # Errors
+	///
+	/// [`NeoFSError::AuthenticationError`] when no account is configured or the
+	/// address is not a valid N3 address.
 	pub fn get_owner_id(&self) -> NeoFSResult<OwnerId> {
-		if let Some(account) = &self.account {
-			let pubkey = account
-				.get_public_key()
-				.ok_or(NeoFSError::AuthenticationError("No public key available".to_string()))?
-				.to_string();
-
-			Ok(OwnerId(pubkey))
-		} else if let Some(auth) = &self.config.auth {
-			// Best-effort fallback for environments where a full Account is not available.
-			// Note: Real NeoFS owner IDs are derived from keys; treat this as an identifier only.
-			Ok(OwnerId(auth.wallet_address.clone()))
-		} else {
-			Err(NeoFSError::AuthenticationError(
-				"No account provided for authentication".to_string(),
-			))
-		}
+		let address = self
+			.account
+			.as_ref()
+			.map(Account::get_address)
+			.or_else(|| self.config.auth.as_ref().map(|auth| auth.wallet_address.clone()))
+			.ok_or_else(|| {
+				NeoFSError::AuthenticationError(
+					"No account provided: a NeoFS owner is identified by its N3 address"
+						.to_string(),
+				)
+			})?;
+		// A text that is not an address cannot name an owner; refusing it here
+		// spares a request the gateway would reject.
+		ScriptHash::from_address(&address).map_err(|_| {
+			NeoFSError::AuthenticationError(format!("{address:?} is not a Neo N3 address"))
+		})?;
+		Ok(OwnerId(address))
 	}
 
 	/// Creates HTTP headers for authenticated requests
@@ -522,6 +533,33 @@ impl NeoFSService for NeoFSClient {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::{config::TestConstants, neo_protocol::AccountTrait};
+
+	#[test]
+	fn owner_id_is_the_account_address() {
+		let client = NeoFSClient::new(NeoFSConfig {
+			auth: Some(NeoFSAuth {
+				wallet_address: "owner-demo-address".to_string(),
+				private_key: None,
+			}),
+			..NeoFSConfig::default()
+		});
+		// A text that is not an address cannot name an owner.
+		assert!(matches!(client.get_owner_id(), Err(NeoFSError::AuthenticationError(_))));
+
+		let account =
+			<Account as AccountTrait>::from_wif(TestConstants::DEFAULT_ACCOUNT_WIF).unwrap();
+		let client = client.with_account(account);
+		assert_eq!(
+			client.get_owner_id().unwrap(),
+			OwnerId(TestConstants::DEFAULT_ACCOUNT_ADDRESS.to_string())
+		);
+
+		assert!(matches!(
+			NeoFSClient::default().get_owner_id(),
+			Err(NeoFSError::AuthenticationError(_))
+		));
+	}
 
 	#[test]
 	fn parse_container_ids_response_rejects_missing_containers_field() {

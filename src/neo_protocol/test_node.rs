@@ -119,8 +119,7 @@
 //!
 //! ### Experimental API (may change without major version bump)
 //!
-//! - **Types**: [`ContractStorageItem`], [`ChainSettings`], [`TestWitness`],
-//!   [`TestTxAttribute`]
+//! - **Types**: [`ChainSettings`], [`TestWitness`], [`TestTxAttribute`]
 //! - **RPC trait**: [`MockRPCProvider`] and its `invoke_contract` / `send_raw_transaction`
 //!   methods (simulated results only, subject to refinement)
 //! - **Validator control**: [`TestNode::set_next_primary`]
@@ -350,10 +349,8 @@ pub struct NodeSnapshot {
 	pub block_height: u32,
 	/// Ledger state hash
 	pub state_root_hash: H256,
-	/// Account balances snapshot
+	/// NEP-17 balances per account, each map keyed by the token's contract hash
 	pub account_balances: HashMap<H160, HashMap<H160, U256>>,
-	/// Contract storage snapshot
-	pub contract_storage: HashMap<(H160, Vec<u8>), Vec<u8>>,
 	/// Pending transactions
 	pub pending_transactions: Vec<H256>,
 	/// Fault injection rules
@@ -445,30 +442,13 @@ pub struct TestWitness {
 // Contract State
 // =============================================================================
 
-/// Contract storage item
-#[derive(Clone, Debug, Default)]
-pub struct ContractStorageItem {
-	pub key: Vec<u8>,
-	pub value: Vec<u8>,
-	pub mutable: bool,
-	pub asset_id: Option<H160>,
-}
-
-/// Contract state map
+/// The balances one token contract tracks: per account.
 #[derive(Clone, Default)]
 struct ContractState {
-	/// Contract ID (part of the snapshot model; not read on the hot path).
-	#[allow(dead_code)]
-	pub id: i64,
 	/// Contract hash
-	pub hash: H160,
-	/// Storage items
-	pub storage: HashMap<H160, ContractStorageItem>,
+	hash: H160,
 	/// NEP-17 token balances
-	pub token_balances: HashMap<H160, U256>,
-	/// NEP-11 NFT ownership (part of the snapshot model; not read on the hot path).
-	#[allow(dead_code)]
-	pub nft_ownership: HashMap<(H160, u64), H160>,
+	token_balances: HashMap<H160, U256>,
 }
 
 // =============================================================================
@@ -812,20 +792,11 @@ impl TestNode {
 			}
 		}
 
-		// Collect contract storage
-		let mut contract_storage = HashMap::new();
-		for contract in contracts.values() {
-			for (key, item) in contract.storage.iter() {
-				contract_storage.insert((key.to_owned(), item.key.clone()), item.value.clone());
-			}
-		}
-
 		let snapshot = NodeSnapshot {
 			timestamp: OffsetDateTime::now_utc(),
 			block_height: ledger.block_height,
 			state_root_hash: ledger.state_root,
 			account_balances,
-			contract_storage,
 			pending_transactions: ledger.transactions.keys().cloned().collect(),
 			faults: faults.clone(),
 			next_primary: ledger.next_primary,
@@ -845,8 +816,7 @@ impl TestNode {
 	/// * `snapshot` - The snapshot to restore from
 	///
 	/// # Returns
-	/// * `Ok(())` if successful
-	/// * `Err(TestNodeError::SnapshotCorrupted)` if snapshot is invalid
+	/// * `Ok(())`
 	///
 	/// # Example
 	/// ```rust,no_run
@@ -895,30 +865,19 @@ impl TestNode {
 		faults.clear();
 		faults.extend(snapshot.faults.clone());
 
-		// Restore contract states
+		// Rebuild every token contract with the balances it tracked.
 		contracts.clear();
-
-		// Note: Full contract restoration would require storing contract states in snapshot
-		// This is a simplified version that preserves basic token balances
-		if !snapshot.account_balances.is_empty() {
-			// Reinitialize basic contract structure
-			let contract_hash = H160::from_low_u64_le(1);
-			let mut contract = ContractState {
-				id: 1,
-				hash: contract_hash,
-				storage: HashMap::new(),
-				token_balances: HashMap::new(),
-				nft_ownership: HashMap::new(),
-			};
-
-			// Restore balances
-			for (account, balances) in &snapshot.account_balances {
-				contract
+		for (account, balances) in &snapshot.account_balances {
+			for (contract_hash, balance) in balances {
+				contracts
+					.entry(*contract_hash)
+					.or_insert_with(|| ContractState {
+						hash: *contract_hash,
+						token_balances: HashMap::new(),
+					})
 					.token_balances
-					.insert(*account, *balances.get(&contract_hash).unwrap_or(&U256::from(0)));
+					.insert(*account, *balance);
 			}
-
-			contracts.insert(contract_hash, contract);
 		}
 
 		Ok(())
@@ -956,11 +915,8 @@ impl TestNode {
 
 		let mut contracts = self.contracts.write().unwrap();
 		let contract = contracts.entry(contract_hash).or_insert_with(|| ContractState {
-			id: 1,
 			hash: contract_hash,
-			storage: HashMap::new(),
 			token_balances: HashMap::new(),
-			nft_ownership: HashMap::new(),
 		});
 
 		contract.token_balances.insert(*account, amount);
@@ -1770,6 +1726,8 @@ mod tests {
 		// And: Mutating state afterward
 		node.mine_block().await.unwrap();
 		node.set_token_balance(&account, U256::from(1)).await;
+		let late = H160::from_low_u64_le(11);
+		node.set_token_balance(&late, U256::from(5)).await;
 		node.clear_faults();
 
 		// When: Restoring the snapshot
@@ -1778,6 +1736,8 @@ mod tests {
 		// Then: Height, balance, and faults are restored
 		assert_eq!(node.get_block_count().await.unwrap(), 2);
 		assert_eq!(node.get_token_balance(&account).await, Some(U256::from(7777)));
+		// And: state created after the snapshot is gone
+		assert_eq!(node.get_token_balance(&late).await, None);
 		assert!(matches!(
 			node.check_fault(&H256::from_low_u64_le(3)),
 			Some(TestNodeError::Timeout)
