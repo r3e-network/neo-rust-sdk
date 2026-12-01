@@ -32,7 +32,7 @@ use criterion::{
 	BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
 };
 use neo3::{
-	neo_crypto::{HashableForVec, KeyPair},
+	neo_crypto::{HashableForVec, KeyPair, Secp256r1PublicKeyExt},
 	neo_protocol::{Account, AccountTrait},
 };
 

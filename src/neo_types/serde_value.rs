@@ -1,5 +1,8 @@
 use super::ScriptHashExtension;
-use crate::{Bytes, crypto::Secp256r1PublicKey};
+use crate::{
+	Bytes,
+	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
+};
 use primitive_types::{H160, H256};
 use serde_json::Value;
 

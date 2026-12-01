@@ -25,7 +25,7 @@
 use crate::{
 	Bytes, ContractParameter, ContractParameterType, OpCode, ParameterValue, ScriptHashExtension,
 	builder::{BuilderError, CallFlags, InteropService},
-	crypto::Secp256r1PublicKey,
+	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_crypto::utils::FromBase64String,
 };
 use num_bigint::BigInt;
@@ -511,7 +511,7 @@ mod tests {
 
 	#[test]
 	fn test_verification_script() {
-		let public_key = Secp256r1PublicKey::from_bytes(
+		let public_key = Secp256r1PublicKeyExt::from_bytes(
 			&hex::decode("035fdb1d1f06759547020891ae97c729327853aeb1256b6fe0473bc2e9fa42ff50")
 				.unwrap(),
 		)

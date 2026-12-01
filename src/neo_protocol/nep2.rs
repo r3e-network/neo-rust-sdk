@@ -56,8 +56,8 @@
 use crate::{
 	config::NeoConstants,
 	crypto::{
-		HashableForVec, KeyPair, Nep2Error, Secp256r1PublicKey, base58check_encode,
-		try_base58check_decode,
+		HashableForVec, KeyPair, Nep2Error, Secp256r1PublicKey, Secp256r1PublicKeyExt,
+		base58check_encode, try_base58check_decode,
 	},
 	neo_clients::public_key_to_address,
 	vec_to_array32,

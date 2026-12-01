@@ -9,8 +9,11 @@
 //! [`WalletSigner`]: crate::neo_wallets::WalletSigner
 #[cfg(feature = "yubi")]
 use crate::{
-	Address, neo_clients::public_key_to_address, neo_crypto::Secp256r1PublicKey,
-	neo_error::WalletError, neo_wallets::WalletSigner,
+	Address,
+	neo_clients::public_key_to_address,
+	neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
+	neo_error::WalletError,
+	neo_wallets::WalletSigner,
 };
 #[cfg(feature = "yubi")]
 use p256::{ecdsa::Signature, elliptic_curve::sec1::ToSec1Point as _};
@@ -174,7 +177,7 @@ impl From<YubiHsmSigner> for WalletSigner<YubiHsmSigner> {
 		// The first byte can be either 0x02 or 0x03 for compressed public keys
 		debug_assert!(public_key_bytes[0] == 0x02 || public_key_bytes[0] == 0x03);
 
-		let address = match Secp256r1PublicKey::from_bytes(public_key_bytes) {
+		let address = match Secp256r1PublicKeyExt::from_bytes(public_key_bytes) {
 			Ok(secp_public_key) => public_key_to_address(&secp_public_key),
 			Err(_) => {
 				tracing::warn!(

@@ -1,38 +1,19 @@
-//! # Secp256r1 Cryptographic Module
+//! Secp256r1 key material for the Neo N3 SDK.
 //!
-//! This module provides cryptographic functionalities for the secp256r1 elliptic curve.
-//! It includes implementations for handling public keys, private keys, and signatures,
-//! as well as utilities for signing and verifying data.
-//!
-//! ## Features
-//!
-//! - Generation of public and private keys.
-//! - Conversion between different formats and representations of keys and signatures.
-//! - Signing data with a private key and verifying signatures with a public key.
-//! - Integration with external libraries like `neo-codec`, `p256`, and `rand_core` for cryptographic operations.
-//!
-//! ## Usage
-//!
-//! - `Secp256r1PublicKey`: Represents a public key on the secp256r1 curve. It can be created
-//!   from raw coordinates, existing `PublicKey` instances, or from byte slices.
-//!   It provides functionalities to verify signatures and to encode the key in various formats.
-//!
-//! - `Secp256r1PrivateKey`: Represents a private key on the secp256r1 curve. It can be randomly
-//!   generated or created from a byte slice. It provides methods to sign data and to retrieve
-//!   the associated public key.
-//!
-//! - `Secp256r1Signature`: Represents a digital signature generated using a secp256r1 private key.
-//!   It can be created from scalar values, `U256` representations, or from raw bytes. It offers
-//!   a method to convert the signature back into a byte array.
+//! The public key type is the canonical node [`ECPoint`] from the pinned
+//! `neo-crypto` crate, re-exported here under the SDK name
+//! [`Secp256r1PublicKey`]. The SDK-facing constructors and encodings live on
+//! the [`Secp256r1PublicKeyExt`] extension trait (import it to keep the
+//! historical call names). Private keys and signatures keep thin SDK wrappers
+//! (the node works with raw `[u8; 32]` / `[u8; 64]` and never wraps them), but
+//! key generation, public-key derivation and signing delegate to the
+//! canonical `Secp256r1Crypto` / `ECC` implementations so the SDK produces
+//! node-identical output (RFC 6979 signatures normalized to low-S).
 //!
 //! ## Examples
 //!
-//! Basic usage involves creating a private key, generating a signature for a message, and then
-//! using the corresponding public key to verify the signature. Public and private keys can be
-//! converted to and from various formats for storage or transmission.
-//!
 //! ```
-//! use neo3::neo_crypto::Secp256r1PrivateKey;
+//! use neo3::neo_crypto::{Secp256r1PrivateKey, Secp256r1PublicKeyExt};
 //!
 //! // Generate a new private key
 //! let private_key = Secp256r1PrivateKey::new_random();
@@ -52,37 +33,27 @@
 //! in real-world applications.
 
 use core::fmt;
-use std::{
-	cmp::Ordering,
-	fmt::Debug,
-	hash::{Hash, Hasher},
-};
+use std::hash::{Hash, Hasher};
 
-// Re-export from elliptic_curve crate which is already a dependency
+// Canonical node types shared with neo-rs: ECPoint is the node's primary
+// public key representation; ECCurve selects the curve.
+use neo3_crypto::{ECC, Secp256r1Crypto};
+pub use neo3_crypto::{ECCurve, ECPoint, ECPoint as Secp256r1PublicKey};
+use p256::{
+	NistP256,
+	ecdsa::Signature,
+	elliptic_curve::zeroize::Zeroize,
+	elliptic_curve::{FieldBytes, SecretKey},
+};
+use primitive_types::U256;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::{
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
 	crypto::CryptoError,
 	neo_crypto::utils::{FromHexString, ToHexString},
 };
-use p256::elliptic_curve::zeroize::Zeroize;
-use p256::{
-	NistP256,
-	ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer},
-	elliptic_curve::{
-		FieldBytes, PublicKey, SecretKey,
-		sec1::{FromSec1Point, Sec1Point, ToSec1Point},
-	},
-};
-use primitive_types::U256;
-use rand_core::CryptoRng;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use signature::{Verifier, hazmat::PrehashSigner};
-
-#[derive(Debug, Clone)]
-pub struct Secp256r1PublicKey {
-	inner: PublicKey<NistP256>,
-}
 
 /// Private key for secp256r1 curve with automatic memory zeroization.
 ///
@@ -129,7 +100,7 @@ pub struct Secp256r1Signature {
 	inner: Signature,
 }
 
-impl Debug for Secp256r1Signature {
+impl fmt::Debug for Secp256r1Signature {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		write!(f, "Secp256r1Signature")
 	}
@@ -141,150 +112,14 @@ pub struct Secp256r1SignedMsg<T: Serialize> {
 	pub signature: Secp256r1Signature,
 }
 
-impl Secp256r1PublicKey {
-	/// Constructs a new `Secp256r1PublicKey` from the given x and y coordinates.
-	///
-	/// This function attempts to create a public key from uncompressed x and y coordinates.
-	/// It returns `None` if the provided coordinates do not correspond to a valid point on the curve.
-	///
-	/// - Parameters:
-	///     - gx: The x coordinate of the public key.
-	///     - gy: The y coordinate of the public key.
-	///
-	/// - Returns: An `Option<Secp256r1PublicKey>`.
-	pub fn new(gx: [u8; 32], gy: [u8; 32]) -> Option<Self> {
-		let mut uncompressed_point = Vec::with_capacity(65);
-		uncompressed_point.push(0x04);
-		uncompressed_point.extend_from_slice(&gx);
-		uncompressed_point.extend_from_slice(&gy);
-
-		let encoded_point = Sec1Point::<NistP256>::from_bytes(&uncompressed_point).ok()?;
-		let public_key_option: Option<PublicKey<NistP256>> =
-			PublicKey::from_sec1_point(&encoded_point).into();
-		public_key_option.map(|inner| Secp256r1PublicKey { inner })
-	}
-
-	/// Constructs a `Secp256r1PublicKey` from an existing `PublicKey`.
-	///
-	/// This method can be used to convert a `PublicKey` from the `p256` crate into a `Secp256r1PublicKey`.
-	///
-	/// - Parameter public_key: A `PublicKey` instance.
-	///
-	/// - Returns: A `Secp256r1PublicKey` instance.
-	pub fn from_public_key(public_key: PublicKey<NistP256>) -> Self {
-		Secp256r1PublicKey { inner: public_key }
-	}
-
-	/// Constructs a `Secp256r1PublicKey` from a byte slice.
-	///
-	/// Attempts to parse a byte slice as an encoded elliptic curve point and create a public key.
-	/// Returns a `CryptoError` if the byte slice does not represent a valid public key.
-	///
-	/// - Parameter bytes: A byte slice representing an encoded elliptic curve point.
-	///
-	/// - Returns: A `Result<Secp256r1PublicKey, CryptoError>`.
-	pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-		if bytes.len() != 33 && bytes.len() != 65 {
-			return Err(CryptoError::InvalidPublicKey);
-		}
-
-		let point =
-			Sec1Point::<NistP256>::from_bytes(bytes).map_err(|_| CryptoError::InvalidPublicKey)?;
-
-		let public_key_option: Option<PublicKey<NistP256>> =
-			PublicKey::from_sec1_point(&point).into();
-		public_key_option
-			.map(|inner| Self { inner })
-			.ok_or(CryptoError::InvalidPublicKey)
-	}
-
-	/// Verifies a digital signature against a message using this public key.
-	///
-	/// This method checks if the provided signature is valid for the given message under this public key.
-	/// Returns a `CryptoError` if the signature verification fails.
-	///
-	/// - Parameters:
-	///     - message: The message that was signed.
-	///     - signature: The signature to verify.
-	///
-	/// - Returns: A `Result<(), CryptoError>`.
-	pub fn verify(
-		&self,
-		message: &[u8],
-		signature: &Secp256r1Signature,
-	) -> Result<(), CryptoError> {
-		let verifying_key = VerifyingKey::from(&self.inner);
-
-		verifying_key
-			.verify(message, &signature.inner)
-			.map_err(|_| CryptoError::SignatureVerificationError)
-	}
-
-	/// Gets this public key's elliptic curve point encoded as defined in section 2.3.3 of [SEC1](http://www.secg.org/sec1-v2.pdf).
-	///
-	/// - Parameter compressed: If the EC point should be encoded in compressed or uncompressed format
-	///
-	/// - Returns: The encoded public key
-	pub fn get_encoded(&self, compressed: bool) -> Vec<u8> {
-		self.inner.to_sec1_point(compressed).as_bytes().to_vec()
-	}
-
-	pub fn get_encoded_point(&self, compressed: bool) -> Sec1Point<NistP256> {
-		self.inner.to_sec1_point(compressed)
-	}
-
-	/// Gets this public key's elliptic curve point encoded as defined in section 2.3.3 of [SEC1](http://www.secg.org/sec1-v2.pdf)
-	/// in compressed format as hexadecimal.
-	///
-	/// - Returns: The encoded public key in compressed format as hexadecimal without a prefix
-	pub fn get_encoded_compressed_hex(&self) -> String {
-		let encoded = self.get_encoded(true);
-		encoded.to_hex_string()
-	}
-
-	/// Constructs a `Secp256r1PublicKey` from a hexadecimal string representation.
-	///
-	/// This method attempts to parse a hexadecimal string as an encoded elliptic curve point.
-	/// Returns `None` if the string is not a valid encoding or does not represent a valid public key.
-	///
-	/// - Parameter encoded: A hexadecimal string representing an encoded elliptic curve point.
-	///
-	/// - Returns: An `Option<Secp256r1PublicKey>`.
-	pub fn from_encoded(encoded: &str) -> Option<Self> {
-		let encoded = &encoded.replace("0x", "");
-		let encoded = encoded.from_hex_string().ok()?;
-
-		Secp256r1PublicKey::from_bytes(encoded.as_slice()).ok()
-	}
-
-	#[allow(dead_code)]
-	fn get_size(&self) -> usize {
-		if self.inner.to_sec1_point(false).is_identity() {
-			1
-		} else {
-			NeoConstants::PUBLIC_KEY_SIZE_COMPRESSED as usize
-		}
-	}
-}
-
 impl Secp256r1PrivateKey {
-	/// Generates a new private key using the system's ambient cryptographically
-	/// secure random number generator.
+	/// Generates a new private key using the canonical node generator
+	/// (`Secp256r1Crypto::generate_private_key`, OsRng-backed).
 	///
 	/// - Returns: A new instance of the private key.
 	pub fn new_random() -> Self {
-		use elliptic_curve::Generate as _;
-		Self { inner: SecretKey::generate() }
-	}
-
-	/// Generates a new private key using the provided random number generator (RNG).
-	///
-	/// - Parameter rng: A mutable reference to a cryptographically secure RNG.
-	///
-	/// - Returns: A new instance of the private key.
-	pub fn random(rng: &mut impl CryptoRng) -> Self {
-		use elliptic_curve::Generate as _;
-		Self { inner: SecretKey::generate_from_rng(rng) }
+		let key = Secp256r1Crypto::generate_private_key();
+		Self::from_bytes(&key).expect("canonical generator produces a valid secp256r1 key")
 	}
 
 	/// Creates a private key from a byte slice.
@@ -316,9 +151,13 @@ impl Secp256r1PrivateKey {
 
 	/// Converts the private key to its corresponding public key.
 	///
+	/// Derivation runs through the canonical `ECC::generate_public_key`, so the
+	/// result is the node's validated [`ECPoint`].
+	///
 	/// - Returns: The corresponding `Secp256r1PublicKey`.
 	pub fn to_public_key(&self) -> Secp256r1PublicKey {
-		Secp256r1PublicKey::from_public_key(self.inner.public_key())
+		ECC::generate_public_key(&self.to_raw_bytes(), ECCurve::Secp256r1)
+			.expect("a valid secp256r1 secret key always derives a valid public key")
 	}
 
 	/// Securely erases the private key from memory.
@@ -331,33 +170,31 @@ impl Secp256r1PrivateKey {
 
 	/// Signs a transaction with the private key.
 	///
-	/// This method signs the provided message (transaction) using the private key
-	/// and returns the signature.
+	/// Signing delegates to the canonical `Secp256r1Crypto::sign`: RFC 6979
+	/// deterministic nonce over the SHA-256 digest of `message`, normalized to
+	/// low-S exactly like the node.
 	///
 	/// - Parameter message: A byte slice representing the message to be signed.
 	///
 	/// - Returns: A `Result` with the `Secp256r1Signature` or a `CryptoError`.
 	pub fn sign_tx(&self, message: &[u8]) -> Result<Secp256r1Signature, CryptoError> {
-		let signing_key = SigningKey::from(&self.inner);
-		let (signature, _) =
-			signing_key.try_sign(message).map_err(|_| CryptoError::SigningError)?;
-
-		Ok(Secp256r1Signature { inner: signature })
+		let signature = Secp256r1Crypto::sign(message, &self.to_raw_bytes())
+			.map_err(|_| CryptoError::SigningError)?;
+		Secp256r1Signature::from_bytes(&signature).map_err(|_| CryptoError::SigningError)
 	}
 
 	/// Signs a prehashed message with the private key.
 	/// This method signs the provided prehashed message using the private key
 	/// and returns the signature.
-	/// - Parameter message: A byte slice representing the prehashed message to be signed.
+	/// - Parameter message: A byte slice representing the prehashed message (32 bytes).
 	/// - Returns: A `Result` with the `Secp256r1Signature` or a `CryptoError`.
 	/// - Note: The message should be prehashed using a secure hash function before calling this method.
 	///   The signature is generated using the ECDSA algorithm.
 	pub fn sign_prehash(&self, message: &[u8]) -> Result<Secp256r1Signature, CryptoError> {
-		let signing_key = SigningKey::from(&self.inner);
-		let (signature, _) =
-			signing_key.sign_prehash(message).map_err(|_| CryptoError::SigningError)?;
-
-		Ok(Secp256r1Signature { inner: signature })
+		let digest: [u8; 32] = message.try_into().map_err(|_| CryptoError::SigningError)?;
+		let signature = Secp256r1Crypto::sign_prehash(&digest, &self.to_raw_bytes())
+			.map_err(|_| CryptoError::SigningError)?;
+		Secp256r1Signature::from_bytes(&signature).map_err(|_| CryptoError::SigningError)
 	}
 }
 
@@ -443,29 +280,10 @@ impl fmt::Display for Secp256r1PrivateKey {
 	}
 }
 
-impl fmt::Display for Secp256r1PublicKey {
-	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		writeln!(
-			f,
-			"Secp256r1PublicKey: {}",
-			hex::encode(self.inner.to_sec1_point(false).as_bytes())
-		)
-	}
-}
-
 impl fmt::Display for Secp256r1Signature {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		writeln!(f, "Secp256r1Signature")?;
 		writeln!(f, "x: {}", hex::encode(self.to_bytes()))
-	}
-}
-
-impl Serialize for Secp256r1PublicKey {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: Serializer,
-	{
-		serializer.serialize_bytes(&self.get_encoded(true))
 	}
 }
 
@@ -484,17 +302,6 @@ impl Serialize for Secp256r1Signature {
 		S: Serializer,
 	{
 		serializer.serialize_bytes(&self.to_bytes())
-	}
-}
-
-impl<'de> Deserialize<'de> for Secp256r1PublicKey {
-	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-	where
-		D: Deserializer<'de>,
-	{
-		let bytes = <Vec<u8>>::deserialize(deserializer)?;
-		Secp256r1PublicKey::from_bytes(&bytes)
-			.map_err(|_| serde::de::Error::custom("Invalid public key"))
 	}
 }
 
@@ -517,35 +324,6 @@ impl<'de> Deserialize<'de> for Secp256r1Signature {
 		let bytes = <Vec<u8>>::deserialize(deserializer)?;
 		Secp256r1Signature::from_bytes(&bytes)
 			.map_err(|_| serde::de::Error::custom("Invalid signature"))
-	}
-}
-
-impl PartialEq for Secp256r1PublicKey {
-	fn eq(&self, other: &Secp256r1PublicKey) -> bool {
-		self.get_encoded(true) == other.get_encoded(true)
-	}
-}
-
-impl PartialOrd for Secp256r1PublicKey {
-	fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-		Some(self.cmp(other))
-	}
-}
-
-impl Eq for Secp256r1PublicKey {}
-
-impl Ord for Secp256r1PublicKey {
-	fn cmp(&self, other: &Self) -> Ordering {
-		let self_bytes = self.get_encoded(true);
-		let other_bytes = other.get_encoded(true);
-		self_bytes.cmp(&other_bytes)
-	}
-}
-
-impl Hash for Secp256r1PublicKey {
-	fn hash<H: Hasher>(&self, state: &mut H) {
-		// Use compressed encoding, consistent with PartialEq and Ord
-		self.get_encoded(true).hash(state);
 	}
 }
 
@@ -575,19 +353,134 @@ impl PartialEq for Secp256r1Signature {
 	}
 }
 
-impl TryFrom<Vec<u8>> for Secp256r1PublicKey {
-	type Error = CryptoError;
+/// SDK-domain API for the canonical node [`ECPoint`] public key.
+///
+/// The node stores public keys as validated, compressed `ECPoint` values
+/// (secp256r1 is Neo's curve; construction always verifies the point is on
+/// the curve). This trait restores the SDK call names on top of the node
+/// type. Import it wherever `Secp256r1PublicKey` methods are used.
+///
+/// ```
+/// use neo3::neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt};
+///
+/// let key = Secp256r1PublicKey::from_encoded(
+///     "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+/// )
+/// .unwrap();
+/// assert_eq!(key.get_encoded(true).len(), 33);
+/// assert_eq!(key.get_encoded(false).len(), 65);
+/// assert_eq!(key.get_encoded_compressed_hex(), "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296");
+/// ```
+pub trait Secp256r1PublicKeyExt
+where
+	Self: Sized,
+{
+	/// Parses a secp256r1 public key from compressed (33-byte) or
+	/// uncompressed (65-byte) SEC1 bytes, validating the point is on the curve.
+	fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError>;
 
-	fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
-		Secp256r1PublicKey::from_bytes(&bytes)
+	/// Parses a secp256r1 public key from a hex string, with optional `0x` prefix.
+	fn from_encoded(encoded: &str) -> Option<Self>;
+
+	/// Verifies a signature against a message using this public key.
+	///
+	/// SHA-256 hashing of `message` happens inside the node's verifier, matching
+	/// `ECPoint::verify_signature` semantics.
+	fn verify(&self, message: &[u8], signature: &Secp256r1Signature) -> Result<(), CryptoError>;
+
+	/// Gets this public key's elliptic curve point encoded as defined in section 2.3.3 of [SEC1](http://www.secg.org/sec1-v2.pdf).
+	///
+	/// - Parameter compressed: If the EC point should be encoded in compressed or uncompressed format
+	///
+	/// - Returns: The encoded public key
+	fn get_encoded(&self, compressed: bool) -> Vec<u8>;
+
+	/// Gets this public key's elliptic curve point in compressed format as hexadecimal.
+	///
+	/// - Returns: The encoded public key in compressed format as hexadecimal without a prefix
+	fn get_encoded_compressed_hex(&self) -> String;
+}
+
+impl Secp256r1PublicKeyExt for ECPoint {
+	fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+		ECPoint::decode_secp256r1(bytes).map_err(|_| CryptoError::InvalidPublicKey)
+	}
+
+	fn from_encoded(encoded: &str) -> Option<Self> {
+		let encoded = encoded.replace("0x", "");
+		let bytes = encoded.from_hex_string().ok()?;
+		// Trait-qualified: the canonical inherent `ECPoint::from_bytes` would
+		// curve-infer 32-byte inputs as Ed25519 points instead of rejecting them.
+		<Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(bytes.as_slice()).ok()
+	}
+
+	fn verify(&self, message: &[u8], signature: &Secp256r1Signature) -> Result<(), CryptoError> {
+		match self.verify_signature(message, signature.to_bytes().as_slice()) {
+			Ok(true) => Ok(()),
+			_ => Err(CryptoError::SignatureVerificationError),
+		}
+	}
+
+	fn get_encoded(&self, compressed: bool) -> Vec<u8> {
+		self.encode_point(compressed)
+			.expect("re-encoding a validated ECPoint cannot fail")
+	}
+
+	fn get_encoded_compressed_hex(&self) -> String {
+		self.get_encoded(true).to_hex_string()
 	}
 }
 
-impl TryFrom<&[u8]> for Secp256r1PublicKey {
+pub trait PublicKeyExtension
+where
+	Self: Sized,
+{
+	fn to_vec(&self) -> Vec<u8>;
+
+	fn from_slice(slice: &[u8]) -> Result<Self, CryptoError>;
+}
+
+impl PublicKeyExtension for ECPoint {
+	fn to_vec(&self) -> Vec<u8> {
+		self.get_encoded(true)
+	}
+
+	fn from_slice(slice: &[u8]) -> Result<Self, CryptoError> {
+		match slice.len() {
+			33 | 65 => ECPoint::decode_secp256r1(slice).map_err(|_| CryptoError::InvalidPublicKey),
+			64 => {
+				let mut uncompressed = Vec::with_capacity(65);
+				uncompressed.push(0x04);
+				uncompressed.extend_from_slice(slice);
+				ECPoint::decode_secp256r1(&uncompressed).map_err(|_| CryptoError::InvalidPublicKey)
+			},
+			_ => Err(CryptoError::InvalidPublicKey),
+		}
+	}
+}
+
+impl NeoSerializable for ECPoint {
 	type Error = CryptoError;
 
-	fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-		Secp256r1PublicKey::from_bytes(bytes)
+	fn size(&self) -> usize {
+		NeoConstants::PUBLIC_KEY_SIZE_COMPRESSED as usize
+	}
+
+	fn encode(&self, writer: &mut Encoder) {
+		writer.write_bytes(&self.get_encoded(true));
+	}
+
+	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error> {
+		let bytes = reader
+			.read_bytes(NeoConstants::PUBLIC_KEY_SIZE_COMPRESSED as usize)
+			.map_err(|_| CryptoError::InvalidPublicKey)?;
+		Self::from_bytes(&bytes).map_err(|_| CryptoError::InvalidPublicKey)
+	}
+
+	fn to_array(&self) -> Vec<u8> {
+		let mut writer = Encoder::new();
+		self.encode(&mut writer);
+		writer.to_bytes()
 	}
 }
 
@@ -616,102 +509,38 @@ impl PrivateKeyExtension for Secp256r1PrivateKey {
 	}
 }
 
-pub trait PublicKeyExtension
-where
-	Self: Sized,
-{
-	fn to_vec(&self) -> Vec<u8>;
-	fn from_slice(slice: &[u8]) -> Result<Self, CryptoError>;
-}
-
-impl PublicKeyExtension for Secp256r1PublicKey {
-	fn to_vec(&self) -> Vec<u8> {
-		self.get_encoded(true)
-	}
-
-	fn from_slice(slice: &[u8]) -> Result<Self, CryptoError> {
-		match slice.len() {
-			33 | 65 => Secp256r1PublicKey::from_bytes(slice),
-			64 => {
-				let mut uncompressed = Vec::with_capacity(65);
-				uncompressed.push(0x04);
-				uncompressed.extend_from_slice(slice);
-				Secp256r1PublicKey::from_bytes(&uncompressed)
-			},
-			_ => Err(CryptoError::InvalidPublicKey),
-		}
-	}
-}
-
-impl NeoSerializable for Secp256r1PublicKey {
-	type Error = CryptoError;
-
-	fn size(&self) -> usize {
-		NeoConstants::PUBLIC_KEY_SIZE_COMPRESSED as usize
-	}
-
-	fn encode(&self, writer: &mut Encoder) {
-		writer.write_bytes(&self.get_encoded(true));
-	}
-
-	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error> {
-		let bytes = reader
-			.read_bytes(NeoConstants::PUBLIC_KEY_SIZE_COMPRESSED as usize)
-			.map_err(|_| CryptoError::InvalidPublicKey)?;
-		Secp256r1PublicKey::from_bytes(&bytes).map_err(|_| CryptoError::InvalidPublicKey)
-	}
-
-	fn to_array(&self) -> Vec<u8> {
-		//self.get_encoded(false)
-		let mut writer = Encoder::new();
-		self.encode(&mut writer);
-		writer.to_bytes()
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use hex_literal::hex;
-	use p256::{NistP256, elliptic_curve::sec1::Sec1Point};
 
 	use crate::{
 		codec::{Decoder, NeoSerializable},
 		crypto::{
 			HashableForVec, PublicKeyExtension, Secp256r1PrivateKey, Secp256r1PublicKey,
-			Secp256r1Signature,
+			Secp256r1PublicKeyExt, Secp256r1Signature,
 		},
 		neo_crypto::utils::ToHexString,
 	};
 
 	const ENCODED_POINT: &str =
 		"03b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e136816";
+	const UNCOMPRESSED_POINT: &str = "04b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e1368165f4f7fb1c5862465543c06dd5a2aa414f6583f92a5cc3e1d4259df79bf6839c9";
 
 	#[test]
 	fn test_new_public_key_from_point() {
-		let expected_x = hex!("b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e136816");
-		let expected_y = hex!("5f4f7fb1c5862465543c06dd5a2aa414f6583f92a5cc3e1d4259df79bf6839c9");
+		let enc_ec_point_bytes = hex::decode(ENCODED_POINT).unwrap();
 
-		let expected_ec_point = Sec1Point::<NistP256>::from_affine_coordinates(
-			&expected_x.into(),
-			&expected_y.into(),
-			false,
-		);
+		let pub_key = Secp256r1PublicKey::from_encoded(ENCODED_POINT).unwrap();
 
-		let enc_ec_point = "03b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e136816";
-		let enc_ec_point_bytes = hex::decode(enc_ec_point).unwrap();
-
-		let pub_key = Secp256r1PublicKey::from_encoded(enc_ec_point).unwrap();
-
-		assert_eq!(pub_key.get_encoded_point(false), expected_ec_point);
+		assert_eq!(pub_key.get_encoded(false), hex::decode(UNCOMPRESSED_POINT).unwrap());
 		assert_eq!(pub_key.get_encoded(true), enc_ec_point_bytes);
-		assert_eq!(pub_key.get_encoded_compressed_hex(), enc_ec_point);
+		assert_eq!(pub_key.get_encoded_compressed_hex(), ENCODED_POINT);
 	}
 
 	#[test]
 	fn test_new_public_key_from_uncompressed_point() {
-		let uncompressed = "04b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e1368165f4f7fb1c5862465543c06dd5a2aa414f6583f92a5cc3e1d4259df79bf6839c9";
 		assert_eq!(
-			Secp256r1PublicKey::from_encoded(uncompressed)
+			Secp256r1PublicKey::from_encoded(UNCOMPRESSED_POINT)
 				.unwrap()
 				.get_encoded_compressed_hex(),
 			ENCODED_POINT
@@ -750,17 +579,16 @@ mod tests {
 
 	#[test]
 	fn test_serialize_public_key() {
-		let enc_point = "03b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e136816";
-		let pub_key = Secp256r1PublicKey::from_encoded(enc_point).unwrap();
+		let pub_key = Secp256r1PublicKey::from_encoded(ENCODED_POINT).unwrap();
 
-		assert_eq!(pub_key.to_array(), hex::decode(enc_point).unwrap());
+		assert_eq!(pub_key.to_array(), hex::decode(ENCODED_POINT).unwrap());
 	}
 
 	#[test]
 	fn test_deserialize_public_key() {
 		let data = hex!("036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296");
 		let mut decoder = Decoder::new(&data);
-		let public_key = Secp256r1PublicKey::decode(&mut decoder).unwrap();
+		let public_key = <Secp256r1PublicKey as NeoSerializable>::decode(&mut decoder).unwrap();
 		assert_eq!(public_key.get_encoded(true).to_hex_string(), hex::encode(data));
 	}
 
@@ -770,7 +598,7 @@ mod tests {
 			"036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
 		)
 		.unwrap();
-		assert_eq!(key.get_size(), 33);
+		assert_eq!(key.get_encoded(true).len(), 33);
 	}
 
 	#[test]
@@ -800,12 +628,10 @@ mod tests {
 	#[test]
 	fn test_public_key_comparable() {
 		let encoded_key2 = "036b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296";
-		let encoded_key1_uncompressed = "04b4af8d061b6b320cce6c63bc4ec7894dce107bfc5f5ef5c68a93b4ad1e1368165f4f7fb1c5862465543c06dd5a2aa414f6583f92a5cc3e1d4259df79bf6839c9";
 
 		let key1 = Secp256r1PublicKey::from_encoded(ENCODED_POINT).unwrap();
 		let key2 = Secp256r1PublicKey::from_encoded(encoded_key2).unwrap();
-		let key1_uncompressed =
-			Secp256r1PublicKey::from_encoded(encoded_key1_uncompressed).unwrap();
+		let key1_uncompressed = Secp256r1PublicKey::from_encoded(UNCOMPRESSED_POINT).unwrap();
 
 		assert!(key1 > key2);
 		assert!(key1 == key1_uncompressed);
@@ -833,7 +659,6 @@ mod tests {
 		let signature: Secp256r1Signature = private_key.clone().sign_tx(&hashed_msg).unwrap();
 
 		// Verify that the signature is valid (this is the important test)
-		// We don't check specific r/s values since ECDSA signatures are non-deterministic
 		assert!(public_key.verify(&hashed_msg, &signature).is_ok());
 	}
 }

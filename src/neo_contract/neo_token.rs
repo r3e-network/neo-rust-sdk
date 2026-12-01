@@ -9,7 +9,7 @@ use crate::{
 		ContractError,
 		traits::{FungibleTokenTrait, SmartContractTrait, TokenTrait},
 	},
-	neo_crypto::Secp256r1PublicKey,
+	neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_protocol::Account,
 	neo_types::{
 		ContractParameter, ContractParameterType, NNSName, ScriptHash, StackItem,
@@ -256,7 +256,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 							"Account state public key is not a byte array".to_string(),
 						)
 					})?;
-					let pubkey = Secp256r1PublicKey::from_bytes(&bytes).map_err(|_| {
+					let pubkey = Secp256r1PublicKeyExt::from_bytes(&bytes).map_err(|_| {
 						ContractError::InvalidResponse(
 							"Account state public key is invalid".to_string(),
 						)

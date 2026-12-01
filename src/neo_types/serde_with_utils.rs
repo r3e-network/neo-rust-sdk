@@ -78,7 +78,7 @@ use serde::{
 use crate::{
 	Address, AddressOrScriptHash, ContractParameter, ScriptHash, ScriptHashExtension,
 	builder::WitnessScope,
-	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey},
+	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_protocol::HardForks,
 	neo_types::{
 		encode_string_h160, encode_string_h256, encode_string_u256, parse_address,
@@ -267,7 +267,7 @@ where
 	D: Deserializer<'de>,
 {
 	let a: &[u8] = Deserialize::deserialize(deserializer)?;
-	Secp256r1PublicKey::from_bytes(a).map_err(serde::de::Error::custom)
+	Secp256r1PublicKeyExt::from_bytes(a).map_err(serde::de::Error::custom)
 }
 
 pub fn serialize_pubkey<S>(item: Secp256r1PublicKey, serializer: S) -> Result<S::Ok, S::Error>
@@ -840,7 +840,7 @@ where
 		serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", s, e))
 	})?;
 
-	let key = Secp256r1PublicKey::from_bytes(h256.as_bytes()).map_err(|e| {
+	let key = Secp256r1PublicKeyExt::from_bytes(h256.as_bytes()).map_err(|e| {
 		serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
 	})?;
 
@@ -884,7 +884,7 @@ where
 			serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", v_str, e))
 		})?;
 
-		let key = Secp256r1PublicKey::from_bytes(v.as_bytes()).map_err(|e| {
+		let key = Secp256r1PublicKeyExt::from_bytes(v.as_bytes()).map_err(|e| {
 			serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
 		})?;
 
@@ -908,7 +908,7 @@ where
 			serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", v_str, e))
 		})?;
 
-		let key = Secp256r1PublicKey::from_bytes(v.as_bytes()).map_err(|e| {
+		let key = Secp256r1PublicKeyExt::from_bytes(v.as_bytes()).map_err(|e| {
 			serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
 		})?;
 
@@ -982,7 +982,7 @@ where
 				serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", s, e))
 			})?;
 
-			let key = Secp256r1PublicKey::from_bytes(pubkey_bytes.as_bytes()).map_err(|e| {
+			let key = Secp256r1PublicKeyExt::from_bytes(pubkey_bytes.as_bytes()).map_err(|e| {
 				serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
 			})?;
 

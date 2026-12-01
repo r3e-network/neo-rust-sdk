@@ -15,7 +15,7 @@ use crate::{
 	builder::VerificationScript,
 	crypto::{
 		CryptoError, PublicKeyExtension, Secp256r1PrivateKey, Secp256r1PublicKey,
-		Secp256r1Signature, private_key_from_wif, wif_from_private_key,
+		Secp256r1PublicKeyExt, Secp256r1Signature, private_key_from_wif, wif_from_private_key,
 	},
 	neo_types::{ScriptHash, ScriptHashExtension},
 };
@@ -239,7 +239,7 @@ mod tests {
 	use crate::{
 		ScriptHash, ScriptHashExtension,
 		config::TestConstants,
-		crypto::{CryptoError, KeyPair},
+		crypto::{CryptoError, KeyPair, Secp256r1PublicKeyExt},
 	};
 	use hex;
 

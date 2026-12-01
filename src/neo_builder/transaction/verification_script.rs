@@ -12,7 +12,7 @@ use crate::{
 	builder::{BuilderError, InteropService, ScriptBuilder, ScriptBuilderExt},
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
-	crypto::{HashableForVec, Secp256r1Signature},
+	crypto::{HashableForVec, Secp256r1PublicKeyExt, Secp256r1Signature},
 	var_size,
 };
 use num_bigint::BigInt;
@@ -116,7 +116,8 @@ impl VerificationScript {
 				Ok(bytes) => bytes,
 				Err(_) => return false,
 			};
-			if Secp256r1PublicKey::from_bytes(&public_key_bytes).is_err() {
+			if <Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(&public_key_bytes).is_err()
+			{
 				return false;
 			}
 			m += 1;
@@ -208,7 +209,7 @@ impl VerificationScript {
 			}
 
 			let point = reader.by_ref().read_bytes(33)?;
-			let key = Secp256r1PublicKey::from_bytes(&point)?;
+			let key = Secp256r1PublicKeyExt::from_bytes(&point)?;
 			return Ok(vec![key]);
 		}
 
@@ -230,7 +231,7 @@ impl VerificationScript {
 					));
 				}
 				let point = reader.by_ref().read_bytes(33)?;
-				keys.push(Secp256r1PublicKey::from_bytes(&point)?);
+				keys.push(Secp256r1PublicKeyExt::from_bytes(&point)?);
 			}
 
 			return Ok(keys);
@@ -357,9 +358,9 @@ mod tests {
 			hex!("03ac81ec17f2f15fd6d193182f927c5971559c2a32b9408a06fec9e711fb7ca02e").to_vec();
 
 		let mut pubkeys = vec![
-			Secp256r1PublicKey::try_from(key1.clone()).unwrap(),
-			Secp256r1PublicKey::try_from(key2.clone()).unwrap(),
-			Secp256r1PublicKey::try_from(key3.clone()).unwrap(),
+			Secp256r1PublicKeyExt::from_bytes(&key1).unwrap(),
+			Secp256r1PublicKeyExt::from_bytes(&key2).unwrap(),
+			Secp256r1PublicKeyExt::from_bytes(&key3).unwrap(),
 		];
 
 		let script = VerificationScript::from_multi_sig(&mut pubkeys, 2);

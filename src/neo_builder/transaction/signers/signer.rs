@@ -639,7 +639,7 @@ mod tests {
 		},
 		codec::{Encoder, NeoSerializable},
 		config::NeoConstants,
-		crypto::Secp256r1PublicKey,
+		crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 		neo_protocol::{Account, AccountTrait},
 	};
 	use neo3::builder::Signer;

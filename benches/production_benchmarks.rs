@@ -40,7 +40,7 @@ use criterion::{
 };
 use neo3::{
 	neo_builder::{ScriptBuilder, ScriptBuilderExt},
-	neo_crypto::{HashableForVec, KeyPair},
+	neo_crypto::{HashableForVec, KeyPair, Secp256r1PublicKeyExt},
 	neo_types::OpCode,
 };
 use num_bigint::BigInt;

@@ -72,7 +72,9 @@ use crate::neo_builder::{
 use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_config::{NEOCONFIG, NeoConstants},
-	neo_crypto::{Secp256r1PublicKey, Secp256r1Signature, utils::ToHexString},
+	neo_crypto::{
+		Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature, utils::ToHexString,
+	},
 	neo_protocol::AccountTrait,
 };
 

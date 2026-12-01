@@ -187,7 +187,7 @@ mod tests {
 	use crate::{
 		codec::Decoder,
 		config::{NeoConstants, TestConstants},
-		crypto::Secp256r1PublicKey,
+		crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 		neo_types::ScriptHashExtension,
 	};
 	use primitive_types::H160;

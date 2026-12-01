@@ -1,7 +1,7 @@
 //! Fuzz testing for cryptographic primitives
 //! Tests that crypto operations handle edge cases and malformed data gracefully
 
-use neo3::neo_crypto::{Secp256r1PrivateKey, Secp256r1PublicKey};
+use neo3::neo_crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1PublicKeyExt};
 use proptest::prelude::*;
 
 /// Property-based test for hash functions with arbitrary input
@@ -66,8 +66,8 @@ fn test_private_key_generation_variations() {
 fn test_public_key_validation_edge_cases() {
 	proptest!(|(key_bytes in any::<Vec<u8>>())| {
 		// Attempt to create public key from arbitrary bytes
-		// Secp256r1PublicKey has TryFrom<Vec<u8>> implementation
-		let result = Secp256r1PublicKey::try_from(key_bytes);
+		// Secp256r1PublicKeyExt::from_bytes validates arbitrary bytes without panicking
+		let result = <Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(&key_bytes);
 
 		// Should either succeed or fail gracefully (no panic)
 		// Valid keys produce Ok; invalid keys produce Err — both are acceptable

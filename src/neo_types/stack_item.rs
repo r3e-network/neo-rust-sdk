@@ -8,7 +8,7 @@ use std::{collections::HashMap, fmt};
 use primitive_types::{H160, H256};
 use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 
-use crate::crypto::Secp256r1PublicKey;
+use crate::crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt};
 use neo3::prelude::{Address, ScriptHashExtension};
 
 /// The `StackItem` enum represents an item on the Neo virtual machine stack.
@@ -471,7 +471,7 @@ impl StackItem {
 
 	/// Returns the `Secp256r1PublicKey` value of a `StackItem::ByteString` or `StackItem::Buffer`.
 	pub fn as_public_key(&self) -> Option<Secp256r1PublicKey> {
-		self.as_bytes().and_then(|bytes| Secp256r1PublicKey::from_bytes(&bytes).ok())
+		self.as_bytes().and_then(|bytes| Secp256r1PublicKeyExt::from_bytes(&bytes).ok())
 	}
 
 	/// Returns the `H160` value of a `StackItem::ByteString` or `StackItem::Buffer`.

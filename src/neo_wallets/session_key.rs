@@ -7,7 +7,7 @@
 //! multi-signature use cases where delegated authority is required.
 
 use crate::{
-	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1Signature},
+	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature},
 	neo_types::TxHash,
 	neo_wallets::WalletError,
 };

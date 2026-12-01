@@ -1,7 +1,7 @@
 use crate::{
 	Base64Encode, ContractParameterType, NNSName, NefFile, ValueExtension,
 	codec::NeoSerializable,
-	crypto::Secp256r1PublicKey,
+	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	deserialize_map,
 	neo_contract::Role,
 	neo_crypto::utils::{FromBase64String, FromHexString, ToHexString},

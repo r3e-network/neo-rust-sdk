@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 9 of the node-convergence campaign flips the SDK's
+  `Secp256r1PublicKey` to the canonical node type: it is now a direct
+  `pub use` of `neo3_crypto::ECPoint` (alias preserved for call sites), with
+  the SDK-domain API moved to the new `Secp256r1PublicKeyExt` extension
+  trait (`from_bytes` strict secp256r1 decode, `from_encoded`, `verify`,
+  `get_encoded`, `get_encoded_compressed_hex`); import the trait wherever a
+  public key is used. The SDK-owned p256 wrapper (with its custom
+  serde/Eq/Ord/Hash/Display/Debug/`TryFrom` impls, `from_public_key`,
+  `get_encoded_point`, `get_size` and `new(gx, gy)`) was deleted — validation,
+  on-curve caching, encoding, the C#-mirroring `Ord` and the derived serde
+  form (`{"curve", "data"}`) are now the node's. Private-key operations
+  delegate to the canonical `Secp256r1Crypto`: `new_random` uses
+  `generate_private_key`, `to_public_key` uses `ECC::generate_public_key`,
+  and `sign_tx`/`sign_prehash` use the canonical signing paths —
+  **signatures are now normalized to low-S**, so newly produced signatures
+  for the same message/key can differ byte-wise from older SDK output while
+  remaining valid and node-identical. `verify` delegates to the canonical
+  `ECPoint::verify_signature`. `PrivateKey::random(rng)` was removed (use
+  `new_random`). Key-holding RPC DTOs keep their exact wire forms via the
+  existing `serde_with` helpers. Call sites use the trait-qualified
+  `Secp256r1PublicKeyExt::from_bytes` because the canonical inherent
+  `ECPoint::from_bytes` curve-infers inputs (32-byte input would decode as
+  an Ed25519 point).
 - **Breaking**: wave 8 of the node-convergence campaign flips
   `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
   `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`

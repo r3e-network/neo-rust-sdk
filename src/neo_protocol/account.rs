@@ -18,7 +18,7 @@
 //! ```rust
 //! use neo3::prelude::*;
 //! use neo3::neo_protocol::{Account, AccountTrait};
-//! use neo3::neo_crypto::Secp256r1PublicKey;
+//! use neo3::neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt};
 //!
 //! // Create a new random account
 //! fn create_account_example() -> Result<(), Box<dyn std::error::Error>> {
