@@ -1,9 +1,5 @@
-use crate::{
-	Bytes, OpCode,
-	builder::{BuilderError, InteropService},
-	codec::Decoder,
-	neo_crypto::utils::ToHexString,
-};
+use crate::{Bytes, OpCode, builder::InteropService, neo_crypto::utils::ToHexString};
+use neo3_vm::Instruction;
 
 /// A utility struct for reading and interpreting Neo smart contract scripts.
 pub struct ScriptReader;
@@ -56,106 +52,42 @@ impl ScriptReader {
 	/// // Output: OpCodes: PUSHDATA1 5 48656c6c6f
 	/// ```
 	pub fn convert_to_op_code_string(script: &Bytes) -> String {
-		let mut reader = Decoder::new(script);
 		let mut result = String::new();
+		let mut position = 0usize;
 
-		while reader.pointer().clone() < script.len() {
-			if let Ok(op_code) = OpCode::try_from(reader.read_u8()) {
-				// Add the OpCode to the result string
-				result.push_str(&format!("{:?}", op_code).to_uppercase());
+		// Parsing walks the script with the canonical `neo3_vm::Instruction`,
+		// so opcode metadata and PUSHDATA prefix decoding are the node VM's;
+		// this type only owns the disassembly presentation.
+		while position < script.len() {
+			let instruction = match Instruction::parse(script, position) {
+				Ok(instruction) => instruction,
+				Err(_) => {
+					result.push_str("<invalid instruction>");
+					result.push('\n');
+					break;
+				},
+			};
 
-				// Handle operands if present. Canonical metadata gives PUSHDATA1/2/4 a
-				// nonzero operand_prefix (the length prefix) whose value equals their
-				// operand_size, so the prefix case must be tested first; every other
-				// opcode with a nonzero operand_size has a fixed-width operand.
-				let operand_prefix = op_code.operand_prefix();
-				let operand_size = op_code.operand_size();
-				if operand_prefix > 0 {
-					// Variable size operand with prefix
-					let prefix_size = match Self::get_prefix_size(&mut reader, operand_prefix) {
-						Ok(prefix_size) => prefix_size,
-						Err(_) => {
-							result.push_str(" <invalid operand prefix>");
-							result.push('\n');
-							break;
-						},
-					};
-
-					result.push_str(&format!(" {}", prefix_size));
-					match reader.read_bytes(prefix_size) {
-						Ok(bytes) => {
-							result.push_str(&format!(" {}", bytes.to_hex_string()));
-						},
-						Err(_) => {
-							result.push_str(" <invalid operand>");
-							result.push('\n');
-							break;
-						},
-					}
-				} else if operand_size > 0 {
-					// Fixed size operand
-					match reader.read_bytes(operand_size) {
-						Ok(bytes) => {
-							result.push_str(&format!(" {}", bytes.to_hex_string()));
-						},
-						Err(_) => {
-							result.push_str(" <invalid operand>");
-							result.push('\n');
-							break;
-						},
-					}
+			result.push_str(&format!("{:?}", instruction.opcode()).to_uppercase());
+			if !instruction.operand().is_empty() {
+				if matches!(
+					instruction.opcode(),
+					OpCode::PUSHDATA1 | OpCode::PUSHDATA2 | OpCode::PUSHDATA4
+				) {
+					// The decoded prefix length equals the payload length.
+					result.push_str(&format!(
+						" {} {}",
+						instruction.operand().len(),
+						instruction.operand().to_hex_string()
+					));
+				} else {
+					result.push_str(&format!(" {}", instruction.operand().to_hex_string()));
 				}
-				result.push('\n');
 			}
+			result.push('\n');
+			position += instruction.size();
 		}
 		result
-	}
-
-	/// Helper function to get the size of a variable-length operand.
-	///
-	/// # Arguments
-	///
-	/// * `reader` - The Decoder to read from.
-	/// * `prefix_size` - The number of bytes encoding the operand length.
-	///
-	/// # Returns
-	///
-	/// A Result containing the size of the operand or a BuilderError.
-	///
-	/// # Example
-	///
-	/// ```rust,no_run
-	/// use neo3::neo_builder::ScriptReader;
-	/// use neo3::neo_codec::Decoder;
-	///
-	/// let mut decoder = Decoder::new(&[0x05]); // Example: prefix size of 5
-	/// // Note: get_prefix_size is a private function used internally
-	/// ```
-	fn get_prefix_size(reader: &mut Decoder, prefix_size: usize) -> Result<usize, BuilderError> {
-		match prefix_size {
-			1 => Ok(reader.read_bytes(1)?[0] as usize),
-			2 => {
-				let value = reader.read_i16()?;
-				if value < 0 {
-					return Err(BuilderError::IllegalArgument(
-						"Operand prefix size cannot be negative".to_string(),
-					));
-				}
-				Ok(value as usize)
-			},
-			4 => {
-				let value = reader.read_i32()?;
-				if value < 0 {
-					return Err(BuilderError::IllegalArgument(
-						"Operand prefix size cannot be negative".to_string(),
-					));
-				}
-				Ok(value as usize)
-			},
-			_ => Err(BuilderError::UnsupportedOperation(
-				"Only operand prefix sizes 1, 2, and 4 are supported".to_string(),
-			)),
-		}
 	}
 }
 

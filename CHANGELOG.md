@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Secp256r1PublicKeyExt::from_bytes` because the canonical inherent
   `ECPoint::from_bytes` curve-infers inputs (32-byte input would decode as
   an Ed25519 point).
+- `neo_builder::ScriptReader::convert_to_op_code_string` now parses scripts
+  with the canonical `neo3_vm::Instruction` (via `Instruction::parse`) instead
+  of the SDK `Decoder` + hand-rolled PUSHDATA prefix reading; the private
+  `get_prefix_size` helper was removed. Disassembly output for valid scripts
+  is unchanged (invalid scripts now emit a single `<invalid instruction>`
+  marker instead of silently skipping unreadable opcode bytes). The never-used
+  `InteropService::price()` hand-rolled fee table was deleted — syscall
+  pricing is owned by the node's application engine.
 - **Breaking**: wave 8 of the node-convergence campaign flips
   `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
   `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`

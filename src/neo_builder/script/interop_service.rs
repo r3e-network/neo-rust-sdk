@@ -87,42 +87,4 @@ impl InteropService {
 	pub fn from_hash(hash: String) -> Option<InteropService> {
 		InteropService::iter().find(|service| service.hash() == hash)
 	}
-	pub fn price(&self) -> u64 {
-		match self {
-			InteropService::SystemRuntimePlatform
-			| InteropService::SystemRuntimeGetTrigger
-			| InteropService::SystemRuntimeGetTime
-			| InteropService::SystemRuntimeGetScriptContainer
-			| InteropService::SystemRuntimeGetNetwork => 1 << 3,
-
-			InteropService::SystemIteratorValue
-			| InteropService::SystemRuntimeGetExecutingScriptHash
-			| InteropService::SystemRuntimeGetCallingScriptHash
-			| InteropService::SystemRuntimeGetEntryScriptHash
-			| InteropService::SystemRuntimeGetInvocationCounter
-			| InteropService::SystemRuntimeGasLeft
-			| InteropService::SystemRuntimeBurnGas
-			| InteropService::SystemRuntimeGetRandom
-			| InteropService::SystemStorageGetContext
-			| InteropService::SystemStorageGetReadOnlyContext
-			| InteropService::SystemStorageAsReadOnly => 1 << 4,
-
-			InteropService::SystemContractGetCallFlags
-			| InteropService::SystemRuntimeCheckWitness => 1 << 10,
-
-			InteropService::SystemRuntimeGetNotifications => 1 << 12,
-
-			InteropService::SystemCryptoCheckSig
-			| InteropService::SystemContractCall
-			| InteropService::SystemContractCreateStandardAccount
-			| InteropService::SystemIteratorNext
-			| InteropService::SystemRuntimeLog
-			| InteropService::SystemRuntimeNotify
-			| InteropService::SystemStorageGet
-			| InteropService::SystemStorageFind
-			| InteropService::SystemStoragePut
-			| InteropService::SystemStorageDelete => 1 << 15,
-			_ => 0,
-		}
-	}
 }
