@@ -1368,11 +1368,13 @@ mod tests {
 		let provider = MockProvider::new();
 		let client = RpcClient::new(provider.clone());
 		let mut tx = Transaction::<MockProvider>::new();
-		tx.attributes = vec![TransactionAttribute::OracleResponse(OracleResponse {
-			id: 1,
-			response_code: OracleResponseCode::Success,
-			result: "not-base64".to_string(),
-		})];
+		// Canonical oracle results are raw bytes, so the old invalid-base64
+		// failure mode is gone; an oversized result still fails validation.
+		tx.attributes = vec![TransactionAttribute::OracleResponse(OracleResponse::new(
+			1,
+			OracleResponseCode::Success,
+			vec![0_u8; u16::MAX as usize + 1],
+		))];
 
 		let err = client.send_transaction(tx).await.unwrap_err();
 		assert_parse_error(err, "transaction");

@@ -10,7 +10,10 @@ use tracing::info;
 
 use crate::{
 	Bytes,
-	builder::{BuilderError, Signer, TransactionAttribute, TransactionError, Witness, WitnessExt},
+	builder::{
+		BuilderError, Signer, TransactionAttribute, TransactionAttributeExt, TransactionError,
+		Witness, WitnessExt,
+	},
 	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
 	config::NeoConstants,
 	crypto::HashableForVec,
@@ -219,10 +222,12 @@ impl<'a, P: JsonRpcProvider + 'static> Hash for Transaction<'a, P> {
 		self.signers.hash(state);
 		self.sys_fee.hash(state);
 		self.net_fee.hash(state);
-		self.attributes.hash(state);
+		// The canonical `TransactionAttribute` and `Witness` do not implement
+		// `Hash`; hashing their canonical binary encodings is content-equivalent.
+		for attribute in &self.attributes {
+			attribute.try_to_bytes().unwrap_or_default().hash(state);
+		}
 		self.script.hash(state);
-		// The canonical `Witness` does not implement `Hash`; hashing its
-		// canonical binary encoding is content-equivalent.
 		for witness in &self.witnesses {
 			witness.try_to_array().unwrap_or_default().hash(state);
 		}
@@ -843,7 +848,6 @@ mod tests {
 		neo_builder::{OracleResponse, OracleResponseCode},
 		neo_clients::{MockClient, MockProvider},
 		neo_protocol::{Account, RawTransaction},
-		prelude::Base64Encode,
 	};
 	use primitive_types::{H160, H256};
 	use std::sync::Arc;
@@ -906,17 +910,17 @@ mod tests {
 	}
 
 	#[test]
-	fn test_try_to_array_rejects_invalid_oracle_response_attribute() {
-		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(OracleResponse {
-			id: 1,
-			response_code: OracleResponseCode::Success,
-			result: "not-base64".to_string(),
-		}));
+	fn test_try_to_array_rejects_oversized_oracle_response_attribute() {
+		// The canonical result field is raw bytes; the canonical size
+		// validation rejects results above `u16::MAX` at encode time.
+		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(
+			OracleResponse::new(1, OracleResponseCode::Success, vec![0_u8; u16::MAX as usize + 1]),
+		));
 
 		assert!(matches!(
 			tx.try_to_array(),
 			Err(TransactionError::TransactionConfiguration(message))
-				if message.contains("valid base64")
+				if message.contains("exceeds maximum length")
 		));
 	}
 
@@ -924,12 +928,10 @@ mod tests {
 	#[should_panic(
 		expected = "failed to serialize transaction; use try_to_array for fallible handling"
 	)]
-	fn test_to_array_panics_on_invalid_oracle_response_attribute() {
-		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(OracleResponse {
-			id: 1,
-			response_code: OracleResponseCode::Success,
-			result: "not-base64".to_string(),
-		}));
+	fn test_to_array_panics_on_oversized_oracle_response_attribute() {
+		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(
+			OracleResponse::new(1, OracleResponseCode::Success, vec![0_u8; u16::MAX as usize + 1]),
+		));
 
 		let _ = tx.to_array();
 	}
@@ -1021,27 +1023,23 @@ mod tests {
 	}
 
 	#[test]
-	fn test_tx_id_rejects_invalid_oracle_response_attribute() {
-		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(OracleResponse {
-			id: 1,
-			response_code: OracleResponseCode::Success,
-			result: "not-base64".to_string(),
-		}));
+	fn test_tx_id_rejects_oversized_oracle_response_attribute() {
+		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(
+			OracleResponse::new(1, OracleResponseCode::Success, vec![0_u8; u16::MAX as usize + 1]),
+		));
 
 		assert!(matches!(
 			tx.tx_id(),
 			Err(TransactionError::TransactionConfiguration(message))
-				if message.contains("valid base64")
+				if message.contains("exceeds maximum length")
 		));
 	}
 
 	#[test]
 	fn test_try_to_array_matches_legacy_for_valid_oracle_response_attribute() {
-		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(OracleResponse {
-			id: 7,
-			response_code: OracleResponseCode::Success,
-			result: vec![1_u8, 2, 3].to_base64(),
-		}));
+		let tx = transaction_with_attribute(TransactionAttribute::OracleResponse(
+			OracleResponse::new(7, OracleResponseCode::Success, vec![1_u8, 2, 3]),
+		));
 
 		assert_eq!(tx.try_to_array().unwrap(), tx.to_array());
 	}

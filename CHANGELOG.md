@@ -69,6 +69,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 13 of the node-convergence campaign flips the
+  transaction-attribute family to the canonical protocol payloads:
+  `neo_builder::TransactionAttribute` is now a direct `pub use` of
+  `neo3_protocol::payloads::TransactionAttribute`, joined by the payload
+  types `Conflicts`, `NotValidBefore`, `NotaryAssisted` and `OracleResponse`
+  (also re-exported from `neo_builder`). The SDK enum's struct variants
+  became canonical typed payloads (`NotValidBefore(h)`, `Conflicts(c)`,
+  `NotaryAssisted(nk)` instead of `NotValidBefore { height }`,
+  `Conflicts { hash }`, `NotaryAssisted { n }`), the SDK `OracleResponse`
+  DTO was deleted in favor of the canonical `{ id, code, result: Vec<u8> }`
+  (base64 string becomes raw bytes; field `response_code` is now `code`),
+  and the SDK encoder helpers and typed accessors moved to the new
+  `TransactionAttributeExt` extension trait (`try_size`, `try_encode`,
+  `try_to_bytes`, `to_bytes`, `from_bytes`, `try_to_json`, `to_json`,
+  `get_height`, `get_hash`) alongside a facade `NeoSerializable` impl that
+  delegates to the canonical wire codec. Wire corrections that align the
+  SDK with the node: `Conflicts` hashes were serialized byte-reversed
+  (big-endian `H256` bytes) and now use the node's little-endian `UInt256`
+  wire form; attribute JSON (`to_json`) now emits the node form with
+  `nkeys` (previously `n`); canonical size validation (oracle `result`
+  bounded by `u16::MAX`) replaces the SDK base64-string validation, and
+  canonical constructors (`high_priority`, `oracle_response`,
+  `not_valid_before`) need no trait import. RPC JSON DTOs
+  (`TransactionAttributeEnum` and the transaction response types) are
+  unchanged; the unused `TransactionResult` DTO dropped its `Hash` derive;
+  `Transaction` and `TransactionBuilder` hash attributes through their
+  canonical binary encodings.
 - **Breaking**: wave 8 of the node-convergence campaign flips
   `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
   `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`

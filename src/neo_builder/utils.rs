@@ -133,8 +133,12 @@ impl VecValueExtension for Vec<TransactionSigner> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{builder::WitnessScope, neo_crypto::KeyPair};
-	use primitive_types::{H160, H256};
+	use crate::{
+		builder::{Conflicts, WitnessScope},
+		neo_crypto::KeyPair,
+	};
+	use neo3_primitives::UInt256;
+	use primitive_types::H160;
 	use serde::{Serializer, ser::Error as _};
 
 	struct AlwaysFails;
@@ -177,7 +181,7 @@ mod tests {
 
 	#[test]
 	fn test_transaction_attribute_to_value_is_structured_json() {
-		let attribute = TransactionAttribute::Conflicts { hash: H256::zero() };
+		let attribute = TransactionAttribute::Conflicts(Conflicts::new(UInt256::default()));
 
 		assert_eq!(attribute.to_value(), serde_json::to_value(&attribute).unwrap());
 	}

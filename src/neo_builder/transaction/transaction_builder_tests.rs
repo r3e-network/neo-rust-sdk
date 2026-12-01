@@ -17,9 +17,9 @@ mod tests {
 	use crate::{
 		ContractParameter, InvocationResult,
 		builder::{
-			AccountSigner, BuilderError, ContractSigner, ScriptBuilder, ScriptBuilderExt, Signer,
-			TransactionAttribute, TransactionBuilder, TransactionError, Witness, WitnessExt,
-			init_logger,
+			AccountSigner, BuilderError, Conflicts, ContractSigner, ScriptBuilder,
+			ScriptBuilderExt, Signer, TransactionAttribute, TransactionAttributeExt,
+			TransactionBuilder, TransactionError, Witness, WitnessExt, init_logger,
 		},
 		config::{NeoConstants, TestConstants},
 		crypto::{KeyPair, Secp256r1PrivateKey},
@@ -36,6 +36,7 @@ mod tests {
 		builder::VerificationScript,
 		config::{NEOCONFIG, NeoConfig},
 	};
+	use neo3_primitives::UInt256;
 	use num_bigint::BigInt;
 	use primitive_types::{H160, H256};
 	use serde_json::json;
@@ -43,6 +44,16 @@ mod tests {
 	use tokio::sync::{Mutex, OnceCell};
 	use tracing::debug;
 	use tracing::info;
+
+	/// Builds a canonical `Conflicts` attribute payload from a 0x-prefixed hash.
+	fn conflicts_hash(hash: &str) -> Conflicts {
+		Conflicts::new(UInt256::parse(hash).unwrap())
+	}
+
+	/// Parses a 0x-prefixed hash for `Conflicts` hash comparisons.
+	fn uint256_hash(hash: &str) -> UInt256 {
+		UInt256::parse(hash).unwrap()
+	}
 
 	lazy_static! {
 		pub static ref ACCOUNT1: Account = Account::from_key_pair(
@@ -705,14 +716,14 @@ mod tests {
 		};
 		let mut tb = TransactionBuilder::with_client(&client);
 		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::NotValidBefore { height: 200 }])
+			.add_attributes(vec![TransactionAttribute::not_valid_before(200)])
 			.unwrap()
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
 
 		let tx = tb.get_unsigned_tx().await.unwrap();
 		let attribute = tx.attributes().get(0).unwrap();
 		assert!(
-			matches!(attribute, TransactionAttribute::NotValidBefore { .. }),
+			matches!(attribute, TransactionAttribute::NotValidBefore(_)),
 			"The attribute type is not NotValidBefore as expected"
 		);
 		assert_eq!(attribute.get_height().unwrap(), &200);
@@ -746,10 +757,10 @@ mod tests {
 		};
 		let mut tb = TransactionBuilder::with_client(&client);
 		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::NotValidBefore { height: 200 }]);
+			.add_attributes(vec![TransactionAttribute::not_valid_before(200)]);
 
 		assert_eq!(
-			tb.add_attributes(vec![TransactionAttribute::NotValidBefore { height: 200 }]),
+			tb.add_attributes(vec![TransactionAttribute::not_valid_before(200)]),
 			Err(TransactionError::TransactionConfiguration(
 				"A transaction can only have one NotValidBefore attribute.".to_string(),
 			))
@@ -785,12 +796,9 @@ mod tests {
 		};
 		let mut tb = TransactionBuilder::with_client(&client);
 		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::Conflicts {
-				hash: H256::from_str(
-					"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
-				)
-				.unwrap(),
-			}])
+			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
+				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
+			))])
 			.unwrap()
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
 
@@ -798,13 +806,12 @@ mod tests {
 		assert_eq!(tx.attributes().len(), 1);
 		let attribute = tx.attributes().get(0).unwrap();
 		assert!(
-			matches!(attribute, TransactionAttribute::Conflicts { .. }),
+			matches!(attribute, TransactionAttribute::Conflicts(_)),
 			"The attribute type is not Conflicts as expected"
 		);
 		assert_eq!(
 			attribute.get_hash().unwrap(),
-			&H256::from_str("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c")
-				.unwrap()
+			&uint256_hash("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",)
 		);
 	}
 
@@ -837,19 +844,13 @@ mod tests {
 		};
 		let mut tb = TransactionBuilder::with_client(&client);
 		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::Conflicts {
-				hash: H256::from_str(
-					"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
-				)
-				.unwrap(),
-			}])
+			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
+				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
+			))])
 			.unwrap()
-			.add_attributes(vec![TransactionAttribute::Conflicts {
-				hash: H256::from_str(
-					"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321d",
-				)
-				.unwrap(),
-			}])
+			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
+				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321d",
+			))])
 			.unwrap()
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
 
@@ -858,24 +859,22 @@ mod tests {
 		let attribute0 = tx.attributes().get(0).unwrap();
 
 		assert!(
-			matches!(attribute0, TransactionAttribute::Conflicts { .. }),
+			matches!(attribute0, TransactionAttribute::Conflicts(_)),
 			"The attribute type is not Conflicts as expected"
 		);
 		assert_eq!(
 			attribute0.get_hash().unwrap(),
-			&H256::from_str("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c")
-				.unwrap()
+			&uint256_hash("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",)
 		);
 
 		let attribute1 = tx.attributes().get(1).unwrap();
 		assert!(
-			matches!(attribute1, TransactionAttribute::Conflicts { .. }),
+			matches!(attribute1, TransactionAttribute::Conflicts(_)),
 			"The attribute type is not Conflicts as expected"
 		);
 		assert_eq!(
 			attribute1.get_hash().unwrap(),
-			&H256::from_str("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321d")
-				.unwrap()
+			&uint256_hash("0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321d",)
 		);
 	}
 
@@ -889,20 +888,14 @@ mod tests {
 		};
 		let mut tb = TransactionBuilder::with_client(&client);
 		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::Conflicts {
-				hash: H256::from_str(
-					"fe26f525c17b58f63a4d106fba973ec34cc99bfe2501c9f672cc145b483e398b",
-				)
-				.unwrap(),
-			}])
+			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
+				"fe26f525c17b58f63a4d106fba973ec34cc99bfe2501c9f672cc145b483e398b",
+			))])
 			.unwrap();
 
-		let result = tb.add_attributes(vec![TransactionAttribute::Conflicts {
-			hash: H256::from_str(
-				"fe26f525c17b58f63a4d106fba973ec34cc99bfe2501c9f672cc145b483e398b",
-			)
-			.unwrap(),
-		}]);
+		let result = tb.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
+			"fe26f525c17b58f63a4d106fba973ec34cc99bfe2501c9f672cc145b483e398b",
+		))]);
 
 		assert!(matches!(result, Err(TransactionError::TransactionConfiguration(_))));
 		if let Err(TransactionError::TransactionConfiguration(msg)) = result {
@@ -913,10 +906,10 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_attributes_compare_not_valid_before_attributes() {
-		let attr1 = TransactionAttribute::NotValidBefore { height: 147 };
-		let attr2 = TransactionAttribute::NotValidBefore { height: 1 };
+		let attr1 = TransactionAttribute::not_valid_before(147);
+		let attr2 = TransactionAttribute::not_valid_before(1);
 		assert_ne!(attr1, attr2);
-		assert_eq!(attr1, TransactionAttribute::NotValidBefore { height: 147 });
+		assert_eq!(attr1, TransactionAttribute::not_valid_before(147));
 	}
 
 	#[tokio::test]
@@ -2507,17 +2500,17 @@ mod tests {
 			.unwrap()
 			.valid_until_block(1000)
 			.unwrap();
-		tb.add_attributes(vec![TransactionAttribute::OracleResponse(OracleResponse {
-			id: 7,
-			response_code: OracleResponseCode::Success,
-			result: "not-valid-base64".to_string(),
-		})])
+		tb.add_attributes(vec![TransactionAttribute::OracleResponse(OracleResponse::new(
+			7,
+			OracleResponseCode::Success,
+			vec![0_u8; u16::MAX as usize + 1],
+		))])
 		.unwrap();
 
 		let result = tb.get_unsigned_tx().await;
 		assert!(matches!(result, Err(TransactionError::TransactionConfiguration(_))));
 		if let Err(TransactionError::TransactionConfiguration(message)) = result {
-			assert!(message.contains("OracleResponse.result must be valid base64"));
+			assert!(message.contains("exceeds maximum length"));
 		}
 	}
 

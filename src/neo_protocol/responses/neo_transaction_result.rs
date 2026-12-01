@@ -9,7 +9,9 @@ use primitive_types::{H160, H256};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
-#[derive(Serialize, Deserialize, Hash, Clone, Debug)]
+// The canonical `TransactionAttribute` does not implement `Hash`, so this
+// result DTO derives `Hash`-free equality only.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TransactionResult {
 	#[serde(serialize_with = "serialize_h256")]
 	#[serde(deserialize_with = "deserialize_h256")]

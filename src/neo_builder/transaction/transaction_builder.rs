@@ -63,8 +63,9 @@ use crate::neo_types::{Bytes, ContractParameter, InvocationResult, ScriptHash};
 use crate::neo_builder::{
 	BuilderError,
 	transaction::{
-		Signer, SignerType, Transaction, TransactionAttribute, TransactionError,
-		VerificationScript, Witness, WitnessExt, WitnessScope,
+		NotValidBefore, Signer, SignerType, Transaction, TransactionAttribute,
+		TransactionAttributeExt, TransactionError, VerificationScript, Witness, WitnessExt,
+		WitnessScope,
 	},
 };
 
@@ -170,7 +171,11 @@ impl<'a, P: JsonRpcProvider + 'static> Hash for TransactionBuilder<'a, P> {
 		self.signers.hash(state);
 		self.additional_network_fee.hash(state);
 		self.additional_system_fee.hash(state);
-		self.attributes.hash(state);
+		// The canonical `TransactionAttribute` does not implement `Hash`;
+		// hashing its canonical binary encoding is content-equivalent.
+		for attribute in &self.attributes {
+			attribute.try_to_bytes().unwrap_or_default().hash(state);
+		}
 		self.script.hash(state);
 		self.allows_transmission_on_fault.hash(state);
 	}
@@ -1181,7 +1186,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// let high_priority_attr = TransactionAttribute::HighPriority;
 	///
 	/// // Add a not-valid-before attribute
-	/// let not_valid_before_attr = TransactionAttribute::NotValidBefore { height: 1000 };
+	/// let not_valid_before_attr = TransactionAttribute::not_valid_before(1000);
 	///
 	/// tx_builder.add_attributes(vec![high_priority_attr, not_valid_before_attr]).unwrap();
 	/// ```
@@ -1198,10 +1203,10 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 				TransactionAttribute::HighPriority => {
 					self.add_high_priority_attribute(attr)?;
 				},
-				TransactionAttribute::NotValidBefore { height: _ } => {
+				TransactionAttribute::NotValidBefore(_) => {
 					self.add_not_valid_before_attribute(attr)?;
 				},
-				TransactionAttribute::Conflicts { hash: _ } => {
+				TransactionAttribute::Conflicts(_) => {
 					self.add_conflicts_attribute(attr)?;
 				},
 				// TransactionAttribute::OracleResponse(oracle_response) => {
@@ -1234,7 +1239,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		&mut self,
 		attr: TransactionAttribute,
 	) -> Result<(), TransactionError> {
-		if self.has_attribute_of_type(TransactionAttribute::NotValidBefore { height: 0 }) {
+		if self.has_attribute_of_type(TransactionAttribute::NotValidBefore(NotValidBefore::new(0)))
+		{
 			return Err(TransactionError::TransactionConfiguration(
 				"A transaction can only have one NotValidBefore attribute.".to_string(),
 			));
@@ -1270,10 +1276,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		self.attributes.iter().any(|attr| {
 			matches!(
 				(attr, &attr_type),
-				(
-					TransactionAttribute::NotValidBefore { .. },
-					TransactionAttribute::NotValidBefore { .. },
-				) | (TransactionAttribute::HighPriority, TransactionAttribute::HighPriority)
+				(TransactionAttribute::NotValidBefore(_), TransactionAttribute::NotValidBefore(_),)
+					| (TransactionAttribute::HighPriority, TransactionAttribute::HighPriority)
 			)
 		})
 	}
