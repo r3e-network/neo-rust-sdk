@@ -4165,7 +4165,6 @@ dependencies = [
 [[package]]
 name = "neo-crypto"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "base64 0.22.1",
  "bitvec",
@@ -4205,7 +4204,6 @@ dependencies = [
 [[package]]
 name = "neo-io"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "bincode",
  "bytes",
@@ -4224,7 +4222,6 @@ dependencies = [
 [[package]]
 name = "neo-json"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "hashbrown 0.14.5",
  "indexmap 2.8.0",
@@ -4236,7 +4233,6 @@ dependencies = [
 [[package]]
 name = "neo-primitives"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "bitflags 2.13.1",
  "bs58",
@@ -4258,7 +4254,6 @@ dependencies = [
 [[package]]
 name = "neo-protocol"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "neo-crypto",
  "neo-io",
@@ -4275,7 +4270,6 @@ dependencies = [
 [[package]]
 name = "neo-smart-contract"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "dashmap",
  "indexmap 2.8.0",
@@ -4297,7 +4291,6 @@ dependencies = [
 [[package]]
 name = "neo-storage"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "fastbloom",
  "hashbrown 0.14.5",
@@ -4316,7 +4309,6 @@ dependencies = [
 [[package]]
 name = "neo-vm"
 version = "0.23.0"
-source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
 dependencies = [
  "bitflags 2.13.1",
  "neo-crypto",

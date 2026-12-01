@@ -23,18 +23,8 @@ use std::{
 };
 use strum_macros::{Display, EnumString};
 
-#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Clone)]
-pub struct ContractParameter2 {
-	pub name: String,
-	#[serde(rename = "type")]
-	pub typ: ContractParameterType,
-}
-
-impl ContractParameter2 {
-	pub fn new(name: String, typ: ContractParameterType) -> Self {
-		Self { name, typ }
-	}
-}
+// `ContractParameter2` (the ABI parameter definition) now re-exports the
+// canonical `ContractParameterDefinition`; see `contract_manifest.rs`.
 
 #[derive(Debug, PartialEq, Eq, Hash, Serialize, Clone, Getters)]
 pub struct ContractParameter {

@@ -1256,6 +1256,7 @@ where
 mod tests {
 	use super::*;
 	use crate::{
+		ContractManifestExt,
 		neo_builder::{
 			AccountSigner, OracleResponse, OracleResponseCode, TransactionAttribute, WitnessScope,
 		},
@@ -1336,7 +1337,11 @@ mod tests {
 		nef.compiler = "x".repeat(65);
 
 		let err = client
-			.create_contract_deployment_transaction(nef, ContractManifest::default(), vec![])
+			.create_contract_deployment_transaction(
+				nef,
+				ContractManifest::default_manifest(),
+				vec![],
+			)
 			.await
 			.unwrap_err();
 		assert_parse_error(err, "NEF");
@@ -1354,7 +1359,7 @@ mod tests {
 			.create_contract_update_transaction(
 				H160::zero(),
 				nef,
-				ContractManifest::default(),
+				ContractManifest::default_manifest(),
 				vec![],
 			)
 			.await

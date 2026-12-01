@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 21 of the node-convergence campaign flips the SDK's
+  contract-manifest family to the canonical node types: the SDK-owned
+  `ContractManifest`/`ContractAbi`/`ContractGroup`/`ContractPermission`/
+  `ContractPermissionDescriptor`/`ContractMethodDescriptor`/
+  `ContractParameterDefinition`/`ContractEventDescriptor`/`WildcardContainer`
+  structs were deleted and are now direct `pub use` re-exports of the
+  `neo3_smart_contract` canonical types (compat aliases kept:
+  `ContractABI`, `ContractEvent`, `ContractMethod`, `ContractParameter2`;
+  `WildcardContainer` is the canonical `WildCardContainer`). Behavior
+  follows the node/C# master exactly: `ContractGroup` serializes its
+  signature as the Base64 `"signature"` key (the preview-era `"sig"` key is
+  gone), `trusts` is a `WildCardContainer<ContractPermissionDescriptor>`.
+  The SDK-domain API moved to the new `ContractManifestExt` extension trait:
+  `parse_lossy` (backfills a missing `"name"`/`"abi"` before canonical
+  parsing for tolerance), `default_manifest` (replaces the removed
+  `Default` — `name`/`abi` are required fields), and the
+  supported-standard/permission/trust getters with the legacy error
+  messages. `ContractManifest::name` is now a required `String` (was
+  `Option<String>`): a missing/empty name is `""`, `try_name` rejects it
+  with `InvalidResponse("Contract manifest is missing name")` so `name()`
+  still falls back to the script hash, and `deploy_contract` keeps its
+  missing-name validation. Node-side enabler (r3e-network/neo-rs
+  `34498718e`): `Hash` across the manifest family (manual impls for
+  `ContractManifest`/`ContractAbi` skip the non-Hash JSON/cache fields) so
+  SDK `ContractState`/`ExpressContractState` keep deriving `Hash`.
 - **Breaking**: wave 9 of the node-convergence campaign flips the SDK's
   `Secp256r1PublicKey` to the canonical node type: it is now a direct
   `pub use` of `neo3_crypto::ECPoint` (alias preserved for call sites), with

@@ -1133,7 +1133,9 @@ impl Neo {
 		use crate::neo_builder::{
 			AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
 		};
-		use crate::neo_types::{ContractManifest, NefFile, NefFileExt, ScriptHashExtension};
+		use crate::neo_types::{
+			ContractManifest, ContractManifestExt, NefFile, NefFileExt, ScriptHashExtension,
+		};
 		use crate::neo_wallets::WalletTrait;
 
 		let max_attempts = self.config.retries.saturating_add(1);
@@ -1150,8 +1152,10 @@ impl Neo {
 		})?;
 
 		let manifest_bytes = manifest.as_bytes().to_vec();
+		// Tolerant parse: `name`/`abi` are backfilled when a trimmed manifest
+		// omits them (the canonical model requires both, matching C#).
 		let manifest_struct: ContractManifest =
-			serde_json::from_str(&manifest).map_err(|e| NeoError::Validation {
+			ContractManifest::parse_lossy(&manifest).map_err(|e| NeoError::Validation {
 				message: format!("Invalid manifest JSON: {}", e),
 				field: "manifest".to_string(),
 				value: None,
@@ -1160,14 +1164,17 @@ impl Neo {
 					.suggest("Provide the full contract manifest"),
 			})?;
 
-		let contract_name = manifest_struct.name.clone().ok_or_else(|| NeoError::Validation {
-			message: "Manifest is missing contract name".to_string(),
-			field: "manifest.name".to_string(),
-			value: None,
-			recovery: ErrorRecovery::new()
-				.suggest("Include a `name` field in the manifest")
-				.suggest("Check your contract compiler output"),
-		})?;
+		let contract_name = manifest_struct.name;
+		if contract_name.is_empty() {
+			return Err(NeoError::Validation {
+				message: "Manifest is missing contract name".to_string(),
+				field: "manifest.name".to_string(),
+				value: None,
+				recovery: ErrorRecovery::new()
+					.suggest("Include a `name` field in the manifest")
+					.suggest("Check your contract compiler output"),
+			});
+		}
 
 		// The canonical `NefFile` stores the checksum as a `u32` value; the
 		// legacy SDK kept 4 little-endian bytes and byte-reversed them here.

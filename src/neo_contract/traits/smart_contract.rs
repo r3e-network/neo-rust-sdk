@@ -12,7 +12,8 @@ use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, NeoIterator},
 	neo_types::{
-		Bytes, ContractManifest, ContractParameter, InvocationResult, OpCode, ScriptHash, StackItem,
+		Bytes, ContractManifest, ContractManifestExt, ContractParameter, InvocationResult, OpCode,
+		ScriptHash, StackItem,
 	},
 };
 
@@ -25,9 +26,13 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 	type P: JsonRpcProvider;
 
 	async fn try_name(&self) -> Result<String, ContractError> {
-		self.try_get_manifest().await?.name.ok_or_else(|| {
-			ContractError::InvalidResponse("Contract manifest is missing name".to_string())
-		})
+		let name = self.try_get_manifest().await?.name;
+		if name.is_empty() {
+			return Err(ContractError::InvalidResponse(
+				"Contract manifest is missing name".to_string(),
+			));
+		}
+		Ok(name)
 	}
 
 	async fn name(&self) -> String {
@@ -329,7 +334,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 	async fn get_manifest(&self) -> ContractManifest {
 		self.try_get_manifest().await.unwrap_or_else(|err| {
 			tracing::warn!(error = %err, "Failed to fetch contract manifest; returning default");
-			ContractManifest::default()
+			ContractManifest::default_manifest()
 		})
 	}
 }
@@ -340,11 +345,12 @@ mod tests {
 	use crate::{
 		neo_clients::{MockProvider, RpcClient},
 		neo_contract::ContractError,
-		neo_types::{ContractManifest, ContractNef, ContractState},
+		neo_types::{ContractAbi, ContractManifest, ContractNef, ContractState, WildCardContainer},
 	};
 	use async_trait::async_trait;
 	use primitive_types::H160;
 	use serde_json::json;
+	use std::collections::HashMap;
 
 	#[derive(Clone)]
 	struct TestContract {
@@ -376,16 +382,16 @@ mod tests {
 	}
 
 	fn test_manifest(name: &str) -> ContractManifest {
-		ContractManifest::new(
-			Some(name.to_string()),
-			vec![],
-			None,
-			vec![],
-			None,
-			vec![],
-			vec![],
-			None,
-		)
+		ContractManifest {
+			name: name.to_string(),
+			groups: vec![],
+			features: HashMap::new(),
+			supported_standards: vec![],
+			abi: ContractAbi::default(),
+			permissions: vec![],
+			trusts: WildCardContainer::default(),
+			extra: None,
+		}
 	}
 
 	fn test_contract_state(hash: H160, manifest: ContractManifest) -> ContractState {
@@ -416,7 +422,7 @@ mod tests {
 		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
 
 		let fetched = contract.try_get_manifest().await.unwrap();
-		assert_eq!(fetched.name.as_deref(), Some("TestContract"));
+		assert_eq!(fetched.name, "TestContract");
 	}
 
 	#[tokio::test]
@@ -444,7 +450,7 @@ mod tests {
 			json!([hash.to_hex()]),
 			serde_json::to_value(test_contract_state(
 				hash,
-				ContractManifest { name: None, ..manifest },
+				ContractManifest { name: String::new(), ..manifest },
 			))
 			.unwrap(),
 		);
@@ -464,7 +470,8 @@ mod tests {
 		provider.push_result_with_params(
 			"getcontractstate",
 			json!([hash.to_hex()]),
-			serde_json::to_value(test_contract_state(hash, ContractManifest::default())).unwrap(),
+			serde_json::to_value(test_contract_state(hash, ContractManifest::default_manifest()))
+				.unwrap(),
 		);
 		let contract = TestContract::with_provider(hash, RpcClient::new(provider));
 
@@ -474,7 +481,7 @@ mod tests {
 	#[tokio::test]
 	async fn test_get_manifest_returns_default_without_provider() {
 		let contract = TestContract::without_provider(H160::repeat_byte(0x44));
-		assert_eq!(contract.get_manifest().await.name, None);
+		assert!(contract.get_manifest().await.name.is_empty());
 	}
 
 	#[tokio::test]

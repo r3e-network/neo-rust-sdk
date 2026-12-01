@@ -338,3 +338,16 @@ opt-level = 1
 
 [profile.test.package."*"]
 opt-level = 3
+
+# Development bridge: consume the local neo-rs workspace instead of the git
+# tag. Required while convergence waves need node-side changes that are not
+# published as a tag yet (e.g. Hash impls on the contract-manifest family).
+# Remove this section (or re-point at a fresh tag) before publishing.
+[patch."https://github.com/r3e-network/neo-rs"]
+neo-primitives = { path = "../neo-rs/neo-primitives" }
+neo-io = { path = "../neo-rs/neo-io" }
+neo-json = { path = "../neo-rs/neo-json" }
+neo-crypto = { path = "../neo-rs/neo-crypto" }
+neo-vm = { path = "../neo-rs/neo-vm" }
+neo-protocol = { path = "../neo-rs/neo-protocol" }
+neo-smart-contract = { path = "../neo-rs/neo-smart-contract" }

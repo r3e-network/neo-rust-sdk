@@ -1,7 +1,7 @@
 use crate::{
 	neo_builder::Signer,
 	neo_protocol::AccountTrait,
-	neo_types::{AddressExtension, ContractABI},
+	neo_types::{AddressExtension, ContractAbi, WildCardContainer},
 	prelude::*,
 };
 use std::{collections::HashMap, str::FromStr};
@@ -48,13 +48,13 @@ mod tests {
 	/// Creates a proper contract manifest for testing
 	fn create_test_manifest() -> ContractManifest {
 		ContractManifest {
-			name: Some("TestContract".to_string()),
+			name: "TestContract".to_string(),
 			groups: vec![],
 			features: HashMap::new(),
 			supported_standards: vec![],
-			abi: Some(ContractABI { methods: vec![], events: vec![] }),
+			abi: ContractAbi::default(),
 			permissions: vec![],
-			trusts: vec![],
+			trusts: WildCardContainer::default(),
 			extra: None,
 		}
 	}
@@ -92,7 +92,7 @@ mod tests {
 		// Current test validates component creation and API structure
 
 		// Verify we can create the necessary components
-		assert!(manifest.name.is_some());
+		assert!(!manifest.name.is_empty());
 		// Check the account format (H160 displays in short format by default)
 		let account_str = format!("0x{:x}", account);
 		assert_eq!(account_str, "0x0000000000000000000000000000000000000000");
@@ -122,7 +122,7 @@ mod tests {
 		// Professional test validates that the basic components can be created
 
 		// Verify we can create the necessary components for update
-		assert!(manifest.name.is_some());
+		assert!(!manifest.name.is_empty());
 		// Check the contract hash format (H160 displays in short format by default)
 		let hash_str = format!("0x{:x}", contract_hash);
 		assert_eq!(hash_str, "0x0000000000000000000000000000000000000000");
@@ -203,11 +203,9 @@ mod tests {
 		let manifest = create_test_manifest();
 
 		// Verify the manifest structure
-		assert_eq!(manifest.name, Some("TestContract".to_string()));
+		assert_eq!(manifest.name, "TestContract");
 		assert!(manifest.groups.is_empty());
-		if let Some(abi) = manifest.abi {
-			assert!(abi.methods.is_empty());
-		}
+		assert!(manifest.abi.methods.is_empty());
 	}
 
 	#[test]
