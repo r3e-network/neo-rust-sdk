@@ -279,3 +279,43 @@ impl NeoSerializable for TransactionSigner {
 		})
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::neo_types::ScriptHashExtension;
+	use serde_json::json;
+
+	// NeoToken's native contract hash, as the node prints it.
+	const NEO_TOKEN: &str = "0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5";
+
+	#[test]
+	fn json_account_is_the_node_display_form() {
+		// The node parses `account` as a `UInt160` display string; a derived hash
+		// (here a key pair's script hash, read from a display text) must travel as
+		// that same text, never byte-swapped.
+		let account = H160::from_hex(NEO_TOKEN).unwrap();
+		let signer = TransactionSigner::new(account, WitnessScope::CALLED_BY_ENTRY).unwrap();
+		let wire = serde_json::to_value(&signer).unwrap();
+		assert_eq!(wire["account"], json!(NEO_TOKEN));
+		assert_eq!(wire["account"], json!(uint160_from_script_hash(&account).to_string()));
+
+		let allowed = H160::from_hex("0x23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap();
+		let scoped = TransactionSigner::new_full(
+			account,
+			WitnessScope::CUSTOM_CONTRACTS,
+			vec![allowed],
+			vec![],
+			vec![],
+		)
+		.unwrap();
+		let wire = serde_json::to_value(&scoped).unwrap();
+		// `allowedcontracts` is bare hex of the same display digits.
+		assert_eq!(wire["allowedcontracts"], json!([allowed.to_hex()]));
+
+		// The JSON form and the canonical payload name the same account.
+		let back: TransactionSigner = serde_json::from_value(wire).unwrap();
+		assert_eq!(back, scoped);
+		assert_eq!(back.to_canonical().account.to_string(), NEO_TOKEN);
+	}
+}

@@ -5,57 +5,21 @@
 //! (C# `MaxSubitems` (16) / `MaxNestingDepth` (3), `UInt160` in wire
 //! (little-endian) order and fixed 33-byte compressed ECPoint groups) are
 //! the canonical `neo-io` codec. This module only bridges that codec to the
-//! SDK `Encoder`/`Decoder` layer and hosts the SDK-side hash/conversion
-//! helpers.
+//! SDK `Encoder`/`Decoder` layer. The `H160`/`H256` to `UInt160`/`UInt256`
+//! conversions live with the script-hash type in `neo3::neo_types` and are
+//! re-exported here for the builder paths that use them.
+
+pub use crate::neo_types::{
+	h256_from_uint256, script_hash_from_uint160, uint160_from_script_hash, uint256_from_h256,
+};
 
 use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
 use neo3_io::{BinaryWriter, MemoryReader, Serializable};
-use neo3_primitives::{UInt160, UInt256, WitnessCondition, WitnessRule};
-use primitive_types::{H160, H256};
+use neo3_primitives::{WitnessCondition, WitnessRule};
 use std::hash::{Hash, Hasher};
-
-/// Converts the SDK big-endian [`H160`] into the canonical [`UInt160`]
-/// representing the same script hash.
-///
-/// The SDK stores `H160` in big-endian display order while the canonical
-/// `UInt160` stores the little-endian wire form, so the bytes are reversed.
-#[must_use]
-pub fn uint160_from_script_hash(hash: &H160) -> UInt160 {
-	let mut wire = *hash.as_fixed_bytes();
-	wire.reverse();
-	UInt160::from(wire)
-}
-
-/// Converts a canonical [`UInt160`] into the SDK big-endian [`H160`]
-/// representing the same script hash (the inverse of
-/// [`uint160_from_script_hash`]).
-#[must_use]
-pub fn script_hash_from_uint160(hash: &UInt160) -> H160 {
-	let mut display = hash.to_array();
-	display.reverse();
-	H160(display)
-}
-
-/// Converts the SDK big-endian [`H256`] into the canonical [`UInt256`]
-/// representing the same hash (little-endian wire form).
-#[must_use]
-pub fn uint256_from_h256(hash: &H256) -> UInt256 {
-	let mut wire = *hash.as_fixed_bytes();
-	wire.reverse();
-	UInt256::from(wire)
-}
-
-/// Converts a canonical [`UInt256`] into the SDK big-endian [`H256`]
-/// representing the same hash (the inverse of [`uint256_from_h256`]).
-#[must_use]
-pub fn h256_from_uint256(hash: &UInt256) -> H256 {
-	let mut display = hash.to_array();
-	display.reverse();
-	H256(display)
-}
 
 /// Hashes witness rules through their canonical binary encoding, so SDK
 /// containers can hash rules without requiring `Hash` on the node-owned
@@ -167,7 +131,7 @@ mod tests {
 		crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 		neo_types::ScriptHashExtension,
 	};
-	use neo3_primitives::WitnessRuleAction;
+	use neo3_primitives::{UInt160, WitnessRuleAction};
 	use primitive_types::H160;
 
 	/// Size of a compressed ECPoint group on the wire (canonical

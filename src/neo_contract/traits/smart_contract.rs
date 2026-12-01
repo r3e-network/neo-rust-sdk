@@ -192,18 +192,9 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 
-		let bytes = item
-			.as_bytes()
-			.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))?;
-
-		if bytes.len() != 20 {
-			return Err(ContractError::InvalidResponse(format!(
-				"Expected 20 bytes for ScriptHash, got {}",
-				bytes.len()
-			)));
-		}
-
-		Ok(H160::from_slice(bytes))
+		// The VM returns the hash as the node's little-endian `UInt160` bytes.
+		item.as_hash160()
+			.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))
 	}
 
 	async fn call_function_returning_iterator<U>(
@@ -320,7 +311,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		let mut script = ScriptBuilder::new();
 		script
 			.op_code(&[OpCode::ABORT])
-			.push_data(sender.to_vec())
+			.push_data(sender.to_le_vec())
 			.push_integer(BigInt::from(nef_checksum))
 			.push_data(contract_name.as_bytes().to_vec());
 

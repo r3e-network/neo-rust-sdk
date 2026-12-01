@@ -84,9 +84,15 @@ pub trait StackValueExt {
 	fn as_public_key(&self) -> Option<Secp256r1PublicKey>;
 
 	/// Returns the `H160` of a 20-byte `ByteString` or `Buffer`.
+	///
+	/// The VM carries a `UInt160` as its little-endian wire bytes; the result
+	/// holds the same hash in the SDK display order.
 	fn as_hash160(&self) -> Option<H160>;
 
 	/// Returns the `H256` of a 32-byte `ByteString` or `Buffer`.
+	///
+	/// The VM carries a `UInt256` as its little-endian wire bytes; the result
+	/// holds the same hash in the SDK display order.
 	fn as_hash256(&self) -> Option<H256>;
 
 	/// Returns the item count of an `Array` or `Struct`.
@@ -157,13 +163,7 @@ impl StackValueExt for StackValue {
 	}
 
 	fn as_address(&self) -> Option<Address> {
-		let bytes = self.as_bytes()?;
-		if bytes.len() != 20 {
-			return None;
-		}
-		let mut reversed = bytes.to_vec();
-		reversed.reverse();
-		Some(H160::from_slice(&reversed).to_address())
+		Some(self.as_hash160()?.to_address())
 	}
 
 	fn as_public_key(&self) -> Option<Secp256r1PublicKey> {
@@ -175,7 +175,9 @@ impl StackValueExt for StackValue {
 		if bytes.len() != 20 {
 			return None;
 		}
-		Some(H160::from_slice(bytes))
+		// The node writes a `UInt160` little-endian; the SDK stores the display
+		// order, the reverse.
+		Some(H160::from_slice(&bytes.iter().rev().copied().collect::<Vec<u8>>()))
 	}
 
 	fn as_hash256(&self) -> Option<H256> {
@@ -183,7 +185,7 @@ impl StackValueExt for StackValue {
 		if bytes.len() != 32 {
 			return None;
 		}
-		Some(H256::from_slice(bytes))
+		Some(H256::from_slice(&bytes.iter().rev().copied().collect::<Vec<u8>>()))
 	}
 
 	fn len(&self) -> Option<usize> {
@@ -235,6 +237,25 @@ mod tests {
 		assert_eq!(StackItem::Integer(5).as_hash160(), None);
 		assert_eq!(StackItem::Null.as_public_key(), None);
 		assert_eq!(StackItem::Integer(5).as_address(), None);
+	}
+
+	#[test]
+	fn hash_accessors_read_the_node_wire_order() {
+		// A UInt160 on the stack is little-endian; the SDK keeps the display order.
+		let display = "23ba2703c53263e8d6e522dc32203339dcd8eee9";
+		let mut wire = hex::decode(display).unwrap();
+		wire.reverse();
+		let item = StackItem::ByteString(wire.clone());
+		assert_eq!(item.as_hash160().map(|hash| hash.to_hex()), Some(display.to_string()));
+		let canonical = neo3_primitives::UInt160::from_bytes(&wire).unwrap();
+		assert_eq!(item.as_hash160().map(|hash| hash.to_address()), Some(canonical.to_address()));
+		// Same for a UInt256.
+		let mut wire256 = vec![0x01; 16];
+		wire256.extend_from_slice(&[0x02; 16]);
+		let hash256 = StackItem::Buffer(wire256.clone()).as_hash256().unwrap();
+		let mut expected = wire256;
+		expected.reverse();
+		assert_eq!(hash256.as_fixed_bytes(), expected.as_slice());
 	}
 
 	#[test]

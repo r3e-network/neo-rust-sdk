@@ -556,26 +556,24 @@ where
 	}
 }
 
-/// Deserializes a ScriptHash from a string.
-///
-/// Converts an address string to a ScriptHash using the Neo address parsing logic.
+/// Deserializes a ScriptHash from the `0x`-prefixed display text the node
+/// prints for a `UInt160`.
 ///
 /// # Errors
 ///
-/// Returns an error if the string is not a valid Neo address.
+/// Returns an error if the string is not hex or longer than 20 bytes.
 pub fn deserialize_script_hash<'de, D>(deserializer: D) -> Result<ScriptHash, D::Error>
 where
 	D: Deserializer<'de>,
 {
 	let s: String = Deserialize::deserialize(deserializer)?;
 	parse_address(&s).map_err(|e| {
-		serde::de::Error::custom(format!("Failed to parse address from string '{}': {}", s, e))
+		serde::de::Error::custom(format!("Failed to parse script hash from string '{}': {}", s, e))
 	})
 }
 
-/// Serializes a ScriptHash to a hex string.
-///
-/// The output is a hex string without the `0x` prefix.
+/// Serializes a ScriptHash to the `0x`-prefixed display text the node prints
+/// for a `UInt160`, the exact inverse of [`deserialize_script_hash`].
 ///
 /// ```rust
 /// use neo3::neo_types::serde_with_utils::{serialize_script_hash, deserialize_script_hash};
@@ -592,12 +590,9 @@ pub fn serialize_script_hash<S>(item: &ScriptHash, serializer: S) -> Result<S::O
 where
 	S: Serializer,
 {
-	// Output big-endian hex with 0x prefix (Neo display format)
-	// This matches what deserialize_script_hash/parse_address expects
-	let mut bytes = item.as_bytes().to_vec();
-	bytes.reverse();
-	let item_str = format!("0x{}", hex::encode(bytes));
-	serializer.serialize_str(&item_str)
+	// The stored order is the display order; the node reads the text back into
+	// the same UInt160.
+	serializer.serialize_str(&item.to_hex_big_endian())
 }
 
 pub fn deserialize_address_or_script_hash<'de, D>(

@@ -50,7 +50,8 @@ pub trait ScriptBuilderExt {
 	/// Appends a contract call operation to the script.
 	///
 	/// Pushes the parameters, the call flags, the method name, and the
-	/// contract hash, then emits `System.Contract.Call`.
+	/// contract hash (as the node's little-endian `UInt160` bytes), then emits
+	/// `System.Contract.Call`.
 	fn contract_call(
 		&mut self,
 		hash160: &H160,
@@ -171,7 +172,7 @@ impl ScriptBuilderExt for ScriptBuilder {
 				None => CallFlags::ALL.bits(),
 			}))
 			.push_data(method.as_bytes().to_vec())
-			.push_data(hash160.to_vec())
+			.push_data(hash160.to_le_vec())
 			.sys_call(InteropService::SystemContractCall))
 	}
 
@@ -305,7 +306,7 @@ impl ScriptBuilderExt for ScriptBuilder {
 	) -> Result<Bytes, BuilderError> {
 		let mut sb = ScriptBuilder::new();
 		sb.op_code(&[OpCode::ABORT])
-			.push_data(sender.to_vec())
+			.push_data(sender.to_le_vec())
 			.push_integer(BigInt::from(nef_checksum))
 			.push_data(name.as_bytes().to_vec());
 		Ok(sb.to_bytes())
@@ -514,6 +515,36 @@ mod tests {
 			.extend_from_slice(&hex::decode(&InteropService::SystemCryptoCheckSig.hash()).unwrap());
 
 		assert_eq!(script.to_vec(), expected);
+	}
+
+	#[test]
+	fn test_contract_call_pushes_the_hash_in_node_wire_order() {
+		// `System.Contract.Call` pops the contract hash as `UInt160` bytes, the
+		// node's little-endian form, however the hash reached the SDK (display
+		// text, address, derived script or stack item).
+		let hash = H160::from_hex("0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5").unwrap();
+		let mut builder = ScriptBuilder::new();
+		builder.contract_call(&hash, "symbol", &[], None).unwrap();
+		let script = builder.to_bytes();
+
+		let mut expected = vec![OpCode::NEWARRAY0 as u8];
+		// `CallFlags::ALL` is 15, which the canonical builder emits as `PUSH15`.
+		expected.push(OpCode::PUSH15 as u8);
+		expected.extend_from_slice(&[OpCode::PUSHDATA1 as u8, 6]);
+		expected.extend_from_slice(b"symbol");
+		expected.extend_from_slice(&[OpCode::PUSHDATA1 as u8, 20]);
+		expected.extend_from_slice(&hash.to_le_vec());
+		expected.push(OpCode::SYSCALL as u8);
+		expected
+			.extend_from_slice(&hex::decode(&InteropService::SystemContractCall.hash()).unwrap());
+		assert_eq!(script.to_vec(), expected);
+
+		// The pushed bytes parse back into the same `UInt160`.
+		let pushed = &script[script.len() - 25..script.len() - 5];
+		assert_eq!(
+			neo3_primitives::UInt160::from_bytes(pushed).unwrap().to_string(),
+			hash.to_hex_big_endian()
+		);
 	}
 
 	#[test]

@@ -562,7 +562,7 @@ impl<P: JsonRpcProvider> APITrait for RpcClient<P> {
 		script_builder
 			.push_data(manifest_json.as_bytes().to_vec())
 			.push_data(nef_bytes)
-			.push_data(contract_hash.to_vec())
+			.push_data(contract_hash.to_le_vec())
 			.sys_call(InteropService::SystemContractCall);
 
 		let mut builder = TransactionBuilder::new();

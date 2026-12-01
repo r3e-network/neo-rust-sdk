@@ -324,17 +324,10 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 			.get_first_stack_item()
 			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 
-		let bytes = stack_item
-			.as_bytes()
-			.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))?;
-		if bytes.len() != 20 {
-			return Err(ContractError::InvalidResponse(format!(
-				"Expected 20 bytes for ScriptHash, got {}",
-				bytes.len()
-			)));
-		}
-
-		Ok(H160::from_slice(bytes))
+		// The VM returns the hash as the node's little-endian `UInt160` bytes.
+		stack_item
+			.as_hash160()
+			.ok_or_else(|| ContractError::UnexpectedReturnType("ByteString".to_string()))
 	}
 }
 

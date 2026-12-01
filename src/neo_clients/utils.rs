@@ -93,10 +93,12 @@ pub fn serialize<T: serde::Serialize>(t: &T) -> serde_json::Value {
 	})
 }
 
-/// Convert a script to a script hash.
+/// Converts a script to its script hash.
+///
+/// Delegates to the canonical `UInt160::from_script`; the result holds the
+/// hash in the SDK display order.
 pub fn script_hash_from_script(script: &[u8]) -> ScriptHash {
-	let hash = script.sha256_ripemd160();
-	H160::from_slice(&hash)
+	ScriptHash::from_script(script)
 }
 
 /// Convert a public key to an address.

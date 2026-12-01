@@ -90,7 +90,10 @@ pub use path_or_string::*;
 pub use plugin_type::*;
 pub mod script_hash;
 pub use neo3_primitives::Hardfork;
-pub use script_hash::{ScriptHash, ScriptHashExtension};
+pub use script_hash::{
+	ScriptHash, ScriptHashExtension, h256_from_uint256, script_hash_from_uint160,
+	uint160_from_script_hash, uint256_from_h256,
+};
 pub use serde_with_utils::*;
 pub use stack_item::*;
 pub use syncing::*;

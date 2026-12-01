@@ -1,11 +1,57 @@
-use primitive_types::H160;
-
 use neo3_crypto::Base58;
 use neo3_primitives::base58_check;
+use neo3_primitives::{UInt160, UInt256};
+use primitive_types::{H160, H256};
 
 use crate::{config::DEFAULT_ADDRESS_VERSION, crypto::HashableForVec, neo_types::TypeError};
 
+/// The SDK script-hash type.
+///
+/// An `H160` always holds a script hash in big-endian display order: the byte
+/// order of the `0x…` text the node prints (`UInt160` `Display`). The node's
+/// `UInt160` holds the same value as little-endian wire bytes, so every crossing
+/// between the two goes through [`uint160_from_script_hash`] and
+/// [`script_hash_from_uint160`].
 pub type ScriptHash = H160;
+
+/// Converts the SDK [`ScriptHash`] into the canonical [`UInt160`] representing
+/// the same script hash.
+///
+/// The canonical `UInt160` stores the little-endian wire form, the reverse of
+/// the display order held by `H160`.
+#[must_use]
+pub fn uint160_from_script_hash(hash: &H160) -> UInt160 {
+	let mut wire = *hash.as_fixed_bytes();
+	wire.reverse();
+	UInt160::from(wire)
+}
+
+/// Converts a canonical [`UInt160`] into the SDK [`ScriptHash`] representing
+/// the same script hash (the inverse of [`uint160_from_script_hash`]).
+#[must_use]
+pub fn script_hash_from_uint160(hash: &UInt160) -> H160 {
+	let mut display = hash.to_array();
+	display.reverse();
+	H160(display)
+}
+
+/// Converts the SDK [`H256`] into the canonical [`UInt256`] representing the
+/// same hash (little-endian wire form).
+#[must_use]
+pub fn uint256_from_h256(hash: &H256) -> UInt256 {
+	let mut wire = *hash.as_fixed_bytes();
+	wire.reverse();
+	UInt256::from(wire)
+}
+
+/// Converts a canonical [`UInt256`] into the SDK [`H256`] representing the
+/// same hash (the inverse of [`uint256_from_h256`]).
+#[must_use]
+pub fn h256_from_uint256(hash: &UInt256) -> H256 {
+	let mut display = hash.to_array();
+	display.reverse();
+	H256(display)
+}
 
 /// Trait that provides additional methods for types related to `ScriptHash`.
 pub trait ScriptHashExtension
@@ -28,6 +74,9 @@ where
 
 	/// Creates an instance from a hex string.
 	///
+	/// The text is the display form: with or without the `0x` prefix, the digits
+	/// are read left to right into the stored bytes.
+	///
 	/// # Errors
 	///
 	/// Returns an error if the hex string is invalid.
@@ -46,13 +95,15 @@ where
 	/// Converts the object into its hex string representation.
 	fn to_hex(&self) -> String;
 
-	/// Converts the object into its hex string representation.
+	/// Converts the object into its `0x`-prefixed display text, the form the
+	/// node prints for a `UInt160`.
 	fn to_hex_big_endian(&self) -> String;
 
 	/// Converts the object into a byte vector.
 	fn to_vec(&self) -> Vec<u8>;
 
-	/// Converts the object into a little-endian byte vector.
+	/// Converts the object into its little-endian byte vector, the node's wire
+	/// form of a script hash.
 	fn to_le_vec(&self) -> Vec<u8>;
 
 	/// Creates an instance from a script byte slice.
@@ -81,18 +132,12 @@ impl ScriptHashExtension for H160 {
 		Ok(Self(arr))
 	}
 
-	//Performs different behavior compared to from_str, should be noticed
 	fn from_hex(hex: &str) -> Result<Self, hex::FromHexError> {
-		if let Some(stripped) = hex.strip_prefix("0x") {
-			let mut bytes = hex::decode(stripped)?;
-			bytes.reverse();
-			<Self as ScriptHashExtension>::from_slice(&bytes)
-				.map_err(|_| hex::FromHexError::InvalidHexCharacter { c: '0', index: 0 })
-		} else {
-			let bytes = hex::decode(hex)?;
-			<Self as ScriptHashExtension>::from_slice(&bytes)
-				.map_err(|_| hex::FromHexError::InvalidHexCharacter { c: '0', index: 0 })
-		}
+		// A `0x` prefix marks the node's display form, which is the stored
+		// order, so nothing is reversed.
+		let bytes = hex::decode(hex.trim_start_matches("0x"))?;
+		<Self as ScriptHashExtension>::from_slice(&bytes)
+			.map_err(|_| hex::FromHexError::InvalidHexCharacter { c: '0', index: 0 })
 	}
 
 	fn from_address(address: &str) -> Result<Self, TypeError> {
@@ -122,9 +167,7 @@ impl ScriptHashExtension for H160 {
 	}
 
 	fn to_hex_big_endian(&self) -> String {
-		let mut cloned = self.0;
-		cloned.reverse();
-		"0x".to_string() + &hex::encode(cloned)
+		format!("0x{}", hex::encode(self.0))
 	}
 
 	fn to_vec(&self) -> Vec<u8> {
@@ -132,22 +175,13 @@ impl ScriptHashExtension for H160 {
 	}
 
 	fn to_le_vec(&self) -> Vec<u8> {
-		self.0.to_vec()
+		let mut wire = self.0;
+		wire.reverse();
+		wire.to_vec()
 	}
 
 	fn from_script(script: &[u8]) -> Self {
-		let hash_bytes = script.sha256_ripemd160();
-		let mut hash = [0u8; 20];
-		if hash_bytes.len() != hash.len() {
-			tracing::warn!(
-				len = hash_bytes.len(),
-				"sha256_ripemd160 returned unexpected length; using zero ScriptHash"
-			);
-		} else {
-			hash.copy_from_slice(&hash_bytes);
-		}
-		hash.reverse();
-		Self(hash)
+		script_hash_from_uint160(&UInt160::from_script(script))
 	}
 
 	fn from_public_key(public_key: &[u8]) -> Result<Self, TypeError> {
@@ -401,12 +435,35 @@ mod tests {
 			"23ba2703c53263e8d6e522dc32203339dcd8eee9".to_string()
 		);
 
+		// A `0x` prefix marks the display form, the stored order; nothing reverses.
 		assert_eq!(
 			hex::encode(
 				H160::from_hex("0x23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap().as_bytes()
 			),
-			"e9eed8dc39332032dc22e5d6e86332c50327ba23".to_string()
+			"23ba2703c53263e8d6e522dc32203339dcd8eee9".to_string()
 		);
+	}
+
+	#[test]
+	fn test_display_forms_agree_with_the_node_uint160() {
+		// The display text, the bare hex and the node's own rendering of the same
+		// hash all carry the stored digit order, while the node keeps the reverse
+		// as its wire bytes.
+		let hash = H160::from_hex("0x23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap();
+		assert_eq!(hash, H160::from_str("23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap());
+		assert_eq!(hash.to_hex_big_endian(), "0x23ba2703c53263e8d6e522dc32203339dcd8eee9");
+		assert_eq!(hash.to_hex(), "23ba2703c53263e8d6e522dc32203339dcd8eee9");
+		assert_eq!(
+			hash.to_le_vec(),
+			hex::decode("e9eed8dc39332032dc22e5d6e86332c50327ba23").unwrap()
+		);
+
+		let canonical = uint160_from_script_hash(&hash);
+		assert_eq!(canonical.to_string(), hash.to_hex_big_endian());
+		assert_eq!(canonical.to_array().to_vec(), hash.to_le_vec());
+		assert_eq!(script_hash_from_uint160(&canonical), hash);
+		// Both sides derive the same address from the same script hash.
+		assert_eq!(canonical.to_address(), hash.to_address());
 	}
 
 	#[test]
@@ -465,8 +522,10 @@ mod tests {
 		)
 		.unwrap()
 		.sha256_ripemd160();
-		expected.reverse();
+		// Stored display order is the reverse of the wire bytes.
 		assert_eq!(hash.to_le_vec(), expected);
+		expected.reverse();
+		assert_eq!(hash.to_vec(), expected);
 	}
 
 	#[test]

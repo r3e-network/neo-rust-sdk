@@ -512,6 +512,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the applicable collateral.
 - Validate caller-supplied signed CRLs and require fresh revocation coverage by default.
 ### Fixed
+- Store every script hash and block hash in one byte order (the node's `UInt160`/`UInt256`
+  display form). Hashes parsed from `0x` text, addresses and stack items, and hashes sent as signer
+  `account` fields were byte-swapped; `contract_call`, contract-hash calculation and contract
+  deployment/update scripts pushed the bytes in the wrong order for `System.Contract.Call`. The
+  node's `UInt160` is now the single owner of the conversion (`to_le_vec`,
+  `uint160_from_script_hash`, `script_hash_from_uint160`) and every wire path goes through it.
 - Apply account-event offsets once across the complete scan and enforce `page_size` in both query
   entry points. `execute_fast` now delegates to the canonical scan because the indexed RPC's
   server-side history and result limits cannot guarantee complete, consistently ordered pages.

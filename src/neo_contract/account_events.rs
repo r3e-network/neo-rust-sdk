@@ -282,8 +282,8 @@ impl AccountEventQuery {
 	///
 	/// Arrays, structs, and maps are traversed depth-first. A leaf
 	/// [`StackItem::ByteString`] (or [`StackItem::Buffer`]) matches when its
-	/// decoded byte value is exactly 20 bytes long and equal to
-	/// `account.as_bytes()`.
+	/// decoded byte value is exactly 20 bytes long and equals the account's
+	/// script hash in the node's little-endian wire form (`UInt160` bytes).
 	fn stack_item_contains_account(state: &StackItem, account: &H160) -> bool {
 		match state {
 			StackItem::Array(value) | StackItem::Struct(value) => {
@@ -294,7 +294,7 @@ impl AccountEventQuery {
 					|| Self::stack_item_contains_account(value, account)
 			}),
 			StackItem::ByteString(bytes) | StackItem::Buffer(bytes) => {
-				bytes.as_slice() == account.as_bytes()
+				bytes.iter().eq(account.as_bytes().iter().rev())
 			},
 			_ => false,
 		}
@@ -503,24 +503,26 @@ mod tests {
 	use std::str::FromStr;
 
 	fn sample_account() -> H160 {
-		H160::repeat_byte(0xaa)
+		// Deliberately not palindromic: the wire bytes are the reverse of the
+		// stored display bytes.
+		H160::from_low_u64_be(0x0123456789abcdef)
 	}
 
 	fn sample_contract() -> H160 {
 		H160::repeat_byte(0xef)
 	}
 
-	/// A `ByteString` stack item wrapping the 20-byte value of `hash`.
+	/// A `ByteString` stack item carrying `hash` as the node wires a `UInt160`.
 	fn account_byte_string(hash: H160) -> StackItem {
-		StackItem::ByteString(hash.as_bytes().to_vec())
+		StackItem::ByteString(hash.to_le_vec())
 	}
 
-	/// A `Buffer` stack item wrapping the raw 20-byte value of `hash`.
+	/// A `Buffer` stack item carrying `hash` as the node wires a `UInt160`.
 	///
 	/// Same payload as [`account_byte_string`] but as the `Buffer` variant, so
 	/// traversal of both leaf byte types is exercised.
 	fn account_buffer(hash: H160) -> StackItem {
-		StackItem::Buffer(hash.as_bytes().to_vec())
+		StackItem::Buffer(hash.to_le_vec())
 	}
 
 	/// A notification raised by `contract`, as the node models it.

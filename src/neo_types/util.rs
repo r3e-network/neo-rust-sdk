@@ -59,37 +59,26 @@ pub fn parse_string_u256(u256_str: &str) -> Result<U256, TypeError> {
 	}
 }
 
-/// Converts a hexadecimal string representation of an address into a `ScriptHash`.
+/// Parses the `0x`-prefixed script-hash text the node prints into a `ScriptHash`.
+///
+/// The text is the display form and is stored as read; a bare hex string is
+/// read the same way. Shorter input is left-padded with zero bytes.
+///
+/// # Errors
+///
+/// Returns an error when the text is not hex or longer than 20 bytes.
 ///
 /// # Examples
 ///
 /// ```
-/// use neo3::neo_types::{parse_address, ScriptHash};
-/// let address_hex = "0xabcdef1234567890";
-/// let script_hash = parse_address(address_hex).unwrap();
-/// // Note: This is a simplified example for demonstration
+/// use neo3::neo_types::{parse_address, ScriptHash, ScriptHashExtension};
+///
+/// let script_hash = parse_address("0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5").unwrap();
+/// // The NEO token's hash, exactly as the node prints it.
+/// assert_eq!(script_hash.to_hex_big_endian(), "0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5");
 /// ```
 pub fn parse_address(address: &str) -> Result<ScriptHash, TypeError> {
-	let has_0x = address.starts_with("0x");
-	let mut bytes = hex::decode(address.trim_start_matches("0x")).map_err(|e| {
-		TypeError::InvalidFormat(format!("Failed to decode address hex '{}': {}", address, e))
-	})?;
-
-	if bytes.len() > 20 {
-		return Err(TypeError::InvalidFormat(format!(
-			"Address hex is too long: {} bytes (max 20 bytes)",
-			bytes.len()
-		)));
-	}
-
-	// 0x-prefixed hashes are big-endian display format; reverse to little-endian internal format
-	if has_0x {
-		bytes.reverse();
-	}
-
-	let mut padded_bytes = [0_u8; 20];
-	padded_bytes[20 - bytes.len()..].copy_from_slice(&bytes);
-	Ok(ScriptHash::from_slice(&padded_bytes))
+	parse_string_h160(address)
 }
 
 /// Encodes an `H160` hash into a string representation.
