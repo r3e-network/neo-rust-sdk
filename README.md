@@ -18,9 +18,9 @@ A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a 
 - **Version**: 3.3.3 (Neo node v3.11.2 aligned)
 - **Rust Version**: 1.99.1+ (edition 2024)
 - **Neo Version**: Neo N3 v3.11.2 compatible (hardforks through HF_Jackalope, Policy-activated forks supported)- **Platform Support**: Linux verified locally; Windows and macOS are intended targets and should be validated in your CI before release
-- **Security**: Dependency auditing via `cargo deny`; wallet exports use authenticated encryption; property-based fuzz regression tests; experimental SGX quote parsing and certificate-chain validation primitives
+- **Security**: Dependency auditing via `cargo deny`; wallet exports use authenticated encryption; property-based fuzz regression tests
 - **Coverage**: Unit, integration, and property-based tests, including HD wallet overflow regressions
-- **Production Readiness**: Core wallet, cryptography, RPC, WebSocket, and simulation paths are tested; hardware devices, SGX/no_std, and live broadcasts require environment-specific validation
+- **Production Readiness**: Core wallet, cryptography, RPC, WebSocket, and simulation paths are tested; hardware devices and live broadcasts require environment-specific validation
 - **Performance**: <100ms WebSocket latency, <10ms HD derivation, 50-70% code reduction
 
 ## Features
@@ -46,7 +46,6 @@ A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a 
 - ⚡ **Performance Optimized** - <100ms event processing, efficient caching
 - 🆕 **Neo v3.9.1 Compatible** - Full support for latest Neo N3 protocols including Hardfork Echidna, Faun, and Gorgon
 - 🛡️ **Fuzz Testing Infrastructure** - Property-based testing across script parsing, crypto primitives, and RPC deserialization
-- 🛡️ **Experimental SGX Primitives** - DCAP quote parsing and X.509 chain checks; complete attestation still requires Intel DCAP QVL and current collateral
 - 🛡️ **Zeroize Memory Handling** - Secure memory sanitization for sensitive cryptographic data
 - 📊 **Test Coverage** - Unit, integration, property-based, and HD wallet overflow regression tests
 
@@ -136,7 +135,6 @@ let client = RpcClient::new(http);
 - `mock`: enable `MockClient` and in-memory mocking helpers
 - `ledger`, `yubi`: opt into hardware wallet support; feature gates compile, but real devices must be tested before production use
 - `mock-hsm`: enables the YubiHSM mock backend for tests
-- `no_std`, `sgx`: experimental compile-gated specialized environments; not certified as general `no_std` target support
 
 ### WebSocket Real-time Events
 

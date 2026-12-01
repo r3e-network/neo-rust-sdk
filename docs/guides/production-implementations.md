@@ -441,4 +441,4 @@ Each implementation follows best practices for:
 - Code maintainability and documentation
 - Testing and quality assurance
 
-The implementations are designed to be modular and extensible, allowing for customization and enhancement based on specific project requirements. Optional hardware, SGX/no_std, live broadcast, and cross-platform release paths should be validated in the target environment before real-asset use.
+The implementations are designed to be modular and extensible, allowing for customization and enhancement based on specific project requirements. Optional hardware, live broadcast, and cross-platform release paths should be validated in the target environment before real-asset use.

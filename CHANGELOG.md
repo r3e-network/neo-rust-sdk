@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking**: the `sgx` and `neo_sgx` modules, the `sgx` and `no_std` features, the
+  `sgx_enclave` example and the SGX guide. `sgx::QuoteVerifier` trusted a
+  placeholder Intel root key, had no certificate revocation check and accepted
+  any non-empty certificate chain, and `neo_sgx` simulated the enclave quote,
+  storage and network, so neither could back an attestation decision. Quote
+  verification is Intel DCAP QVL's job and the node's `neo-tee` crate (`tee-sgx`
+  feature) is where the family integrates it; an SDK client that must verify a
+  remote signer's evidence should call that library. `x509-cert`, `der` and
+  `const-oid` leave the dependency tree with the modules.
+
+### Fixed
+
+- The `yubi` feature imported `Secp256r1PublicKey` without using it, so an
+  `--all-features` build failed under warnings-as-errors.
+- `tests/gas_estimator_integration_tests.rs` (compiled only with `--features mock`)
+  still targeted the builder API the node-convergence waves replaced and asserted
+  nothing (`is_ok() || is_err()`). It now checks the `invokescript` request the
+  estimator sends (script, signer account and scope), the base-unit figure of both
+  `gasconsumed` forms, that a faulted script and a malformed figure are errors,
+  the margin arithmetic and the order of a batch.
+- Store every script hash and block hash in one byte order (the node's `UInt160`/`UInt256`
+  display form). Hashes parsed from `0x` text, addresses and stack items, and hashes sent as signer
+  `account` fields were byte-swapped; `contract_call`, contract-hash calculation and contract
+  deployment/update scripts pushed the bytes in the wrong order for `System.Contract.Call`. The
+  node's `UInt160` is now the single owner of the conversion (`to_le_vec`,
+  `uint160_from_script_hash`, `script_hash_from_uint160`) and every wire path goes through it.
+
 ### Changed
 
 - **Breaking**: wave 25 of the node-convergence campaign makes the SDK depend on
@@ -512,12 +541,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the applicable collateral.
 - Validate caller-supplied signed CRLs and require fresh revocation coverage by default.
 ### Fixed
-- Store every script hash and block hash in one byte order (the node's `UInt160`/`UInt256`
-  display form). Hashes parsed from `0x` text, addresses and stack items, and hashes sent as signer
-  `account` fields were byte-swapped; `contract_call`, contract-hash calculation and contract
-  deployment/update scripts pushed the bytes in the wrong order for `System.Contract.Call`. The
-  node's `UInt160` is now the single owner of the conversion (`to_le_vec`,
-  `uint160_from_script_hash`, `script_hash_from_uint160`) and every wire path goes through it.
 - Apply account-event offsets once across the complete scan and enforce `page_size` in both query
   entry points. `execute_fast` now delegates to the canonical scan because the indexed RPC's
   server-side history and result limits cannot guarantee complete, consistently ordered pages.

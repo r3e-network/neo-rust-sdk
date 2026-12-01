@@ -24,7 +24,6 @@ NeoRust/
 │   ├── neo_error/                # Error types (legacy + unified)
 │   ├── neo_fs/                   # NeoFS integration
 │   ├── neo_protocol/             # Protocol/domain types
-│   ├── neo_sgx/                  # SGX support (optional)
 │   ├── neo_types/                # Core types and primitives
 │   ├── neo_utils/                # Shared utilities
 │   ├── neo_wallets/              # Wallet management

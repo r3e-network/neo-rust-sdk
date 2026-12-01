@@ -9,11 +9,8 @@
 //! [`WalletSigner`]: crate::neo_wallets::WalletSigner
 #[cfg(feature = "yubi")]
 use crate::{
-	Address,
-	neo_clients::public_key_to_address,
-	neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
-	neo_error::WalletError,
-	neo_wallets::WalletSigner,
+	Address, neo_clients::public_key_to_address, neo_crypto::Secp256r1PublicKeyExt,
+	neo_error::WalletError, neo_wallets::WalletSigner,
 };
 #[cfg(feature = "yubi")]
 use p256::{ecdsa::Signature, elliptic_curve::sec1::ToSec1Point as _};

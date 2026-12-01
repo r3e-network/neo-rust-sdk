@@ -77,12 +77,6 @@
 //!
 //! - **yubi** / **mock-hsm**: Enables YubiHSM support, or the YubiHSM mock backend for tests.
 //!
-//! - **sgx**: Experimental Intel SGX compile gate. Host builds compile the flag, but enclave
-//!   builds require an SGX target/toolchain and dedicated validation.
-//!
-//! - **no_std**: Experimental dependency feature forwarding for specialized builds. It is not
-//!   certified as general embedded or `wasm32-unknown-unknown` support.
-//!
 //! To enable specific features in your project, modify your `Cargo.toml` as follows:
 //!
 //! ```toml
@@ -391,7 +385,6 @@
 //!     ├── neo_contract       - Smart contract interaction abstractions
 //!     ├── neo_crypto         - Neo-specific cryptographic operations
 //!     ├── neo_protocol       - Neo network protocol implementation
-//!     ├── neo_sgx            - Experimental SGX enclave scaffolding
 //!     ├── neo_types          - Core Neo ecosystem data types
 //!     └── neo_wallets        - Neo asset and account management
 //! ```
@@ -446,19 +439,9 @@
 //! For detailed information, consult the documentation of each module.
 
 // Production-ready Neo N3 SDK - warnings are treated as errors in CI
-#![cfg_attr(all(feature = "sgx", target_env = "sgx"), no_std)]
-#![cfg_attr(all(feature = "sgx", target_env = "sgx"), feature(rustc_private))]
 #![allow(elided_lifetimes_in_paths, missing_docs, missing_debug_implementations)]
 #![warn(unreachable_pub)]
 #![doc(test(no_crate_inject, attr(deny(rust_2018_idioms), allow(dead_code, unused_variables))))]
-
-// SGX support (only when building for the SGX target)
-#[cfg(all(feature = "sgx", target_env = "sgx"))]
-extern crate sgx_tstd as std;
-
-// Required for no_std when targeting SGX
-#[cfg(all(feature = "sgx", target_env = "sgx"))]
-extern crate alloc;
 
 // For macro expansions only, not public API.
 #[doc(hidden)]
@@ -484,11 +467,8 @@ pub mod neo_contract;
 pub mod neo_crypto;
 pub mod neo_fs;
 pub mod neo_protocol;
-#[cfg(all(feature = "sgx", target_env = "sgx"))]
-pub mod neo_sgx;
 pub mod neo_wallets;
 pub mod neo_x;
-pub mod sgx; // SGX quote verifier (v3.2.0)
 
 // Monitoring infrastructure
 pub mod monitoring;

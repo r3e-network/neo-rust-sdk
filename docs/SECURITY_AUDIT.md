@@ -11,7 +11,7 @@
 
 **Overall Security Rating**: ✅ **HIGH for reviewed core surfaces**
 
-The NeoRust SDK demonstrates **strong security practices** in the reviewed core wallet, cryptography, RPC, and dependency-management surfaces. This document is not a formal third-party certification: hardware wallet devices, SGX/no_std enclave builds, live transaction broadcasting, and non-Linux release targets require environment-specific validation before production use.
+The NeoRust SDK demonstrates **strong security practices** in the reviewed core wallet, cryptography, RPC, and dependency-management surfaces. This document is not a formal third-party certification: hardware wallet devices, live transaction broadcasting, and non-Linux release targets require environment-specific validation before production use.
 
 ---
 
@@ -265,7 +265,7 @@ If you discover a security vulnerability:
 
 ---
 
-**Security Rating**: ✅ **HIGH for reviewed core surfaces** - hardware wallet devices, SGX/no_std, live broadcast flows, and non-Linux release targets remain outside this audit's verification evidence
+**Security Rating**: ✅ **HIGH for reviewed core surfaces** - hardware wallet devices, live broadcast flows, and non-Linux release targets remain outside this audit's verification evidence
 
 *Last Updated: April 2026*
 *Next Security Review: After major version updates*

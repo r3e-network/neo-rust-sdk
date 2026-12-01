@@ -77,9 +77,6 @@ members = [
     "examples/neo_crypto",
     "examples/standalone"
 ]
-exclude = [
-    "examples/sgx_enclave",
-]
 
 [dependencies]
 tokio-tungstenite = { version = "0.29.0", features = ["native-tls", "connect"], optional = true }
@@ -161,12 +158,8 @@ rustc-hash = { version = "2.1", optional = true }
 
 # Zeroize for secure memory handling
 zeroize = "1.7"
-# Ring for ECDSA cryptography (SGX quote verification)
+# ring for ECDSA signature verification
 ring = "0.17"
-# X.509 certificate parsing (SGX DCAP attestation)
-x509-cert = { version = "0.2", optional = true }
-der = { version = "0.7", features = ["alloc"], optional = true }
-const-oid = { version = "0.9", optional = true }
 
 scrypt = "0.12.0"
 signature   = "3.0.0"
@@ -209,21 +202,12 @@ neo3-rpc-client = { package = "neo-rpc-client", git = "https://github.com/r3e-ne
 # and signer-local, `reqwest` enables the HTTP transport.
 alloy = { version = "2.1", features = ["essentials", "reqwest"] }
 
-# SGX dependencies (optional) - only available when building for SGX target
-# These are commented out by default as they require special SGX environment
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.50", features = ["full"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Tokio restricts supported features on wasm targets (including WASI).
 tokio = { version = "1.45", default-features = false, features = ["sync", "macros", "io-util", "rt", "time"] }
-# Uncomment when building for SGX:
-# sgx_tstd = { git = "https://github.com/apache/teaclave-sgx-sdk.git", rev = "v2.0.0", optional = true }
-# sgx_types = { git = "https://github.com/apache/teaclave-sgx-sdk.git", rev = "v2.0.0", optional = true }
-# sgx_trts = { git = "https://github.com/apache/teaclave-sgx-sdk.git", rev = "v2.0.0", optional = true }
-# sgx_tcrypto = { git = "https://github.com/apache/teaclave-sgx-sdk.git", rev = "v2.0.0", optional = true }
-
 
 [dev-dependencies]
 mockall = "0.14.0"
@@ -244,9 +228,6 @@ proptest-derive = "0.4"
 # hash trait delegates to the canonical neo-crypto crate, so the fuzz test keeps
 # checking it against the ripemd crate directly.
 ripemd = "0.2.0"
-# Required for SGX certificate chain tests (keygen/signing/verification)
-ring = "0.17"
-x509-cert = { version = "0.2", features = ["builder"] }
 
 [[bench]]
 name = "crypto_benchmarks"
@@ -311,24 +292,6 @@ metrics-prometheus = []
 # tracing-opentelemetry, all already declared as optional deps).
 metrics-otlp = ["otlp"]
 # Note: use `yubi` feature to enable YubiHSM support (activates `dep:yubihsm`)
-
-# SGX support for secure enclave execution
-# Note: SGX dependencies must be manually uncommented above when building for SGX
-sgx = [
-    "no_std",
-    "dep:x509-cert",
-    "dep:der",
-    "dep:const-oid"
-]
-
-# no_std support for embedded and SGX environments
-no_std = [
-    "serde/alloc",
-    "hex/alloc",
-
-    "k256/arithmetic",
-    "elliptic-curve/arithmetic",
-]
 
 [profile.dev.package."*"]
 opt-level = 3

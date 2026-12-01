@@ -657,7 +657,7 @@ server {
 
 **Deployment Readiness**
 
-This guide documents a production deployment checklist for the reviewed core SDK surfaces. It is not a blanket certification for every optional feature: hardware wallet devices, SGX/no_std enclave builds, live transaction broadcasting, and non-Linux release targets must be validated in the target deployment environment.
+This guide documents a production deployment checklist for the reviewed core SDK surfaces. It is not a blanket certification for every optional feature: hardware wallet devices, live transaction broadcasting, and non-Linux release targets must be validated in the target deployment environment.
 
 *Last Updated: April 2026*
 *Next Review: Quarterly or after major version updates*

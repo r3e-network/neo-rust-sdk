@@ -9,12 +9,6 @@ RUN apt-get update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Clone the desired repository (if necessary)
-RUN git clone https://github.com/baidu/rust-sgx-sdk.git /rust-sgx-sdk
-
-# Set environment variable for the Rust SGX SDK
-ENV RUST_SGX_SDK=/rust-sgx-sdk
-
 # Set your working directory
 WORKDIR /workspace
 

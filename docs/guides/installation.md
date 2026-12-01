@@ -32,7 +32,7 @@ NeoRust provides several features to customize functionality:
 - `yubi` / `mock-hsm`: YubiHSM support and its mock for testing
 - `legacy-ws`: Compatibility WebSocket transport (fallback)
 
-Hardware wallet feature gates are compile-checked, but production releases should include real-device tests. The `sgx` and `no_std` flags are experimental specialized build gates and are not certified as general embedded or WASM support.
+Hardware wallet feature gates are compile-checked, but production releases should include real-device tests.
 
 Example of enabling specific features:
 
