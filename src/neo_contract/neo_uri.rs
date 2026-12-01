@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::{
-	neo_builder::{AccountSigner, ScriptBuilder, TransactionBuilder},
+	neo_builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, TransactionBuilder},
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{
 		ContractError, FungibleTokenContract, GasToken, NeoToken, SmartContractTrait, TokenTrait,

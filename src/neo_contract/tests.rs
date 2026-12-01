@@ -339,7 +339,7 @@ mod tests {
 	#[test]
 	fn test_production_ready_script_building() {
 		// Test building a production-ready contract invocation script
-		use crate::neo_builder::ScriptBuilder;
+		use crate::neo_builder::{ScriptBuilder, ScriptBuilderExt};
 
 		let mut builder = ScriptBuilder::new();
 

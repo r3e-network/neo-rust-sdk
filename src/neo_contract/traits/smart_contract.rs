@@ -17,7 +17,7 @@ use crate::{
 };
 
 // Import transaction types from the correct modules
-use crate::neo_builder::{Signer, TransactionBuilder};
+use crate::neo_builder::{ScriptBuilderExt, Signer, TransactionBuilder};
 
 #[async_trait]
 pub trait SmartContractTrait<'a>: Send + Sync {

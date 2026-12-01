@@ -611,7 +611,9 @@ pub async fn build_and_send_transfer(
 	fee_policy: FeePolicy,
 	sponsor: Option<ScriptHash>,
 ) -> Result<TxHash, NeoError> {
-	use crate::neo_builder::{AccountSigner, CallFlags, ScriptBuilder, TransactionBuilder};
+	use crate::neo_builder::{
+		AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
+	};
 	use crate::neo_types::ScriptHashExtension;
 
 	let to_hash = ScriptHash::from_address(to).map_err(|e| invalid_address_error("to", to, e))?;
@@ -1128,7 +1130,9 @@ impl Neo {
 		nef: Vec<u8>,
 		manifest: String,
 	) -> Result<ScriptHash, NeoError> {
-		use crate::neo_builder::{AccountSigner, CallFlags, ScriptBuilder, TransactionBuilder};
+		use crate::neo_builder::{
+			AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
+		};
 		use crate::neo_types::{ContractManifest, NefFile, ScriptHashExtension};
 		use crate::neo_wallets::WalletTrait;
 
@@ -1353,7 +1357,9 @@ impl Neo {
 		method: &str,
 		params: Vec<ContractParameter>,
 	) -> Result<TxHash, NeoError> {
-		use crate::neo_builder::{AccountSigner, CallFlags, ScriptBuilder, TransactionBuilder};
+		use crate::neo_builder::{
+			AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
+		};
 		use crate::neo_types::ScriptHashExtension;
 		use crate::neo_wallets::WalletTrait;
 

@@ -4,8 +4,8 @@ use serde_json::Value;
 use crate::neo_types::{ScriptHash, ScriptHashExtension, ValueExtension};
 use crate::{
 	builder::{
-		BuilderError, ScriptBuilder, Signer, TransactionAttribute, TransactionSendToken,
-		TransactionSigner,
+		BuilderError, ScriptBuilder, ScriptBuilderExt, Signer, TransactionAttribute,
+		TransactionSendToken, TransactionSigner,
 	},
 	crypto::Secp256r1PublicKey,
 };

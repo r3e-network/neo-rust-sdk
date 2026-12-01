@@ -37,7 +37,7 @@
 //! ### Building Transactions and Scripts
 //!
 //! ```no_run
-//! use neo3::neo_builder::{ScriptBuilder, Signer, WitnessScope, TransactionSigner};
+//! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, Signer, WitnessScope, TransactionSigner};
 //! use neo3::neo_types::{ContractParameter, ScriptHash};
 //! use std::str::FromStr;
 //!

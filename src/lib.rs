@@ -196,7 +196,7 @@
 //! use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 //! use neo3::neo_protocol::{Account, AccountTrait};
 //! use neo3::neo_types::{ScriptHash, ContractParameter, ScriptHashExtension};
-//! use neo3::neo_builder::{ScriptBuilder, TransactionBuilder, AccountSigner};
+//! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, TransactionBuilder, AccountSigner};
 //! use std::str::FromStr;
 //!
 //! #[tokio::main]
@@ -615,7 +615,7 @@ mod tests {
 	use tokio::sync::Mutex;
 
 	use crate::{
-		builder::{AccountSigner, ScriptBuilder, TransactionBuilder},
+		builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, TransactionBuilder},
 		neo_clients::{MockClient, MockProvider, RpcClient},
 		neo_config::TestConstants,
 		neo_protocol::{Account, AccountTrait},

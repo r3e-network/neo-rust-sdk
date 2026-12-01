@@ -1,147 +1,160 @@
+//! Script builder facade.
+//!
+//! The canonical [`ScriptBuilder`] now comes straight from the node's
+//! `neo3_vm` crate; this module no longer defines its own builder. What
+//! remains here is the SDK-facing, domain-level API — contract calls,
+//! `ContractParameter` pushing, verification/multi-sig/deployment script
+//! helpers — expressed as the [`ScriptBuilderExt`] extension trait so the
+//! canonical builder stays the single source of truth for opcode emission.
+//!
+//! # Examples
+//!
+//! ```rust
+//! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt};
+//! use neo3::neo_types::OpCode;
+//! use num_bigint::BigInt;
+//!
+//! let mut builder = ScriptBuilder::new();
+//! builder.push_integer(BigInt::from(42))
+//!        .push_data("Hello, Neo!".as_bytes().to_vec())
+//!        .op_code(&[OpCode::ADD]);
+//!
+//! let script = builder.to_bytes();
+//! ```
+
 use crate::{
 	Bytes, ContractParameter, ContractParameterType, OpCode, ParameterValue, ScriptHashExtension,
 	builder::{BuilderError, CallFlags, InteropService},
-	codec::Encoder,
 	crypto::Secp256r1PublicKey,
-	neo_crypto::utils::{FromBase64String, FromHexString, ToHexString},
+	neo_crypto::utils::FromBase64String,
 };
-use getset::{Getters, Setters};
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive};
-use primitive_types::H160;
-use serde::{Deserialize, Serialize};
-use std::{
-	cmp::PartialEq,
-	collections::HashMap,
-	convert::TryInto,
-	fmt::{Debug, Formatter},
-	str::FromStr,
-};
+use primitive_types::{H160, H256};
+use std::collections::HashMap;
 
-/// A builder for constructing Neo smart contract scripts.
+/// Canonical script builder re-exported from the node's VM crate.
+pub use neo3_vm::ScriptBuilder;
+
+/// SDK-facing, domain-level extensions for the canonical [`ScriptBuilder`].
 ///
-/// The `ScriptBuilder` provides methods to create and manipulate scripts
-/// by adding opcodes, pushing data, and performing various operations
-/// required for Neo smart contract execution.
-///
-/// # Examples
-///
-/// ```rust
-/// use neo3::neo_builder::ScriptBuilder;
-/// use neo3::neo_types::OpCode;
-/// use num_bigint::BigInt;
-///
-/// let mut builder = ScriptBuilder::new();
-/// builder.push_integer(BigInt::from(42))
-///        .push_data("Hello, Neo!".as_bytes().to_vec())
-///        .op_code(&[OpCode::ADD]);
-///
-/// let script = builder.to_bytes();
-/// ```
-#[derive(Debug, PartialEq, Eq, Hash, Getters, Setters)]
-pub struct ScriptBuilder {
-	#[getset(get = "pub")]
-	pub script: Encoder,
+/// The canonical builder exposes low-level emission primitives
+/// (`emit_opcode`, `emit_push`, ...). This trait layers the SDK's
+/// contract-oriented vocabulary on top of it without redefining the type:
+/// `ContractParameter` pushing, `InteropService` syscalls, verification /
+/// multi-sig / deployment script helpers, and iterator unwrapping.
+pub trait ScriptBuilderExt {
+	/// Appends one or more opcodes to the script.
+	fn op_code(&mut self, op_codes: &[OpCode]) -> &mut Self;
+
+	/// Appends an opcode with an argument to the script.
+	fn op_code_with_arg(&mut self, opcode: OpCode, argument: Bytes) -> &mut Self;
+
+	/// Appends a contract call operation to the script.
+	///
+	/// Pushes the parameters, the call flags, the method name, and the
+	/// contract hash, then emits `System.Contract.Call`.
+	fn contract_call(
+		&mut self,
+		hash160: &H160,
+		method: &str,
+		params: &[ContractParameter],
+		call_flags: Option<CallFlags>,
+	) -> Result<&mut Self, BuilderError>;
+
+	/// Appends a system call operation to the script.
+	///
+	/// The syscall hash is computed with the node's `neo3_vm::interop_hash`,
+	/// so the SDK and the VM agree on a single source of truth.
+	fn sys_call(&mut self, operation: InteropService) -> &mut Self;
+
+	/// Pushes an array of contract parameters to the script and packs it.
+	fn push_params(&mut self, params: &[ContractParameter]) -> Result<&mut Self, BuilderError>;
+
+	/// Pushes a single contract parameter to the script.
+	fn push_param(&mut self, param: &ContractParameter) -> Result<&mut Self, BuilderError>;
+
+	/// Adds a push operation with the given integer to the script.
+	///
+	/// The integer is encoded in its two's complement representation and
+	/// little-endian byte order. It can be up to 32 bytes in length; larger
+	/// values panic — use [`ScriptBuilderExt::try_push_integer`] for
+	/// fallible handling.
+	fn push_integer(&mut self, i: BigInt) -> &mut Self;
+
+	/// Adds a push operation with the given integer, returning an error
+	/// instead of panicking on values that exceed the Neo VM 32-byte limit.
+	fn try_push_integer(&mut self, i: BigInt) -> Result<&mut Self, BuilderError>;
+
+	/// Appends an opcode followed by raw operand bytes.
+	fn push_opcode_bytes(&mut self, opcode: OpCode, argument: Vec<u8>) -> &mut Self;
+
+	/// Pushes data to the script (PUSHDATA1/2/4 depending on length).
+	fn push_data(&mut self, data: Vec<u8>) -> &mut Self;
+
+	/// Pushes a boolean value to the script.
+	fn push_bool(&mut self, b: bool) -> &mut Self;
+
+	/// Pushes an array of contract parameters to the script.
+	fn push_array(&mut self, arr: &[ContractParameter]) -> Result<&mut Self, BuilderError>;
+
+	/// Pushes a map of contract parameters to the script and packs it.
+	fn push_map(
+		&mut self,
+		map: &HashMap<ContractParameter, ContractParameter>,
+	) -> Result<&mut Self, BuilderError>;
+
+	/// Appends the `Pack` opcode to the script.
+	fn pack(&mut self) -> &mut Self;
+
+	/// Returns the script as bytes.
+	fn to_bytes(&self) -> Bytes;
+
+	/// Builds a verification script for the given public key.
+	fn build_verification_script(pub_key: &Secp256r1PublicKey) -> Bytes;
+
+	/// Builds a multi-signature script for the given public keys and threshold.
+	///
+	/// Keys are sorted by their compressed encoded bytes (canonical Neo N3
+	/// ordering) before emission.
+	fn build_multi_sig_script(
+		pubkeys: &mut [Secp256r1PublicKey],
+		threshold: u8,
+	) -> Result<Bytes, BuilderError>;
+
+	/// Builds a contract deployment script for the given sender, NEF
+	/// checksum, and contract name.
+	fn build_contract_script(
+		sender: &H160,
+		nef_checksum: u32,
+		name: &str,
+	) -> Result<Bytes, BuilderError>;
+
+	/// Builds a script that calls a contract method and unwraps the iterator
+	/// result into an array of up to `max_items` elements.
+	fn build_contract_call_and_unwrap_iterator(
+		contract_hash: &H160,
+		method: &str,
+		params: &[ContractParameter],
+		max_items: u32,
+		call_flags: Option<CallFlags>,
+	) -> Result<Bytes, BuilderError>;
 }
 
-impl ScriptBuilder {
-	/// Creates a new `ScriptBuilder` instance.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	///
-	/// let builder = ScriptBuilder::new();
-	/// ```
-	pub fn new() -> Self {
-		Self { script: Encoder::new() }
-	}
-
-	/// Appends one or more opcodes to the script.
-	///
-	/// # Arguments
-	///
-	/// * `op_codes` - A slice of `OpCode` values to append to the script.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::OpCode;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.op_code(&[OpCode::PUSH1, OpCode::PUSH2, OpCode::ADD]);
-	/// ```
-	pub fn op_code(&mut self, op_codes: &[OpCode]) -> &mut Self {
+impl ScriptBuilderExt for ScriptBuilder {
+	fn op_code(&mut self, op_codes: &[OpCode]) -> &mut Self {
 		for opcode in op_codes {
-			self.script.write_u8(opcode.byte());
+			self.emit_opcode(*opcode);
 		}
 		self
 	}
 
-	/// Appends an opcode with an argument to the script.
-	///
-	/// # Arguments
-	///
-	/// * `opcode` - The `OpCode` to append.
-	/// * `argument` - The data argument for the opcode.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::OpCode;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.op_code_with_arg(OpCode::PUSHDATA1, vec![0x01, 0x02, 0x03]);
-	/// ```
-	pub fn op_code_with_arg(&mut self, opcode: OpCode, argument: Bytes) -> &mut Self {
-		self.script.write_u8(opcode.byte());
-		let _ = self.script.write_bytes(&argument);
+	fn op_code_with_arg(&mut self, opcode: OpCode, argument: Bytes) -> &mut Self {
+		self.emit_opcode(opcode);
+		self.emit_bytes(&argument);
 		self
 	}
 
-	/// Appends a contract call operation to the script.
-	///
-	/// # Arguments
-	///
-	/// * `hash160` - The 160-bit hash of the contract to call.
-	/// * `method` - The name of the method to call.
-	/// * `params` - A slice of `ContractParameter` values to pass as arguments to the method.
-	/// * `call_flags` - An optional `CallFlags` value specifying the call flags.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a mutable reference to the `ScriptBuilder` for method chaining,
-	/// or a `BuilderError` if an error occurs.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use primitive_types::H160;
-	/// use neo3::neo_types::ContractParameter;
-	/// use neo3::builder::CallFlags;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// let contract_hash = H160::from_slice(&[0; 20]);
-	/// let result = builder.contract_call(
-	///     &contract_hash,
-	///     "transfer",
-	///     &[ContractParameter::from("NeoToken"), ContractParameter::from(1000)],
-	///     Some(CallFlags::ALL)
-	/// );
-	/// ```
-	pub fn contract_call(
+	fn contract_call(
 		&mut self,
 		hash160: &H160,
 		method: &str,
@@ -151,7 +164,7 @@ impl ScriptBuilder {
 		if params.is_empty() {
 			self.op_code(&[OpCode::NEWARRAY0]);
 		} else {
-			self.push_params(params);
+			self.push_params(params)?;
 		}
 
 		Ok(self
@@ -164,68 +177,11 @@ impl ScriptBuilder {
 			.sys_call(InteropService::SystemContractCall))
 	}
 
-	/// Appends a system call operation to the script.
-	///
-	/// # Arguments
-	///
-	/// * `operation` - The `InteropService` to call.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::builder::InteropService;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.sys_call(InteropService::SystemRuntimeCheckWitness);
-	/// ```
-	pub fn sys_call(&mut self, operation: InteropService) -> &mut Self {
-		let hash_bytes = match operation.hash().from_hex_string() {
-			Ok(bytes) => bytes,
-			Err(e) => {
-				// `InteropService::hash()` is derived from `hex::encode`, so this should be
-				// unreachable. Still, avoid panicking so callers can't trigger a DoS by
-				// feeding malformed data into higher-level builders.
-				tracing::warn!(
-					error = %e,
-					operation = %operation,
-					"Failed to decode InteropService hash; using zero bytes"
-				);
-				vec![0u8; 4]
-			},
-		};
-
-		self.push_opcode_bytes(OpCode::SYSCALL, hash_bytes)
+	fn sys_call(&mut self, operation: InteropService) -> &mut Self {
+		self.emit_syscall_hash(neo3_vm::interop_hash(&operation.to_string()))
 	}
 
-	/// Pushes an array of contract parameters to the script.
-	///
-	/// # Arguments
-	///
-	/// * `params` - A slice of `ContractParameter` values to push to the script.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::ContractParameter;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_params(&[
-	///     ContractParameter::from("param1"),
-	///     ContractParameter::from(42),
-	///     ContractParameter::from(true)
-	/// ]);
-	/// ```
-	pub fn push_params(&mut self, params: &[ContractParameter]) -> Result<&mut Self, BuilderError> {
+	fn push_params(&mut self, params: &[ContractParameter]) -> Result<&mut Self, BuilderError> {
 		for param in params {
 			self.push_param(param).map_err(|e| {
 				BuilderError::IllegalArgument(format!("Failed to push parameter: {}", e))
@@ -235,27 +191,7 @@ impl ScriptBuilder {
 		Ok(self.push_integer(BigInt::from(params.len())).op_code(&[OpCode::PACK]))
 	}
 
-	/// Pushes a single contract parameter to the script.
-	///
-	/// # Arguments
-	///
-	/// * `param` - The `ContractParameter` value to push to the script.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a mutable reference to the `ScriptBuilder` for method chaining,
-	/// or a `BuilderError` if an error occurs.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::ContractParameter;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_param(&ContractParameter::from("Hello, Neo!")).unwrap();
-	/// ```
-	pub fn push_param(&mut self, param: &ContractParameter) -> Result<&mut Self, BuilderError> {
+	fn push_param(&mut self, param: &ContractParameter) -> Result<&mut Self, BuilderError> {
 		if param.get_type() == ContractParameterType::Any {
 			self.op_code(&[OpCode::PUSHNULL]);
 			return Ok(self);
@@ -265,8 +201,8 @@ impl ScriptBuilder {
 			.clone()
 			.ok_or_else(|| BuilderError::IllegalArgument("Parameter value is None".to_string()))?
 		{
-			ParameterValue::Boolean(b) => self.push_bool(*b),
-			ParameterValue::Integer(i) => self.push_integer(BigInt::from(i.clone())),
+			ParameterValue::Boolean(b) => Ok(self.push_bool(*b)),
+			ParameterValue::Integer(i) => Ok(self.push_integer(BigInt::from(i.clone()))),
 			ParameterValue::ByteArray(b) => {
 				// Decode the base64-encoded string to get the actual bytes
 				let bytes = b.from_base64_string().map_err(|e| {
@@ -275,56 +211,25 @@ impl ScriptBuilder {
 						e
 					))
 				})?;
-				self.push_data(bytes)
+				Ok(self.push_data(bytes))
 			},
 			ParameterValue::Signature(b) | ParameterValue::PublicKey(b) => {
-				self.push_data(b.as_bytes().to_vec())
+				Ok(self.push_data(b.as_bytes().to_vec()))
 			},
-			ParameterValue::H160(h) => self.push_data(h.as_bytes().to_vec()),
-			ParameterValue::H256(h) => self.push_data(h.as_bytes().to_vec()),
-			ParameterValue::String(s) => self.push_data(s.as_bytes().to_vec()),
-			ParameterValue::Array(arr) => self.push_array(arr).map_err(|e| {
-				BuilderError::IllegalArgument(format!("Failed to push array: {}", e))
-			})?,
+			ParameterValue::H160(h) => Ok(self.push_data(h.as_bytes().to_vec())),
+			ParameterValue::H256(h) => Ok(self.push_data(h.as_bytes().to_vec())),
+			ParameterValue::String(s) => Ok(self.push_data(s.as_bytes().to_vec())),
+			ParameterValue::Array(arr) => self
+				.push_array(arr)
+				.map_err(|e| BuilderError::IllegalArgument(format!("Failed to push array: {}", e))),
 			ParameterValue::Map(map) => self
 				.push_map(&map.0)
-				.map_err(|e| BuilderError::IllegalArgument(format!("Failed to push map: {}", e)))?,
-			_ => {
-				return Err(BuilderError::IllegalArgument(
-					"Unsupported parameter type".to_string(),
-				));
-			},
-		};
-
-		Ok(self)
+				.map_err(|e| BuilderError::IllegalArgument(format!("Failed to push map: {}", e))),
+			_ => Err(BuilderError::IllegalArgument("Unsupported parameter type".to_string())),
+		}
 	}
 
-	/// Adds a push operation with the given integer to the script.
-	///
-	/// The integer is encoded in its two's complement representation and little-endian byte order.
-	///
-	/// The integer can be up to 32 bytes in length. Values larger than 32 bytes can be
-	/// handled explicitly with [`ScriptBuilder::try_push_integer`]. This convenience method
-	/// panics on oversized values instead of silently truncating them.
-	///
-	/// # Arguments
-	///
-	/// * `i` - The integer to push to the script
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use num_bigint::BigInt;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_integer(BigInt::from(42));
-	/// ```
-	pub fn push_integer(&mut self, i: BigInt) -> &mut Self {
+	fn push_integer(&mut self, i: BigInt) -> &mut Self {
 		self.try_push_integer(i).unwrap_or_else(|err| {
 			panic!(
 				"integer exceeds Neo VM 32-byte limit; use ScriptBuilder::try_push_integer for fallible handling: {}",
@@ -333,194 +238,35 @@ impl ScriptBuilder {
 		})
 	}
 
-	/// Adds a push operation with the given integer to the script, returning an error
-	/// instead of truncating values that exceed the Neo VM 32-byte integer limit.
-	///
-	/// This method preserves Neo VM signed integer semantics. For example, `255` is encoded
-	/// as `PushInt16` with bytes `[0xff, 0x00]` rather than `PushInt8`, because `PushInt8`
-	/// operands are interpreted as signed 8-bit two's-complement integers.
-	pub fn try_push_integer(&mut self, i: BigInt) -> Result<&mut Self, BuilderError> {
-		if i >= BigInt::from(-1) && i <= BigInt::from(16) {
-			let Some(i32_value) = i.to_i32() else {
-				return Err(BuilderError::IllegalState(
-					"failed to convert small integer to i32".to_string(),
-				));
-			};
-
-			let opcode_u8 = i32_value as u8 + OpCode::PUSH0 as u8;
-			let opcode = OpCode::try_from(opcode_u8).map_err(|_| {
-				BuilderError::IllegalState(format!(
-					"invalid opcode for small integer push: {opcode_u8}",
-				))
-			})?;
-
-			self.op_code(&[opcode]);
-			return Ok(self);
-		}
-
-		let bytes = i.to_signed_bytes_le();
-		let len = bytes.len();
-
-		match len {
-			1 => self.push_opcode_bytes(OpCode::PUSHINT8, bytes),
-			2 => self.push_opcode_bytes(OpCode::PUSHINT16, bytes),
-			len if len <= 4 => self
-				.push_opcode_bytes(OpCode::PUSHINT32, Self::pad_right(&bytes, 4, i.is_negative())),
-			len if len <= 8 => self
-				.push_opcode_bytes(OpCode::PUSHINT64, Self::pad_right(&bytes, 8, i.is_negative())),
-			len if len <= 16 => self.push_opcode_bytes(
-				OpCode::PUSHINT128,
-				Self::pad_right(&bytes, 16, i.is_negative()),
-			),
-			len if len <= 32 => self.push_opcode_bytes(
-				OpCode::PUSHINT256,
-				Self::pad_right(&bytes, 32, i.is_negative()),
-			),
-			_ => {
-				return Err(BuilderError::IllegalArgument(
-					"integer exceeds Neo VM 32-byte limit".to_string(),
-				));
-			},
-		};
-
-		Ok(self)
+	fn try_push_integer(&mut self, i: BigInt) -> Result<&mut Self, BuilderError> {
+		self.emit_push_bigint(i)
+			.map_err(|e| BuilderError::IllegalArgument(e.to_string()))
 	}
 
-	/// Append opcodes to the script in the provided order.
-	///
-	/// # Arguments
-	///
-	/// * `opcode` - The opcode to append
-	/// * `argument` - The data argument for the opcode
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::OpCode;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_opcode_bytes(OpCode::PUSHDATA1, vec![0x01, 0x02, 0x03]);
-	/// ```
-	pub fn push_opcode_bytes(&mut self, opcode: OpCode, argument: Vec<u8>) -> &mut ScriptBuilder {
-		self.script.write_u8(opcode as u8);
-		self.script.write_bytes(&argument);
-
+	fn push_opcode_bytes(&mut self, opcode: OpCode, argument: Vec<u8>) -> &mut ScriptBuilder {
+		self.emit_opcode(opcode);
+		self.emit_bytes(&argument);
 		self
 	}
 
-	fn pad_right(bytes: &[u8], size: usize, negative: bool) -> Vec<u8> {
-		let pad_value = if negative { 0xFF } else { 0 };
-
-		let mut padded = vec![0; size];
-		padded[0..bytes.len()].copy_from_slice(bytes);
-		padded[bytes.len()..].fill(pad_value);
-		padded
+	fn push_data(&mut self, data: Vec<u8>) -> &mut Self {
+		self.emit_push(&data)
 	}
 
-	// Push data handling
-
-	/// Pushes data to the script.
-	///
-	/// # Arguments
-	///
-	/// * `data` - The data to push to the script.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_data("Hello, Neo!".as_bytes().to_vec());
-	/// ```
-	pub fn push_data(&mut self, data: Vec<u8>) -> &mut Self {
-		match data.len() {
-			0..=0xff => {
-				self.op_code(&[OpCode::PUSHDATA1]);
-				self.script.write_u8(data.len() as u8);
-				let _ = self.script.write_bytes(&data);
-			},
-			0x100..=0xffff => {
-				self.op_code(&[OpCode::PUSHDATA2]);
-				self.script.write_u16(data.len() as u16);
-				let _ = self.script.write_bytes(&data);
-			},
-			_ => {
-				self.op_code(&[OpCode::PUSHDATA4]);
-				self.script.write_u32(data.len() as u32);
-				let _ = self.script.write_bytes(&data);
-			}, // _ => return Err(BuilderError::IllegalArgument("Data too long".to_string())),
-		}
-		self
+	fn push_bool(&mut self, b: bool) -> &mut Self {
+		self.emit_push_bool(b)
 	}
 
-	/// Pushes a boolean value to the script.
-	///
-	/// # Arguments
-	///
-	/// * `b` - The boolean value to push to the script.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_bool(true);
-	/// ```
-	pub fn push_bool(&mut self, b: bool) -> &mut Self {
-		if b {
-			self.op_code(&[OpCode::PUSHT])
-		} else {
-			self.op_code(&[OpCode::PUSHF])
-		};
-		self
-	}
-
-	/// Pushes an array of contract parameters to the script.
-	///
-	/// # Arguments
-	///
-	/// * `arr` - A slice of `ContractParameter` values to push to the script.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a mutable reference to the `ScriptBuilder` for method chaining,
-	/// or a `BuilderError` if an error occurs.
-	///
-	pub fn push_array(&mut self, arr: &[ContractParameter]) -> Result<&mut Self, BuilderError> {
+	fn push_array(&mut self, arr: &[ContractParameter]) -> Result<&mut Self, BuilderError> {
 		if arr.is_empty() {
 			self.op_code(&[OpCode::NEWARRAY0]);
 		} else {
-			self.push_params(arr);
+			self.push_params(arr)?;
 		};
 		Ok(self)
 	}
 
-	/// Pushes a map of contract parameters to the script.
-	///
-	/// # Arguments
-	///
-	/// * `map` - A reference to a `HashMap` mapping `ContractParameter` keys to `ContractParameter` values.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a mutable reference to the `ScriptBuilder` for method chaining,
-	/// or a `BuilderError` if an error occurs.
-	pub fn push_map(
+	fn push_map(
 		&mut self,
 		map: &HashMap<ContractParameter, ContractParameter>,
 	) -> Result<&mut Self, BuilderError> {
@@ -534,48 +280,22 @@ impl ScriptBuilder {
 		Ok(self.push_integer(BigInt::from(map.len())).op_code(&[OpCode::PACKMAP]))
 	}
 
-	/// Appends the `Pack` opcode to the script.
-	///
-	/// # Returns
-	///
-	/// A mutable reference to the `ScriptBuilder` for method chaining.
-	pub fn pack(&mut self) -> &mut Self {
+	fn pack(&mut self) -> &mut Self {
 		self.op_code(&[OpCode::PACK])
 	}
 
-	/// Returns the script as a `Bytes` object.
-	pub fn to_bytes(&self) -> Bytes {
-		self.script.to_bytes()
+	fn to_bytes(&self) -> Bytes {
+		self.to_array()
 	}
 
-	/// Builds a verification script for the given public key.
-	///
-	/// # Arguments
-	///
-	/// * `pub_key` - The public key to use for verification.
-	///
-	/// # Returns
-	///
-	/// A `Bytes` object containing the verification script.
-	pub fn build_verification_script(pub_key: &Secp256r1PublicKey) -> Bytes {
+	fn build_verification_script(pub_key: &Secp256r1PublicKey) -> Bytes {
 		let mut sb = ScriptBuilder::new();
 		sb.push_data(pub_key.get_encoded(true))
 			.sys_call(InteropService::SystemCryptoCheckSig);
 		sb.to_bytes()
 	}
 
-	/// Builds a multi-signature script for the given public keys and threshold.
-	///
-	/// # Arguments
-	///
-	/// * `pubkeys` - A mutable slice of `Secp256r1PublicKey` values representing the public keys.
-	/// * `threshold` - The minimum number of signatures required to validate the script.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a `Bytes` object containing the multi-signature script,
-	/// or a `BuilderError` if an error occurs.
-	pub fn build_multi_sig_script(
+	fn build_multi_sig_script(
 		pubkeys: &mut [Secp256r1PublicKey],
 		threshold: u8,
 	) -> Result<Bytes, BuilderError> {
@@ -591,42 +311,7 @@ impl ScriptBuilder {
 		Ok(sb.to_bytes())
 	}
 
-	/// Builds a contract script for the given sender, NEF checksum, and contract name.
-	///
-	/// This method creates a script for deploying a smart contract on the Neo N3 blockchain.
-	///
-	/// # Arguments
-	///
-	/// * `sender` - The 160-bit hash of the contract sender.
-	/// * `nef_checksum` - The checksum of the NEF (Neo Executable Format) file.
-	/// * `name` - The name of the contract.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a `Bytes` object with the contract deployment script,
-	/// or a `BuilderError` if an error occurs.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use primitive_types::H160;
-	/// use std::str::FromStr;
-	///
-	/// let sender = H160::from_str("0xd2a4cff31913016155e38e474a2c06d08be276cf").unwrap();
-	/// let nef_checksum = 1234567890;
-	/// let name = "MyContract";
-	///
-	/// let script = ScriptBuilder::build_contract_script(&sender, nef_checksum, name).unwrap();
-	/// ```
-	/// * `nef_checksum` - The checksum of the NEF file.
-	/// * `name` - The name of the contract.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a `Bytes` object containing the contract script,
-	/// or a `BuilderError` if an error occurs.
-	pub fn build_contract_script(
+	fn build_contract_script(
 		sender: &H160,
 		nef_checksum: u32,
 		name: &str,
@@ -639,62 +324,14 @@ impl ScriptBuilder {
 		Ok(sb.to_bytes())
 	}
 
-	/// Builds a script that calls a contract method and unwraps the iterator result.
-	///
-	/// This method is particularly useful when calling contract methods that return iterators.
-	/// It automatically handles the iteration process and collects the results into an array.
-	///
-	/// # Arguments
-	///
-	/// * `contract_hash` - The 160-bit hash of the contract to call.
-	/// * `method` - The name of the method to call.
-	/// * `params` - A slice of `ContractParameter` values to pass as arguments to the method.
-	/// * `max_items` - The maximum number of items to retrieve from the iterator.
-	/// * `call_flags` - An optional `CallFlags` value specifying the call flags.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing a `Bytes` object with the script that calls the contract method
-	/// and unwraps the iterator result into an array, or a `BuilderError` if an error occurs.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	/// use neo3::neo_types::ContractParameter;
-	/// use neo3::builder::CallFlags;
-	/// use primitive_types::H160;
-	/// use std::str::FromStr;
-	///
-	/// // Call a contract method that returns an iterator and collect up to 100 items
-	/// let contract_hash = H160::from_str("0xd2a4cff31913016155e38e474a2c06d08be276cf").unwrap();
-	/// let method = "getTokens";
-	/// let params = vec![ContractParameter::from("owner_address")];
-	/// let max_items = 100;
-	///
-	/// // Build the script
-	/// let script = ScriptBuilder::build_contract_call_and_unwrap_iterator(
-	///     &contract_hash,
-	///     method,
-	///     &params,
-	///     max_items,
-	///     Some(CallFlags::ALL)
-	/// ).unwrap();
-	///
-	/// // The resulting script will:
-	/// // 1. Call the contract method
-	/// // 2. Iterate through the returned iterator
-	/// // 3. Collect up to max_items into an array
-	/// // 4. Leave the array on the stack
-	/// ```
-	pub fn build_contract_call_and_unwrap_iterator(
+	fn build_contract_call_and_unwrap_iterator(
 		contract_hash: &H160,
 		method: &str,
 		params: &[ContractParameter],
 		max_items: u32,
 		call_flags: Option<CallFlags>,
 	) -> Result<Bytes, BuilderError> {
-		let mut sb = Self::new();
+		let mut sb = ScriptBuilder::new();
 		sb.push_integer(BigInt::from(max_items));
 
 		sb.contract_call(contract_hash, method, params, call_flags)?;
@@ -739,37 +376,14 @@ impl ScriptBuilder {
 
 		Ok(script)
 	}
-
-	/// Returns the length of the script in bytes.
-	///
-	/// This method is useful for determining the current position in the script,
-	/// which is needed for calculating jump offsets in control flow operations.
-	///
-	/// # Returns
-	///
-	/// The length of the script in bytes.
-	///
-	/// # Examples
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptBuilder;
-	///
-	/// let mut builder = ScriptBuilder::new();
-	/// builder.push_data("Hello, Neo!".as_bytes().to_vec());
-	/// let script_length = builder.len();
-	/// println!("Script length: {} bytes", script_length);
-	/// ```
-	pub fn len(&self) -> usize {
-		self.script().size()
-	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{
-		neo_types::{ContractParameter, ContractParameterType, contract::ContractParameterMap},
-		prelude::Bytes,
+	use crate::neo_crypto::utils::ToHexString;
+	use crate::neo_types::{
+		ContractParameter, ContractParameterType, contract::ContractParameterMap,
 	};
 	use num_bigint::BigInt;
 	use std::collections::HashMap;
@@ -844,23 +458,21 @@ mod tests {
 		builder.push_integer(BigInt::from(65535));
 		assert_builder(&builder, &[OpCode::PUSHINT32 as u8, 0xff, 0xff, 0x00, 0x00]);
 
-		// Test negative integers - update expectations to match our more efficient implementation
+		// Test negative integers - PUSHINT64 (minimal width) with 0xFF padding
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(-1000000000000000i64));
-		// Our implementation uses PushInt64 (more efficient) instead of PushInt128
-		// The actual bytes are: [0, 128, 57, 91, 129, 114, 252] padded to 8 bytes with 0xFF
-		let expected_bytes = vec![OpCode::PUSHINT64 as u8, 0, 128, 57, 91, 129, 114, 252, 255];
-		assert_builder(&builder, &expected_bytes);
+		let neg_bytes = BigInt::from(-1000000000000000i64).to_signed_bytes_le();
+		let mut expected_neg = vec![OpCode::PUSHINT64 as u8];
+		expected_neg.extend_from_slice(&neg_bytes);
+		expected_neg.resize(9, 0xFF);
+		assert_builder(&builder, &expected_neg);
 
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(1000000000000000i64));
-		// Similarly, this should use PushInt64 instead of PushInt128
-		// The actual bytes for positive 1000000000000000 should be different
-		let pos_big_int = BigInt::from(1000000000000000i64);
-		let pos_bytes = pos_big_int.to_signed_bytes_le();
+		let pos_bytes = BigInt::from(1000000000000000i64).to_signed_bytes_le();
 		let mut expected_pos = vec![OpCode::PUSHINT64 as u8];
-		let padded_pos = ScriptBuilder::pad_right(&pos_bytes, 8, false);
-		expected_pos.extend(padded_pos);
+		expected_pos.extend_from_slice(&pos_bytes);
+		expected_pos.resize(9, 0x00);
 		assert_builder(&builder, &expected_pos);
 	}
 
@@ -908,7 +520,6 @@ mod tests {
 		let script = ScriptBuilder::build_verification_script(&public_key);
 
 		// The script should be: PushData1 (0x0c) + length (33/0x21) + public key (33 bytes) + Syscall (0x41) + SystemCryptoCheckSig hash
-		// Let's build the expected result dynamically to ensure it's correct
 		let mut expected = vec![0x0c, 0x21]; // PushData1 + length 33
 		expected.extend_from_slice(
 			&hex::decode("035fdb1d1f06759547020891ae97c729327853aeb1256b6fe0473bc2e9fa42ff50")
@@ -983,9 +594,5 @@ mod tests {
 
 	fn assert_builder(builder: &ScriptBuilder, expected: &[u8]) {
 		assert_eq!(builder.to_bytes().to_vec(), expected);
-	}
-
-	fn byte_array(size: usize) -> Vec<u8> {
-		(0..size).map(|i| (i % 256) as u8).collect()
 	}
 }

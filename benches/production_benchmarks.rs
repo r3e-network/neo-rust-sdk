@@ -39,7 +39,7 @@ use criterion::{
 	BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
 };
 use neo3::{
-	neo_builder::ScriptBuilder,
+	neo_builder::{ScriptBuilder, ScriptBuilderExt},
 	neo_crypto::{HashableForVec, KeyPair},
 	neo_types::OpCode,
 };

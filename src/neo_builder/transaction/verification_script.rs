@@ -9,7 +9,7 @@ use crate::{
 };
 
 use crate::{
-	builder::{BuilderError, InteropService, ScriptBuilder},
+	builder::{BuilderError, InteropService, ScriptBuilder, ScriptBuilderExt},
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
 	crypto::{HashableForVec, Secp256r1Signature},

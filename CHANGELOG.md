@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 8 of the node-convergence campaign flips
+  `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
+  `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`
+  accessors) was deleted; `ScriptBuilder` is now a direct `pub use` of the
+  `neo3_vm::ScriptBuilder`. The SDK-domain API — `contract_call`,
+  `push_param`/`push_params`/`push_array`/`push_map`,
+  `push_integer`/`try_push_integer`, `push_data`/`push_bool`,
+  `op_code`/`op_code_with_arg`, `sys_call`, `pack`, `to_bytes`, and the
+  `build_verification_script`/`build_multi_sig_script`/
+  `build_contract_script`/`build_contract_call_and_unwrap_iterator` helpers —
+  moved to the new `ScriptBuilderExt` extension trait implemented for the
+  canonical builder; import the trait wherever the builder is used. Opcode
+  emission and push encoding are now the node VM's (byte-identical output:
+  same PUSHDATA1/2/4 length thresholds, minimal PUSHINT widths with
+  sign-extension padding) and syscall hashes are computed by the canonical
+  `neo3_vm::interop_hash`.
 - **Breaking**: wave 7 of the node-convergence campaign replaced the last
   SDK-owned protocol definitions with direct node re-exports: `Hardfork`,
   `OracleResponseCode`, `TransactionAttributeType`, `Role`, `WitnessScope`,

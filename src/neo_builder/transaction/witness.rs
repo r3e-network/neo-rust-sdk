@@ -1,6 +1,8 @@
 use crate::{
 	Bytes, ContractParameter,
-	builder::{BuilderError, InvocationScript, ScriptBuilder, VerificationScript},
+	builder::{
+		BuilderError, InvocationScript, ScriptBuilder, ScriptBuilderExt, VerificationScript,
+	},
 	codec::{Decoder, Encoder, NeoSerializable},
 	crypto::{KeyPair, Secp256r1PublicKey, Secp256r1Signature},
 };

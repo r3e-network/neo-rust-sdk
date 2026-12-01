@@ -17,7 +17,7 @@ mod tests {
 	use crate::{
 		ContractParameter, InvocationResult,
 		builder::{
-			AccountSigner, BuilderError, ContractSigner, ScriptBuilder, Signer,
+			AccountSigner, BuilderError, ContractSigner, ScriptBuilder, ScriptBuilderExt, Signer,
 			TransactionAttribute, TransactionBuilder, TransactionError, Witness, init_logger,
 		},
 		config::{NeoConstants, TestConstants},

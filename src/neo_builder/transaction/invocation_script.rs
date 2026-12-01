@@ -2,7 +2,7 @@ use std::hash::Hash;
 
 use crate::{
 	OpCode,
-	builder::{BuilderError, ScriptBuilder},
+	builder::{BuilderError, ScriptBuilder, ScriptBuilderExt},
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
 	crypto::{KeyPair, Secp256r1Signature},

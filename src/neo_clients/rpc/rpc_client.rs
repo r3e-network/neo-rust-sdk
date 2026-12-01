@@ -20,7 +20,8 @@ use url::Url;
 // Replace the generic import with specific imports
 use crate::{
 	neo_builder::{
-		BuilderError, InteropService, ScriptBuilder, TransactionBuilder, TransactionSigner,
+		BuilderError, InteropService, ScriptBuilder, ScriptBuilderExt, TransactionBuilder,
+		TransactionSigner,
 	},
 	neo_clients::{APITrait, Http, JsonRpcProvider, ProviderError, RwClient},
 };

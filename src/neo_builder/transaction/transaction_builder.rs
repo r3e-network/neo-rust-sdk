@@ -986,7 +986,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// # Examples
 	///
 	/// ```no_run
-	/// use neo3::neo_builder::{TransactionBuilder, ScriptBuilder, AccountSigner};
+	/// use neo3::neo_builder::{TransactionBuilder, ScriptBuilder, ScriptBuilderExt, AccountSigner};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	/// use neo3::neo_types::ContractParameter;

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use neo3::{
-	neo_builder::{AccountSigner, ScriptBuilder, Signer, TransactionBuilder},
+	neo_builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, Signer, TransactionBuilder},
 	neo_clients::HttpProvider,
 	neo_protocol::{Account, AccountTrait},
 	neo_types::{ContractParameter, OpCode, ScriptHash},

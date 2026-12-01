@@ -374,7 +374,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// # Examples
 	///
 	/// ```rust,no_run
-	/// use neo3::neo_builder::{ScriptBuilder, AccountSigner, TransactionBuilder, CallFlags};
+	/// use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, AccountSigner, TransactionBuilder, CallFlags};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	/// use neo3::neo_types::{Address, ContractParameter, ScriptHash, AddressExtension};
@@ -482,7 +482,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// # Examples
 	///
 	/// ```rust,no_run
-	/// use neo3::neo_builder::{ScriptBuilder, AccountSigner, TransactionBuilder, CallFlags};
+	/// use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, AccountSigner, TransactionBuilder, CallFlags};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	/// use neo3::neo_types::{ContractParameter, ScriptHash};
@@ -612,7 +612,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// # Examples
 	///
 	/// ```rust,no_run
-	/// use neo3::neo_builder::{ScriptBuilder, AccountSigner, TransactionBuilder, CallFlags};
+	/// use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, AccountSigner, TransactionBuilder, CallFlags};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	/// use neo3::neo_types::{ContractParameter, ScriptHash};

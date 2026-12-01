@@ -54,7 +54,7 @@
 //! # }
 //! ```
 
-use crate::neo_builder::{ScriptBuilder, Signer};
+use crate::neo_builder::{ScriptBuilder, ScriptBuilderExt, Signer};
 use crate::neo_clients::{APITrait, HttpProvider, RpcClient};
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 // use crate::neo_protocol::AccountTrait;
