@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 25 of the node-convergence campaign makes the SDK depend on
+  the node directly (`neo3-rpc-client`, `neo3_json`, `neo3_vm`, `neo3_primitives`,
+  `neo3_protocol`) and deletes every SDK-owned wire model that duplicated a node
+  model. `InvocationResult` is now a thin facade over `neo3_rpc_client`'s
+  `RpcInvokeResult` (the node's string `gas_consumed`, `vm_state`,
+  `exception_message`), `ApplicationLog` a facade over `RpcApplicationLog`, and
+  `LogNotification`/`Execution` are re-exports of the node's notification and
+  execution models. The signature-only response files (`NeoGetVersion`,
+  `NeoValidateAddress`, `NeoGetPeers`, `NeoNetworkFee`, `NeoSubmitBlock`,
+  `NeoListPlugins`, `NeoGetMemPool`, `NeoFindStates`, `NeoGetStateRoot`,
+  `NeoGetStateHeight`, `NeoGetUnclaimedGas`, `NeoGetNextBlockValidators`, the NEP-11
+  and NEP-17 balance/transfer models) are `pub use` re-exports of the canonical
+  node types. Where the SDK's `H160`/`H256` meet the node's `UInt160`/`UInt256`,
+  the conversion bridges `script_hash_from_uint160`, `uint160_from_script_hash`,
+  `uint256_from_h256` and `h256_from_uint256` are the only translation points.
+  **Fixes**: unclaimed GAS totals now sum the integer and fractional parts as
+  an exact decimal instead of discarding the fraction (`UnclaimedGasExt::summed`),
+  NEP-17 balances follow the node's `RpcNep17Balance` shape (amount as a canonical
+  integer; decimals and symbol are resolved from the token contract) and
+  `getversion` is parsed with the node's strict wire form. Removed: `HardForks`,
+  `deserialize_hardforks`, `neo_get_token_balances`/`neo_get_token_transfers` and
+  the SDK-owned `Notification` struct.
+
 - **Breaking**: wave 24 of the node-convergence campaign replaces the SDK's
   `StackItem` enum with a re-export of the canonical `neo3_vm::StackValue` and
   adds the canonical `StackItemType` enum to the public surface. Variants are
@@ -37,9 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the root name, NEP-17 balances are decoded through the node's canonical
   integer decoding instead of the legacy byte form, and `NotaryDeposit`,
   `WhitelistedContract` and `ContractIdentifiers` accepted only `Struct { .. }`
-  payload shapes. Node-side
-  enabler (r3e-network/neo-rs `ba0ea2144`): `StackValue` wire serde and
-  wire-exact RPC client models.
+  payload shapes. Node-side enabler (r3e-network/neo-rs `ba0ea2144`): `StackValue`
+  wire serde and wire-exact RPC client models.
 
 - **Breaking**: wave 23 of the node-convergence campaign replaces the SDK's
   `ContractParameter` struct with a direct `pub use` re-export of the canonical

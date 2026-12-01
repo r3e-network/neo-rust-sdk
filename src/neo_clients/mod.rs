@@ -97,7 +97,7 @@ pub use connection_pool::{ConnectionPool, PoolConfig, PoolStats};
 pub use errors::ProviderError;
 pub use ext::*;
 #[cfg(any(test, feature = "mock"))]
-pub use mock_client::MockClient;
+pub use mock_client::{MockClient, node_version_json};
 pub use production_client::{ProductionClientConfig, ProductionClientStats, ProductionRpcClient};
 pub use rate_limiter::{RateLimitPermit, RateLimiter, RateLimiterBuilder, RateLimiterPresets};
 pub use rpc::*;

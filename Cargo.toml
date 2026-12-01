@@ -200,6 +200,8 @@ neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/ne
 neo3-vm = { package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-protocol = { package = "neo-protocol", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 neo3-smart-contract = { package = "neo-smart-contract", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+# JSON-RPC wire models and the shared RPC error vocabulary (C# `RpcClient` DTOs).
+neo3-rpc-client = { package = "neo-rpc-client", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained
@@ -351,3 +353,11 @@ neo-crypto = { path = "../neo-rs/neo-crypto" }
 neo-vm = { path = "../neo-rs/neo-vm" }
 neo-protocol = { path = "../neo-rs/neo-protocol" }
 neo-smart-contract = { path = "../neo-rs/neo-smart-contract" }
+# neo-rpc-client and the node crates it binds (ledger, storage, wallets,
+# native contracts, actors).
+neo-rpc-client = { path = "../neo-rs/neo-rpc-client" }
+neo-actors = { path = "../neo-rs/neo-actors" }
+neo-ledger = { path = "../neo-rs/neo-ledger" }
+neo-storage = { path = "../neo-rs/neo-storage" }
+neo-native-contracts = { path = "../neo-rs/neo-native-contracts" }
+neo-wallets = { path = "../neo-rs/neo-wallets" }

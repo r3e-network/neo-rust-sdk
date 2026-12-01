@@ -54,7 +54,7 @@
 //! # }
 //! ```
 
-use crate::neo_builder::{ScriptBuilder, ScriptBuilderExt, Signer};
+use crate::neo_builder::{ScriptBuilder, ScriptBuilderExt, Signer, script_hash_from_uint160};
 use crate::neo_clients::{APITrait, HttpProvider, RpcClient};
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 // use crate::neo_protocol::AccountTrait;
@@ -439,7 +439,7 @@ impl TransactionSimulator {
 		signers: Vec<Signer>,
 	) -> Result<SimulationResult, NeoError> {
 		// Determine success
-		let success = matches!(result.state, NeoVMStateType::Halt);
+		let success = result.state == neo3_vm::VmState::Halt;
 
 		// Parse notifications
 		let notifications = self.parse_notifications(&result);
@@ -454,7 +454,7 @@ impl TransactionSimulator {
 
 		Ok(SimulationResult {
 			success,
-			vm_state: result.state,
+			vm_state: result.vm_state(),
 			gas_consumed,
 			system_fee,
 			network_fee,
@@ -494,18 +494,13 @@ impl TransactionSimulator {
 	) -> Vec<Notification> {
 		result
 			.notifications
-			.as_ref()
-			.map(|notifications| {
-				notifications
-					.iter()
-					.map(|n| Notification {
-						contract: n.contract,
-						event_name: n.event_name.clone(),
-						state: serde_json::to_value(&n.state).unwrap_or(serde_json::Value::Null),
-					})
-					.collect()
+			.iter()
+			.map(|n| Notification {
+				contract: script_hash_from_uint160(&n.contract),
+				event_name: n.event_name.clone(),
+				state: serde_json::to_value(&n.state).unwrap_or(serde_json::Value::Null),
 			})
-			.unwrap_or_default()
+			.collect()
 	}
 
 	/// Analyze state changes from the invocation
@@ -520,13 +515,11 @@ impl TransactionSimulator {
 		let updates = Vec::new();
 
 		// Parse notifications for transfers and balance changes
-		if let Some(notifications) = &result.notifications {
-			for notification in notifications {
-				if notification.event_name == "Transfer"
-					&& let Some(transfer) = self.parse_transfer_notification(notification).await
-				{
-					transfers.push(transfer);
-				}
+		for notification in &result.notifications {
+			if notification.event_name == "Transfer"
+				&& let Some(transfer) = self.parse_transfer_notification(notification).await
+			{
+				transfers.push(transfer);
 			}
 		}
 
@@ -554,21 +547,24 @@ impl TransactionSimulator {
 		let to = Self::stack_item_to_address(to_item)?;
 		let amount = amount_item.as_int()?.to_string();
 
-		let token_symbol = if let Some(symbol) = self.symbol_cache.get(&notification.contract) {
+		// The node models the emitting contract as its canonical `UInt160`.
+		let contract = script_hash_from_uint160(&notification.contract);
+
+		let token_symbol = if let Some(symbol) = self.symbol_cache.get(&contract) {
 			symbol.clone()
 		} else {
-			match self.get_token_symbol(&notification.contract).await {
+			match self.get_token_symbol(&contract).await {
 				Ok(symbol) => {
-					self.symbol_cache.insert(notification.contract, symbol.clone());
+					self.symbol_cache.insert(contract, symbol.clone());
 					symbol
 				},
 				// Do not cache the fallback: a transient RPC failure should not
 				// pin a hex string as the token's symbol for the simulator's lifetime.
-				Err(_) => notification.contract.to_hex(),
+				Err(_) => contract.to_hex(),
 			}
 		};
 
-		Some(TokenTransfer { token: notification.contract, symbol: token_symbol, from, to, amount })
+		Some(TokenTransfer { token: contract, symbol: token_symbol, from, to, amount })
 	}
 
 	/// Decode a 20-byte script hash stack item into a Neo N3 address.
@@ -942,8 +938,7 @@ mod tests {
 	async fn test_parse_invocation_result_rejects_invalid_gas_consumed() {
 		let client = Arc::new(RpcClient::new(HttpProvider::new("http://localhost:10332").unwrap()));
 		let mut simulator = TransactionSimulator::new(client);
-		let result =
-			InvocationResult { gas_consumed: "not-a-number".to_string(), ..Default::default() };
+		let result = InvocationResult::default().with_gas_consumed("not-a-number");
 
 		let err = simulator.parse_invocation_result(result, &[], vec![]).await.unwrap_err();
 
@@ -957,10 +952,8 @@ mod tests {
 
 	#[test]
 	fn test_extract_token_symbol_reads_first_stack_item() {
-		let result = InvocationResult {
-			stack: vec![StackItem::ByteString(b"GAS".to_vec())],
-			..Default::default()
-		};
+		let result =
+			InvocationResult::default().with_stack(vec![StackItem::ByteString(b"GAS".to_vec())]);
 
 		let symbol = TransactionSimulator::extract_token_symbol(&result).unwrap();
 		assert_eq!(symbol, "GAS");
@@ -968,7 +961,7 @@ mod tests {
 
 	#[test]
 	fn test_extract_token_symbol_rejects_non_string_items() {
-		let result = InvocationResult { stack: vec![StackItem::Map(vec![])], ..Default::default() };
+		let result = InvocationResult::default().with_stack(vec![StackItem::Map(vec![])]);
 
 		let err = TransactionSimulator::extract_token_symbol(&result).unwrap_err();
 		match err {
@@ -1046,7 +1039,7 @@ mod tests {
 			StackItem::Integer(1_000_000),
 		]);
 		let notification = ContractNotification {
-			contract: crate::neo_types::ScriptHash::zero(),
+			contract: neo3_primitives::UInt160::zero(),
 			event_name: "Transfer".to_string(),
 			state,
 		};
@@ -1075,7 +1068,7 @@ mod tests {
 		// NEP-11 transfers carry a 4-element state; they must be skipped, not
 		// reported with fabricated from/to/amount.
 		let notification = ContractNotification {
-			contract: crate::neo_types::ScriptHash::zero(),
+			contract: neo3_primitives::UInt160::zero(),
 			event_name: "Transfer".to_string(),
 			state: StackItem::Array(vec![
 				StackItem::ByteString(vec![0, 0, 0]),

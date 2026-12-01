@@ -1,8 +1,3 @@
-use serde::{Deserialize, Serialize};
+//! `listplugins` entries; the node's RPC client owns the wire type.
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Plugin {
-	pub name: String,
-	pub version: String,
-	pub interfaces: Vec<String>,
-}
+pub use neo3_rpc_client::models::RpcPlugin as Plugin;

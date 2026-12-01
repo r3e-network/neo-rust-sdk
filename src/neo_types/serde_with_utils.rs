@@ -79,7 +79,6 @@ use crate::{
 	Address, AddressOrScriptHash, ScriptHash, ScriptHashExtension,
 	builder::WitnessScope,
 	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1PublicKeyExt},
-	neo_protocol::HardForks,
 	neo_types::{
 		encode_string_h160, encode_string_h256, encode_string_u256, parse_address,
 		parse_string_h160, parse_string_h256, parse_string_u64, parse_string_u256,
@@ -1423,44 +1422,6 @@ where
 	}
 
 	deserializer.deserialize_any(StringOrVec)
-}
-
-// Custom deserializer function
-pub fn deserialize_hardforks<'de, D>(deserializer: D) -> Result<Vec<HardForks>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	struct HardforksVisitor;
-
-	impl<'de> Visitor<'de> for HardforksVisitor {
-		type Value = Vec<HardForks>;
-
-		fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-			formatter.write_str("a list or a single Hardforks value")
-		}
-
-		fn visit_seq<V>(self, mut seq: V) -> Result<Vec<HardForks>, V::Error>
-		where
-			V: serde::de::SeqAccess<'de>,
-		{
-			let mut values = Vec::new();
-			while let Some(value) = seq.next_element()? {
-				values.push(value);
-			}
-			Ok(values)
-		}
-
-		fn visit_map<V>(self, map: V) -> Result<Vec<HardForks>, V::Error>
-		where
-			V: serde::de::MapAccess<'de>,
-		{
-			let single_value: HardForks =
-				Deserialize::deserialize(de::value::MapAccessDeserializer::new(map))?;
-			Ok(vec![single_value])
-		}
-	}
-
-	deserializer.deserialize_any(HardforksVisitor)
 }
 
 #[cfg(test)]

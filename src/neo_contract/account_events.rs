@@ -57,6 +57,8 @@ use crate::{
 	neo_types::{ScriptHashExtension, StackItem},
 };
 
+use crate::neo_builder::script_hash_from_uint160;
+
 /// A single account event notification, paired with the chain context
 /// (transaction hash and block index) in which it was emitted.
 ///
@@ -305,8 +307,9 @@ impl AccountEventQuery {
 	/// can filter notifications they obtained through other means (for example a
 	/// WebSocket subscription) using the exact same rules.
 	pub fn matches_account(&self, notification: &LogNotification) -> bool {
+		// The node models the emitting contract as its canonical `UInt160`.
 		if let Some(contract) = self.contract_filter
-			&& notification.contract != contract
+			&& script_hash_from_uint160(&notification.contract) != contract
 		{
 			return false;
 		}
@@ -334,7 +337,7 @@ impl AccountEventQuery {
 			for (index, notification) in execution.notifications.iter().enumerate() {
 				if self.matches_account(notification) {
 					results.push(AccountEventResult::new(
-						notification.contract,
+						script_hash_from_uint160(&notification.contract),
 						notification.event_name.clone(),
 						notification.state.clone(),
 						tx_hash,
@@ -489,9 +492,13 @@ impl AccountEventQuery {
 mod tests {
 	use super::*;
 	use crate::{
+		neo_builder::{h256_from_uint256, uint160_from_script_hash, uint256_from_h256},
 		neo_clients::{MockProvider, RpcClient},
 		neo_protocol::{Execution, NeoBlock, RTransaction},
 	};
+	use neo3_primitives::TriggerType;
+	use neo3_rpc_client::models::RpcApplicationLog;
+	use neo3_vm::VmState;
 	use serde_json::json;
 	use std::str::FromStr;
 
@@ -516,17 +523,35 @@ mod tests {
 		StackItem::Buffer(hash.as_bytes().to_vec())
 	}
 
+	/// A notification raised by `contract`, as the node models it.
+	fn notification(contract: H160, event_name: String, state: StackItem) -> LogNotification {
+		LogNotification { contract: uint160_from_script_hash(&contract), event_name, state }
+	}
+
 	/// A `Transfer`-shaped notification whose state references `account`.
 	fn account_notification(contract: H160, event_name: &str, account: H160) -> LogNotification {
 		let state = StackItem::Array(vec![account_byte_string(account), StackItem::Integer(42)]);
-		LogNotification::new(contract, event_name.to_string(), state)
+		notification(contract, event_name.to_string(), state)
 	}
 
 	fn application_log(tx_hash: H256, notifications: Vec<LogNotification>) -> ApplicationLog {
-		ApplicationLog {
-			transaction_id: tx_hash,
-			executions: vec![Execution { notifications, ..Default::default() }],
-		}
+		ApplicationLog::new(RpcApplicationLog {
+			tx_id: Some(uint256_from_h256(&tx_hash)),
+			block_hash: None,
+			executions: vec![Execution {
+				trigger: TriggerType::Application,
+				vm_state: VmState::Halt,
+				gas_consumed: "0".to_string(),
+				exception_message: None,
+				stack: vec![],
+				notifications,
+			}],
+		})
+	}
+
+	/// The transaction a test application log belongs to.
+	fn log_tx_hash(log: &ApplicationLog) -> H256 {
+		h256_from_uint256(&log.tx_id.expect("a test log carries a tx id"))
 	}
 
 	fn transaction(tx_hash: H256) -> RTransaction {
@@ -566,16 +591,17 @@ mod tests {
 	}
 
 	fn push_block_with_logs(provider: &MockProvider, index: u32, logs: &[ApplicationLog]) {
-		let transactions = logs.iter().map(|log| transaction(log.transaction_id)).collect();
+		let transactions = logs.iter().map(|log| transaction(log_tx_hash(log))).collect();
 		provider.push_result_with_params(
 			"getblock",
 			json!([index, 1]),
 			serde_json::to_value(block(index, transactions)).unwrap(),
 		);
 		for log in logs {
+			let tx_hash = log_tx_hash(log);
 			provider.push_result_with_params(
 				"getapplicationlog",
-				json!([hex::encode(log.transaction_id.0)]),
+				json!([hex::encode(tx_hash.0)]),
 				serde_json::to_value(log).unwrap(),
 			);
 		}
@@ -650,7 +676,7 @@ mod tests {
 		assert!(!query.matches_account(&account_notification(contract, "Transfer", other_account)));
 
 		// Negative: no byte-string payload at all.
-		let empty = LogNotification::new(contract, "Transfer".to_string(), StackItem::Null);
+		let empty = notification(contract, "Transfer".to_string(), StackItem::Null);
 		assert!(!query.matches_account(&empty));
 	}
 
@@ -679,7 +705,7 @@ mod tests {
 
 		// Positive: a `Buffer` leaf (not a `ByteString`) that matches the account.
 		let buffer_state = StackItem::Array(vec![account_buffer(account)]);
-		assert!(query.matches_account(&LogNotification::new(
+		assert!(query.matches_account(&notification(
 			contract,
 			"Transfer".to_string(),
 			buffer_state,
@@ -693,7 +719,7 @@ mod tests {
 				StackItem::Array(vec![account_byte_string(account)]),
 			)]),
 		]);
-		assert!(query.matches_account(&LogNotification::new(
+		assert!(query.matches_account(&notification(
 			contract,
 			"Transfer".to_string(),
 			nested_state,
@@ -701,7 +727,7 @@ mod tests {
 
 		// Negative: a 19-byte `ByteString` must NOT match (wrong length).
 		let short_state = StackItem::Array(vec![StackItem::ByteString(vec![0xaa; 19])]);
-		assert!(!query.matches_account(&LogNotification::new(
+		assert!(!query.matches_account(&notification(
 			contract,
 			"Transfer".to_string(),
 			short_state,
@@ -712,7 +738,7 @@ mod tests {
 			StackItem::ByteString(b"to".to_vec()),
 			StackItem::Array(vec![account_buffer(other_account)]),
 		)])]);
-		assert!(!query.matches_account(&LogNotification::new(
+		assert!(!query.matches_account(&notification(
 			contract,
 			"Transfer".to_string(),
 			other_nested,

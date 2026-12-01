@@ -640,6 +640,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	/// use neo3::neo_types::{ContractParameter, ScriptHash};
 	/// use std::str::FromStr;
+	/// use neo3_vm::VmState;
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -689,7 +690,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///     let app_log = transaction.get_application_log(&client).await?;
 	///     println!("🔍 Transaction execution analysis:");
 	///     if let Ok(execution) = app_log.get_first_execution() {
-	///         println!("  Execution state: {:?}", execution.state);
+	///         println!("  Execution state: {:?}", execution.vm_state);
 	///         println!("  GAS consumed: {}", execution.gas_consumed);
 	///         
 	///         // Process contract notifications and events
@@ -707,11 +708,11 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///             println!("📊 Return values: {:?}", execution.stack);
 	///         }
 	///         
-	///         if execution.state.to_string() == "HALT" {
+	///         if execution.vm_state == VmState::Halt {
 	///             println!("🎉 Smart contract executed successfully!");
 	///         } else {
 	///             println!("❌ Smart contract execution failed");
-	///             if let Some(exception) = &execution.exception {
+	///             if let Some(exception) = &execution.exception_message {
 	///                 println!("   Exception: {}", exception);
 	///             }
 	///         }

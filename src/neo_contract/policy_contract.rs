@@ -705,20 +705,20 @@ mod tests {
 	use super::*;
 	use crate::{
 		neo_clients::{MockProvider, RpcClient},
-		neo_types::{InvocationResult, NeoVMStateType, StackItem},
+		neo_types::{InvocationResult, StackItem},
 	};
+	use neo3_vm::VmState;
 	use serde_json::json;
 
 	fn iterator_invocation_result(session_id: &str, iterator_id: &str) -> InvocationResult {
 		InvocationResult::new(
 			String::new(),
-			NeoVMStateType::Halt,
+			VmState::Halt,
 			"0".to_string(),
 			None,
-			None,
+			vec![],
 			None,
 			vec![StackItem::Interop(0)],
-			None,
 			None,
 			Some(session_id.to_string()),
 		)
@@ -740,13 +740,12 @@ mod tests {
 	fn simple_invocation_result(stack: Vec<StackItem>) -> InvocationResult {
 		InvocationResult::new(
 			String::new(),
-			NeoVMStateType::Halt,
+			VmState::Halt,
 			"0".to_string(),
 			None,
-			None,
+			vec![],
 			None,
 			stack,
-			None,
 			None,
 			None,
 		)

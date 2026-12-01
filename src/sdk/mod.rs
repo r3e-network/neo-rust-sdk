@@ -99,9 +99,9 @@ pub use self::fee::{FeeAdjustment, FeePriority};
 use self::retry::{DEFAULT_RETRY_DELAY, retry_network};
 use crate::sdk::fee::{FeePolicy, resolve_fee_adjustment};
 use crate::{
+	neo_builder::script_hash_from_uint160,
 	neo_clients::{APITrait, HttpProvider, RpcCache, RpcClient},
 	neo_error::unified::{ErrorRecovery, NeoError},
-	neo_types::VMState,
 	neo_types::{
 		ContractParameter, ContractParameterExt, ScriptHash, ScriptHashExtension, StackItem,
 		StackValueExt,
@@ -950,28 +950,23 @@ impl Neo {
 
 		let mut tokens = Vec::new();
 		for b in nep17.balances {
-			if b.asset_hash == neo_hash || b.asset_hash == gas_hash {
+			// The node models the asset as its canonical `UInt160`.
+			let asset_hash = script_hash_from_uint160(&b.asset_hash);
+			if asset_hash == neo_hash || asset_hash == gas_hash {
 				continue;
 			}
 
-			// Standard `getnep17balances` responses omit `symbol`/`decimals`;
-			// fall back to querying the token contract instead of failing the
-			// whole balance request for one unknown token.
-			let asset_hash = b.asset_hash;
-			let decimals = match b.decimals.as_deref() {
-				Some(raw) => parse_nep17_decimals(raw, &asset_hash)?,
-				None => self.fetch_nep17_decimals(&asset_hash).await?,
-			};
-			let amount = DecimalAmount::try_from_raw(b.amount, decimals)
+			// `getnep17balances` carries no `symbol`/`decimals`; read both from
+			// the token contract instead of failing the whole balance request for
+			// one unknown token.
+			let decimals = self.fetch_nep17_decimals(&asset_hash).await?;
+			let amount = DecimalAmount::try_from_raw(b.amount.to_string(), decimals)
 				.map_err(|err| invalid_balance_response(&asset_hash.to_hex(), err.to_string()))?;
 
-			let symbol = match b.symbol.or(b.name) {
-				Some(symbol) => symbol,
-				None => self
-					.fetch_nep17_symbol(&asset_hash)
-					.await
-					.unwrap_or_else(|| asset_hash.to_hex()),
-			};
+			let symbol = self
+				.fetch_nep17_symbol(&asset_hash)
+				.await
+				.unwrap_or_else(|| asset_hash.to_hex());
 
 			tokens.push(TokenBalance { contract: asset_hash, symbol, amount });
 		}
@@ -1464,14 +1459,14 @@ impl Neo {
 					// A reverted invocation also produces an application log;
 					// only HALT executions mean the transaction succeeded.
 					if let Some(execution) =
-						log.executions.iter().find(|exec| exec.state != VMState::Halt)
+						log.executions.iter().find(|exec| exec.vm_state != neo3_vm::VmState::Halt)
 					{
 						return Err(NeoError::Transaction {
 							message: format!(
 								"Transaction failed with VM state {:?}{}",
-								execution.state,
+								execution.vm_state,
 								execution
-									.exception
+									.exception_message
 									.as_deref()
 									.map(|e| format!(": {e}"))
 									.unwrap_or_default()
@@ -1795,20 +1790,6 @@ fn parse_balance_stack_item_u64(item: &StackItem, token: &str) -> Result<u64, Ne
 	}
 }
 
-fn parse_nep17_decimals(decimals: &str, asset_hash: &ScriptHash) -> Result<u8, NeoError> {
-	decimals.parse::<u8>().map_err(|_| NeoError::Other {
-		message: format!(
-			"Invalid decimals '{}' for NEP-17 token {}",
-			decimals,
-			asset_hash.to_hex()
-		),
-		source: None,
-		recovery: ErrorRecovery::new()
-			.suggest("Retry against another RPC endpoint")
-			.suggest("Verify the token contract returns a valid decimals value"),
-	})
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2045,19 +2026,6 @@ mod tests {
 				assert!(message.contains("balance cannot be negative"));
 			},
 			other => panic!("expected balance parsing error, got {other:?}"),
-		}
-	}
-
-	#[test]
-	fn test_parse_nep17_decimals_rejects_invalid_value() {
-		let asset_hash = ScriptHash::zero();
-		let err = parse_nep17_decimals("not-a-u8", &asset_hash).unwrap_err();
-
-		match err {
-			NeoError::Other { message, .. } => {
-				assert!(message.contains("Invalid decimals"));
-			},
-			other => panic!("expected decimals parsing error, got {other:?}"),
 		}
 	}
 }

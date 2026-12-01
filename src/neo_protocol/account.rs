@@ -86,7 +86,7 @@ use signature::{Error, hazmat::PrehashSigner};
 
 use crate::{
 	Base64Encode, ScriptHashExtension,
-	neo_builder::VerificationScript,
+	neo_builder::{VerificationScript, script_hash_from_uint160},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient, public_key_to_address},
 	neo_crypto::{KeyPair, Secp256r1PublicKey, Secp256r1Signature, private_key_from_wif},
 	neo_protocol::{NEP2, get_nep2_from_private_key, get_private_key_from_nep2},
@@ -835,8 +835,9 @@ impl Account {
 			provider.get_nep17_balances(self.address_or_scripthash().script_hash()).await?;
 		let mut balances = HashMap::new();
 		for balance in response.balances {
-			let asset_hash = balance.asset_hash;
-			let amount = balance.amount.parse::<u64>().map_err(|e| {
+			// The node models the asset as its canonical `UInt160`.
+			let asset_hash = script_hash_from_uint160(&balance.asset_hash);
+			let amount = u64::try_from(balance.amount).map_err(|e| {
 				ProviderError::CustomError(format!("Failed to parse balance amount: {e}"))
 			})?;
 			balances.insert(asset_hash, amount);

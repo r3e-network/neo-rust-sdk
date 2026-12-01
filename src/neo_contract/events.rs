@@ -49,6 +49,7 @@
 use primitive_types::{H160, H256};
 use serde::{Deserialize, Serialize};
 
+use crate::neo_builder::script_hash_from_uint160;
 use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_contract::ContractError,
@@ -100,7 +101,7 @@ impl ContractEventResult {
 		notification_index: usize,
 	) -> Self {
 		Self {
-			contract: notification.contract,
+			contract: script_hash_from_uint160(&notification.contract),
 			event_name: notification.event_name.clone(),
 			state: notification.state.clone(),
 			tx_hash,
@@ -201,7 +202,8 @@ impl ContractEventQuery {
 	/// can filter notifications they obtained through other means (for example a
 	/// WebSocket subscription) using the exact same rules.
 	pub fn matches(&self, notification: &LogNotification) -> bool {
-		if notification.contract != self.contract {
+		// The node models the emitting contract as its canonical `UInt160`.
+		if script_hash_from_uint160(&notification.contract) != self.contract {
 			return false;
 		}
 		match &self.event_name {
@@ -307,9 +309,13 @@ impl ContractEventQuery {
 mod tests {
 	use super::*;
 	use crate::{
+		neo_builder::{uint160_from_script_hash, uint256_from_h256},
 		neo_clients::{MockProvider, RpcClient},
 		neo_protocol::{Execution, NeoBlock, RTransaction},
 	};
+	use neo3_primitives::TriggerType;
+	use neo3_rpc_client::models::RpcApplicationLog;
+	use neo3_vm::VmState;
 	use serde_json::json;
 	use std::str::FromStr;
 
@@ -318,14 +324,26 @@ mod tests {
 	}
 
 	fn notification(contract: H160, event_name: &str) -> LogNotification {
-		LogNotification::new(contract, event_name.to_string(), StackItem::Null)
+		LogNotification {
+			contract: uint160_from_script_hash(&contract),
+			event_name: event_name.to_string(),
+			state: StackItem::Null,
+		}
 	}
 
 	fn application_log(tx_hash: H256, notifications: Vec<LogNotification>) -> ApplicationLog {
-		ApplicationLog {
-			transaction_id: tx_hash,
-			executions: vec![Execution { notifications, ..Default::default() }],
-		}
+		ApplicationLog::new(RpcApplicationLog {
+			tx_id: Some(uint256_from_h256(&tx_hash)),
+			block_hash: None,
+			executions: vec![Execution {
+				trigger: TriggerType::Application,
+				vm_state: VmState::Halt,
+				gas_consumed: "0".to_string(),
+				exception_message: None,
+				stack: vec![],
+				notifications,
+			}],
+		})
 	}
 
 	#[test]

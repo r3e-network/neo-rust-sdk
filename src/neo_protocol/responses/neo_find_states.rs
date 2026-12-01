@@ -1,18 +1,4 @@
-use serde::{Deserialize, Serialize};
+//! `findstates` / `findstorage` result; the node's RPC client owns the wire type.
+//! Each result is a raw `(key, value)` byte pair.
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct States {
-	#[serde(rename = "firstProof")]
-	pub first_proof: Option<String>,
-	#[serde(rename = "lastProof")]
-	pub last_proof: Option<String>,
-	pub truncated: bool,
-	#[serde(default)]
-	pub results: Vec<StateResult>,
-}
-
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct StateResult {
-	pub key: String,
-	pub value: String,
-}
+pub use neo3_rpc_client::models::RpcFoundStates as States;

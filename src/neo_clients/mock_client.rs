@@ -41,6 +41,33 @@ pub struct MockClient {
 	provider: MockProvider,
 }
 
+/// A `getversion` response in the node's wire form, with every field zeroed.
+///
+/// The node's `RpcVersion` requires `tcpport`, `nonce`, `useragent` and
+/// `protocol`; tests that do not care about the node version use this.
+#[must_use]
+pub fn node_version_json() -> Value {
+	json!({
+		"tcpport": 0,
+		"nonce": 0,
+		"useragent": "",
+		"protocol": {
+			"network": 0,
+			"validatorscount": 0,
+			"msperblock": 0,
+			"maxvaliduntilblockincrement": 0,
+			"maxtraceableblocks": 0,
+			"addressversion": 0,
+			"maxtransactionsperblock": 0,
+			"memorypoolmaxtransactions": 0,
+			"initialgasdistribution": 0,
+			"hardforks": {},
+			"seedlist": [],
+			"standbycommittee": []
+		}
+	})
+}
+
 impl MockClient {
 	pub async fn new() -> Self {
 		Self { provider: MockProvider::new() }
@@ -170,7 +197,7 @@ impl MockClient {
 			"calculatenetworkfee.json",
 		)
 		.await;
-		self.mock_response_ignore_param("getversion", json!({})).await;
+		self.mock_response_ignore_param("getversion", node_version_json()).await;
 		self
 	}
 

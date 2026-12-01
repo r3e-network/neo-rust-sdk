@@ -13,8 +13,8 @@ use crate::{
 	codec::{Decoder, Encoder, NeoSerializable},
 };
 use neo3_io::{BinaryWriter, MemoryReader, Serializable};
-use neo3_primitives::{UInt160, WitnessCondition, WitnessRule};
-use primitive_types::H160;
+use neo3_primitives::{UInt160, UInt256, WitnessCondition, WitnessRule};
+use primitive_types::{H160, H256};
 use std::hash::{Hash, Hasher};
 
 /// Converts the SDK big-endian [`H160`] into the canonical [`UInt160`]
@@ -37,6 +37,24 @@ pub fn script_hash_from_uint160(hash: &UInt160) -> H160 {
 	let mut display = hash.to_array();
 	display.reverse();
 	H160(display)
+}
+
+/// Converts the SDK big-endian [`H256`] into the canonical [`UInt256`]
+/// representing the same hash (little-endian wire form).
+#[must_use]
+pub fn uint256_from_h256(hash: &H256) -> UInt256 {
+	let mut wire = *hash.as_fixed_bytes();
+	wire.reverse();
+	UInt256::from(wire)
+}
+
+/// Converts a canonical [`UInt256`] into the SDK big-endian [`H256`]
+/// representing the same hash (the inverse of [`uint256_from_h256`]).
+#[must_use]
+pub fn h256_from_uint256(hash: &UInt256) -> H256 {
+	let mut display = hash.to_array();
+	display.reverse();
+	H256(display)
 }
 
 /// Hashes witness rules through their canonical binary encoding, so SDK

@@ -726,7 +726,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			if !allows_fault {
 				return Err(TransactionError::TransactionConfiguration(format!(
 					"The vm exited due to the following exception: {}",
-					response.exception.unwrap_or_else(|| "Unknown exception".to_string())
+					response.exception.clone().unwrap_or_else(|| "Unknown exception".to_string())
 				)));
 			}
 			// Otherwise, we continue with the transaction despite the fault

@@ -24,7 +24,7 @@ mod tests {
 		config::{NeoConstants, TestConstants},
 		crypto::{KeyPair, Secp256r1PrivateKey},
 		neo_builder::{GAS_TOKEN_HASH, OracleResponse, OracleResponseCode},
-		neo_clients::{APITrait, MockClient, MockProvider, RpcClient},
+		neo_clients::{APITrait, MockClient, MockProvider, RpcClient, node_version_json},
 		neo_crypto::utils::ToHexString,
 		neo_protocol::{
 			Account, AccountTrait, ApplicationLog, NeoProtocol, NeoVersion, RawTransaction,
@@ -37,6 +37,7 @@ mod tests {
 		config::{NEOCONFIG, NeoConfig},
 	};
 	use neo3_primitives::UInt256;
+	use neo3_rpc_client::models::RpcApplicationLog;
 	use num_bigint::BigInt;
 	use primitive_types::{H160, H256};
 	use serde_json::json;
@@ -355,8 +356,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -425,8 +427,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1040,8 +1043,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 
@@ -1080,8 +1084,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1128,8 +1133,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1215,8 +1221,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1254,8 +1261,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1297,8 +1305,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1345,8 +1354,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
-			let mut mock_provider_guard =
-				mock_provider_guard.mock_response_ignore_param("getversion", json!({})).await;
+			let mut mock_provider_guard = mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -2062,7 +2072,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;
@@ -2170,7 +2180,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;
@@ -2228,17 +2238,17 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mock_send_raw_transaction(RawTransaction { hash: H256::zero() })
 				.await
-				.mock_get_application_log(Some(ApplicationLog {
-					transaction_id: H256::from_str(
+				.mock_get_application_log(Some(ApplicationLog::new(RpcApplicationLog {
+					tx_id: Some(uint256_hash(
 						"0xeb52f99ae5cf923d8905bdd91c4160e2207d20c0cb42f8062f31c6743770e4d1",
-					)
-					.unwrap(),
-					..Default::default()
-				}))
+					)),
+					block_hash: None,
+					executions: vec![],
+				})))
 				.await
 				.mount_mocks()
 				.await;
@@ -2278,22 +2288,21 @@ mod tests {
 			.unwrap();
 
 		assert_eq!(
-			application_log.transaction_id,
-			H256::from_str("0xeb52f99ae5cf923d8905bdd91c4160e2207d20c0cb42f8062f31c6743770e4d1")
-				.unwrap()
+			application_log.tx_id,
+			Some(uint256_hash(
+				"0xeb52f99ae5cf923d8905bdd91c4160e2207d20c0cb42f8062f31c6743770e4d1"
+			))
 		);
 	}
 
 	#[tokio::test]
 	async fn test_get_application_log_tx_not_sent() {
 		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
+		let invocation = InvocationResult::default().with_gas_consumed("984060");
 		let client = {
 			let mut mock_provider = mock_provider.lock().await;
 			mock_provider
-				.mock_invoke_script(InvocationResult {
-					gas_consumed: "984060".to_string(),
-					..Default::default()
-				})
+				.mock_invoke_script(invocation)
 				.await
 				.mock_response_with_file_ignore_param("getblockcount", "getblockcount_1000.json")
 				.await
@@ -2302,7 +2311,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;
@@ -2353,7 +2362,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mock_send_raw_transaction(RawTransaction { hash: H256::zero() })
 				.await
@@ -2406,7 +2415,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;
@@ -2450,7 +2459,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;
@@ -2493,7 +2502,7 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await
-				.mock_response_ignore_param("getversion", json!({}))
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await
 				.mount_mocks()
 				.await;

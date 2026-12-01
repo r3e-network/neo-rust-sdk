@@ -1,14 +1,3 @@
-use serde::{Deserialize, Serialize};
+//! `validateaddress` result; the node's RPC client owns the wire type.
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ValidateAddress {
-	pub address: String,
-	#[serde(rename = "isvalid")]
-	pub is_valid: bool,
-}
-
-impl ValidateAddress {
-	pub fn new(address: String, is_valid: bool) -> Self {
-		Self { address, is_valid }
-	}
-}
+pub use neo3_rpc_client::models::RpcValidateAddressResult as ValidateAddress;

@@ -469,7 +469,6 @@ impl ConnectionPool {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::neo_protocol::NeoVersion;
 
 	#[tokio::test]
 	async fn test_pool_creation() {
@@ -487,8 +486,7 @@ mod tests {
 		let pool = ConnectionPool::new("https://testnet.neo.org:443".to_string(), config);
 
 		// Execute a simple operation
-		let _result =
-			pool.execute(|_client| Box::pin(async move { Ok(NeoVersion::default()) })).await;
+		let _result = pool.execute(|_client| Box::pin(async move { Ok(()) })).await;
 
 		// Check that stats were updated
 		let stats = pool.get_stats().await;

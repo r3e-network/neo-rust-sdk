@@ -571,7 +571,7 @@ pub use crate::neo_types::{
 
 // Add direct re-exports for commonly used serde utils
 pub use crate::neo_types::serde_with_utils::{
-	deserialize_boolean_expression, deserialize_bytes, deserialize_h160, deserialize_hardforks,
+	deserialize_boolean_expression, deserialize_bytes, deserialize_h160,
 	deserialize_hashmap_address_u256, deserialize_hashmap_u256_hashset_h256,
 	deserialize_hashmap_u256_hashset_u256, deserialize_hashmap_u256_vec_u256,
 	deserialize_hashset_u256, deserialize_private_key, deserialize_public_key,
@@ -625,7 +625,7 @@ mod tests {
 
 	use crate::{
 		builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, TransactionBuilder},
-		neo_clients::{MockClient, MockProvider, RpcClient},
+		neo_clients::{MockClient, MockProvider, RpcClient, node_version_json},
 		neo_config::TestConstants,
 		neo_protocol::{Account, AccountTrait},
 	};
@@ -691,7 +691,7 @@ mod tests {
 				"calculatenetworkfee.json",
 			)
 			.await;
-			mock.mock_response_ignore_param("getversion", serde_json::json!({})).await;
+			mock.mock_response_ignore_param("getversion", node_version_json()).await;
 			mock.mock_response_with_file_ignore_param(
 				"sendrawtransaction",
 				"sendrawtransaction.json",

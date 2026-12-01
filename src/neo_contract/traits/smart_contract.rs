@@ -218,7 +218,7 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		let output = self.call_invoke_function(function, params, vec![]).await?;
 		self.throw_if_fault_state(&output)?;
 
-		let session_id = output.session_id.clone().ok_or_else(|| {
+		let session_id = output.session.clone().ok_or_else(|| {
 			ContractError::InvalidResponse(
 				"No session ID returned from iterator invocation".to_string(),
 			)

@@ -20,7 +20,7 @@ use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient},
 	neo_config::NeoConstants,
 	neo_crypto::{CryptoError, HashableForVec, KeyPair, Secp256r1Signature},
-	neo_protocol::{Account, AccountTrait, UnclaimedGas},
+	neo_protocol::{Account, AccountTrait, UnclaimedGas, UnclaimedGasExt},
 	neo_types::{
 		ScryptParamsDef,
 		script_hash::ScriptHashExtension,
@@ -844,7 +844,7 @@ impl Wallet {
 				.await
 				.map_err(|e| WalletError::ProviderError(e.into()))?;
 
-			total_unclaimed += unclaimed;
+			total_unclaimed = total_unclaimed.summed(unclaimed);
 		}
 
 		Ok(total_unclaimed)

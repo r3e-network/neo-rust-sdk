@@ -41,7 +41,7 @@ impl GasEstimator {
 		if result.has_state_fault() {
 			return Err(TransactionError::TransactionConfiguration(format!(
 				"Script execution failed: {}",
-				result.exception.unwrap_or_else(|| "Unknown error".to_string())
+				result.exception.clone().unwrap_or_else(|| "Unknown error".to_string())
 			)));
 		}
 

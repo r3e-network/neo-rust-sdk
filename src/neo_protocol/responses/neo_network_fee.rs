@@ -1,7 +1,3 @@
-use serde::{Deserialize, Serialize};
+//! `calculatenetworkfee` result; the node's RPC client owns the wire type.
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
-pub struct NeoNetworkFee {
-	#[serde(rename = "networkfee")]
-	pub network_fee: i64,
-}
+pub use neo3_rpc_client::models::RpcNetworkFee as NeoNetworkFee;
