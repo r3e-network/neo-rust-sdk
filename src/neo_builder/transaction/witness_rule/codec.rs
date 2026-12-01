@@ -34,6 +34,16 @@ pub fn uint160_from_script_hash(hash: &H160) -> UInt160 {
 	UInt160::from(wire)
 }
 
+/// Converts a canonical [`UInt160`] into the SDK big-endian [`H160`]
+/// representing the same script hash (the inverse of
+/// [`uint160_from_script_hash`]).
+#[must_use]
+pub fn script_hash_from_uint160(hash: &UInt160) -> H160 {
+	let mut display = hash.to_array();
+	display.reverse();
+	H160(display)
+}
+
 /// Hashes witness rules through their canonical binary encoding, so SDK
 /// containers can hash rules without requiring `Hash` on the node-owned
 /// types (the dependency pin may predate the `Hash` derives there).

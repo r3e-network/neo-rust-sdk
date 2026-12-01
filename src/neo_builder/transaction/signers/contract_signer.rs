@@ -2,17 +2,18 @@ use super::signer::validate_signer_serialization;
 use crate::{
 	ContractParameter,
 	builder::{
-		BuilderError, SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope,
-		hash_rules,
+		SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope, hash_rules,
+		script_hash_from_uint160, uint160_from_script_hash,
 	},
-	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
-	config::NeoConstants,
+	codec::{Decoder, Encoder, NeoSerializable},
 	crypto::Secp256r1PublicKey,
 	deserialize_scope, deserialize_script_hash, deserialize_vec_script_hash,
 	neo_types::{deserialize_vec_public_key, serialize_vec_public_key},
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
+use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -165,110 +166,92 @@ impl ContractSigner {
 		self.try_encode(&mut writer)?;
 		Ok(writer.to_bytes())
 	}
+
+	/// Converts this signer into the canonical node payload, mapping the
+	/// SDK big-endian script hashes to canonical little-endian `UInt160`s.
+	#[must_use]
+	pub fn to_canonical(&self) -> CanonicalSigner {
+		CanonicalSigner {
+			account: uint160_from_script_hash(&self.signer_hash),
+			scopes: self.scope,
+			allowed_contracts: self
+				.allowed_contracts
+				.iter()
+				.map(uint160_from_script_hash)
+				.collect(),
+			allowed_groups: self.allowed_groups.clone(),
+			rules: self.rules.clone(),
+		}
+	}
+
+	/// Restores an SDK signer from the canonical node payload (the inverse
+	/// of [`ContractSigner::to_canonical`]).
+	#[must_use]
+	fn from_canonical(signer: CanonicalSigner) -> Self {
+		let signer_hash = script_hash_from_uint160(&signer.account);
+		Self {
+			signer_hash,
+			scope: signer.scopes,
+			allowed_contracts: signer
+				.allowed_contracts
+				.iter()
+				.map(script_hash_from_uint160)
+				.collect(),
+			allowed_groups: signer.allowed_groups,
+			rules: signer.rules,
+			verify_params: vec![],
+			contract_hash: signer_hash,
+		}
+	}
 }
 
 impl NeoSerializable for ContractSigner {
 	type Error = TransactionError;
 
+	/// Size of the canonical wire encoding (`neo3_protocol::Signer`).
 	fn size(&self) -> usize {
-		let mut size: usize = NeoConstants::HASH160_SIZE as usize + 1; // +1 for scope byte
-		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS) {
-			size += self.allowed_contracts.var_size();
-		}
-		if self.scope.contains(WitnessScope::CUSTOM_GROUPS) {
-			size += self.allowed_groups.var_size();
-		}
-		if self.scope.contains(WitnessScope::WITNESS_RULES) {
-			size += self.rules.var_size();
-		}
-		size
+		Serializable::size(&self.to_canonical())
 	}
 
+	/// Encodes through the canonical wire codec (`neo3_protocol::Signer`).
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_serializable_fixed(&self.signer_hash);
-		writer.write_u8(self.scope.to_byte());
-		if self.scope.contains(WitnessScope::CUSTOM_CONTRACTS)
-			&& let Err(e) = writer.write_serializable_variable_list(&self.allowed_contracts)
-		{
-			tracing::warn!(error = %e, "Failed to encode contract signer allowed contracts");
+		let mut binary_writer = BinaryWriter::new();
+		if let Err(err) = Serializable::serialize(&self.to_canonical(), &mut binary_writer) {
+			tracing::warn!(error = %err, "Failed to encode contract signer");
 		}
-		if self.scope.contains(WitnessScope::CUSTOM_GROUPS)
-			&& let Err(e) = writer.write_serializable_variable_list(&self.allowed_groups)
-		{
-			tracing::warn!(error = %e, "Failed to encode contract signer allowed groups");
-		}
-		if self.scope.contains(WitnessScope::WITNESS_RULES)
-			&& let Err(e) = writer.write_serializable_variable_list(&self.rules)
-		{
-			tracing::warn!(error = %e, "Failed to encode contract signer rules");
-		}
+		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
+	/// Decodes through the canonical wire codec (`neo3_protocol::Signer`).
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
 	where
 		Self: Sized,
 	{
-		fn read_bounded_list<T: NeoSerializable>(
-			reader: &mut Decoder,
-			max_len: usize,
-			item_name: &str,
-		) -> Result<Vec<T>, TransactionError> {
-			let len = reader.read_var_int()?;
-			let len: usize = len.try_into().map_err(|_| {
-				crate::codec::CodecError::InvalidEncoding("Invalid list length".into())
-			})?;
-
-			if len > max_len {
-				return Err(BuilderError::SignerConfiguration(format!(
-					"A signer's scope can only contain {} {}. The input data contained {} {}.",
-					max_len, item_name, len, item_name
+		// Parse with the canonical codec on a copy of the decoder, then
+		// advance the real decoder by exactly the bytes the signer used.
+		let mut peek = reader.clone();
+		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
+			TransactionError::TransactionConfiguration(format!(
+				"Failed to read contract signer: {}",
+				err
+			))
+		})?;
+		let mut memory_reader = MemoryReader::new(&bytes);
+		let canonical = <CanonicalSigner as Serializable>::deserialize(&mut memory_reader)
+			.map_err(|err| {
+				TransactionError::TransactionConfiguration(format!(
+					"Invalid contract signer: {}",
+					err
 				))
-				.into());
-			}
-
-			let mut items = Vec::with_capacity(len);
-			for _ in 0..len {
-				items.push(reader.read_serializable::<T>()?);
-			}
-			Ok(items)
-		}
-
-		let signer_hash = reader.read_serializable::<H160>()?;
-		let scope = WitnessScope::from_byte(reader.read_u8_safe()?)
-			.ok_or(TransactionError::InvalidTransaction)?;
-		let mut allowed_contracts = vec![];
-		let mut allowed_groups = vec![];
-		let mut rules = vec![];
-		if scope.contains(WitnessScope::CUSTOM_CONTRACTS) {
-			allowed_contracts = read_bounded_list::<H160>(
-				reader,
-				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
-				"allowed contracts",
-			)?;
-		}
-		if scope.contains(WitnessScope::CUSTOM_GROUPS) {
-			allowed_groups = read_bounded_list::<Secp256r1PublicKey>(
-				reader,
-				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
-				"allowed contract groups",
-			)?;
-		}
-		if scope.contains(WitnessScope::WITNESS_RULES) {
-			rules = read_bounded_list::<WitnessRule>(
-				reader,
-				NeoConstants::MAX_SIGNER_SUBITEMS as usize,
-				"rules",
-			)?;
-		}
-		Ok(Self {
-			signer_hash,
-			scope,
-			allowed_contracts,
-			allowed_groups,
-			rules,
-			verify_params: vec![],
-			contract_hash: signer_hash,
-		})
+			})?;
+		let consumed = bytes.len() - memory_reader.remaining();
+		reader.read_bytes(consumed).map_err(|err| {
+			TransactionError::TransactionConfiguration(format!(
+				"Failed to consume contract signer: {}",
+				err
+			))
+		})?;
+		Ok(Self::from_canonical(canonical))
 	}
 
 	fn to_array(&self) -> Vec<u8> {

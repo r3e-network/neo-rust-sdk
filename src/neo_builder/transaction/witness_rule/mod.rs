@@ -33,7 +33,7 @@
 
 mod codec;
 
-pub use codec::{hash_rules, uint160_from_script_hash};
+pub use codec::{hash_rules, script_hash_from_uint160, uint160_from_script_hash};
 
 pub use neo3_primitives::WitnessRuleAction;
 /// Compatibility alias for the SDK's pre-convergence action type name.

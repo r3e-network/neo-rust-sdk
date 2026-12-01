@@ -69,6 +69,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Hash`). The SDK-owned serde derive was dropped — the canonical base64
   JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
   `NeoWitness` DTO and all hex/base64 wire output are unchanged.
+- **Breaking**: wave 14 of the node-convergence campaign delegates all
+  signer wire encoding to the canonical `neo3_protocol::payloads::Signer`:
+  the three SDK signer types (`AccountSigner`, `ContractSigner`,
+  `TransactionSigner`) each gained `to_canonical()` and now encode, size
+  and decode exclusively through the canonical `Serializable` codec — the
+  duplicated SDK wire writers (per-type `size`/`encode`/`decode` plus three
+  copies of the bounded-list reader) were deleted. Builder ergonomics are
+  unchanged (`SignerTrait` guards/bounds, `AccountSigner`'s `Account` link
+  and `ContractSigner`'s verify params stay SDK-side; they are not part of
+  the wire form). **Wire fix**: signer `account` and `allowedcontracts`
+  script hashes were previously serialized in big-endian display order and
+  are now the node's little-endian `UInt160` wire form — binary signers
+  produced by this SDK were byte-reversed compared to the node and now
+  match it exactly (the same divergence the wave 13 `Conflicts` fix
+  corrected for attributes). Deserialize bounds failures now surface the
+  canonical codec's errors (wrapped in
+  `TransactionError::TransactionConfiguration`) instead of the legacy
+  "A signer's scope can only contain …" text.
 - **Breaking**: wave 13 of the node-convergence campaign flips the
   transaction-attribute family to the canonical protocol payloads:
   `neo_builder::TransactionAttribute` is now a direct `pub use` of

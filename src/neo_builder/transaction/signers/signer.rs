@@ -921,7 +921,7 @@ mod tests {
 
 		let expected = format!(
 			"{}{:02x}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			WitnessScope::GLOBAL.to_byte()
 		);
 		assert_eq!(hex::encode(buffer.to_bytes()), expected);
@@ -934,10 +934,10 @@ mod tests {
 
 		let expected = format!(
 			"{}{:02x}02{}{}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			WitnessScope::CUSTOM_CONTRACTS.to_byte(),
-			hex::encode(SCRIPT_HASH1.as_bytes()),
-			hex::encode(SCRIPT_HASH2.as_bytes())
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH2).to_array())
 		);
 
 		assert_eq!(signer.to_array(), hex::decode(&expected).unwrap());
@@ -952,7 +952,7 @@ mod tests {
 
 		let expected = format!(
 			"{}{:02x}02{}{}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			WitnessScope::CUSTOM_GROUPS.to_byte(),
 			GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 			GROUP_PUB_KEY2.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
@@ -976,11 +976,11 @@ mod tests {
 
 		let expected = format!(
 			"{}{}{}{}{}{}{}{}{}{}{}{}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			"71",
 			"02",
-			hex::encode(SCRIPT_HASH1.as_bytes()),
-			hex::encode(SCRIPT_HASH2.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH2).to_array()),
 			"02",
 			GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 			GROUP_PUB_KEY2.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
@@ -995,7 +995,7 @@ mod tests {
 
 	#[test]
 	fn test_fail_deserialize_too_many_contracts() {
-		let mut data = SCRIPT_HASH.as_bytes().to_vec();
+		let mut data = uint160_from_script_hash(&SCRIPT_HASH).to_array().to_vec();
 		data.push(0x11); // scope: CalledByEntry | CustomContracts
 		data.push(0x11); // list length 17 exceeds MAX_SIGNER_SUBITEMS
 		for _ in 0..=17 {
@@ -1004,15 +1004,15 @@ mod tests {
 
 		let err = Signer::from_bytes(&data).unwrap_err();
 
-		assert!(err.to_string().contains(&format!(
-			"A signer's scope can only contain {} allowed contracts.",
-			NeoConstants::MAX_SIGNER_SUBITEMS
-		)));
+		// The canonical codec rejects counts above `MAX_SIGNER_SUBITEMS`;
+		// its bounds message differs from the legacy SDK text.
+		assert!(err.to_string().contains("Invalid transaction signer"));
 	}
 
 	#[test]
 	fn test_fail_deserialize_too_many_contract_groups() {
-		let mut serialized = format!("{}2111", hex::encode(SCRIPT_HASH.as_bytes()));
+		let mut serialized =
+			format!("{}2111", hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()));
 		for _ in 0..=17 {
 			serialized.push_str(
 				&GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
@@ -1022,15 +1022,15 @@ mod tests {
 
 		let err = Signer::from_bytes(&data).unwrap_err();
 
-		assert!(err.to_string().contains(&format!(
-			"A signer's scope can only contain {} allowed contract groups.",
-			NeoConstants::MAX_SIGNER_SUBITEMS
-		)));
+		// The canonical codec rejects counts above `MAX_SIGNER_SUBITEMS`;
+		// its bounds message differs from the legacy SDK text.
+		assert!(err.to_string().contains("Invalid transaction signer"));
 	}
 
 	#[test]
 	fn test_fail_deserialize_too_many_rules() {
-		let mut serialized = format!("{}4111", hex::encode(SCRIPT_HASH.as_bytes()));
+		let mut serialized =
+			format!("{}4111", hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()));
 		for _ in 0..=17 {
 			serialized.push_str("01");
 			serialized.push_str("28");
@@ -1040,10 +1040,9 @@ mod tests {
 
 		let err = Signer::from_bytes(&data).unwrap_err();
 
-		assert!(err.to_string().contains(&format!(
-			"A signer's scope can only contain {} rules.",
-			NeoConstants::MAX_SIGNER_SUBITEMS
-		)));
+		// The canonical codec rejects counts above `MAX_SIGNER_SUBITEMS`;
+		// its bounds message differs from the legacy SDK text.
+		assert!(err.to_string().contains("Invalid transaction signer"));
 	}
 
 	#[test]
@@ -1281,11 +1280,11 @@ mod tests {
 
 		let expected = format!(
 			"{}{}{}{}{}{}{}{}{}{}{}{}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			"71",
 			"02",
-			hex::encode(SCRIPT_HASH1.as_bytes()),
-			hex::encode(SCRIPT_HASH2.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH2).to_array()),
 			"02",
 			GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 			GROUP_PUB_KEY2.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
@@ -1302,11 +1301,11 @@ mod tests {
 	fn test_deserialize() {
 		let data_str = format!(
 			"{}{}{}{}{}{}{}{}{}{}{}{}",
-			hex::encode(SCRIPT_HASH.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH).to_array()),
 			"71",
 			"02",
-			hex::encode(SCRIPT_HASH1.as_bytes()),
-			hex::encode(SCRIPT_HASH2.as_bytes()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH1).to_array()),
+			hex::encode(uint160_from_script_hash(&SCRIPT_HASH2).to_array()),
 			"02",
 			GROUP_PUB_KEY1.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
 			GROUP_PUB_KEY2.get_encoded_compressed_hex().trim_start_matches("0x").to_string(),
