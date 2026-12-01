@@ -584,7 +584,8 @@ pub use crate::neo_types::serde_with_utils::{
 pub use crate::neo_types::contract::{
 	ContractAbi, ContractEventDescriptor, ContractGroup, ContractMethodDescriptor,
 	ContractMethodToken, ContractNef, ContractParameterDefinition, ContractPermission,
-	ContractPermissionDescriptor, NativeContractState, NeoVMStateType, WildCardContainer,
+	ContractPermissionDescriptor, MethodToken, NativeContractState, NeoVMStateType,
+	WildCardContainer,
 };
 
 // Re-export value extension trait

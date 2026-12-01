@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 22 of the node-convergence campaign deletes the SDK's
+  `ContractMethodToken` struct and re-exports the canonical node
+  `MethodToken` under the old name (the canonical type is also exported as
+  `MethodToken`). The SDK-owned struct stored `callflags` as a string and
+  `paramcount` as `u32`; the canonical type carries the C# field types
+  (`call_flags: CallFlags`, `parameters_count: u16`, `hash: UInt160`) and
+  the C#-validated binary codec. `ContractNef.tokens` keeps the C# RPC wire
+  form (the `"0x"`-prefixed hash, numeric `paramcount` and the numeric
+  `callflags` the old struct got wrong) by delegating to the canonical
+  `MethodToken::to_json`/`from_json` pair; parsing tolerates numeric
+  strings and named flag forms (`"All"`, `"ReadStates, AllowNotify"`) like
+  the C# JSON.NET mapping. Node-side enabler (r3e-network/neo-rs
+  `0dd914feb`): `MethodToken::from_json` completes the JSON pair (no
+  validation on read, matching C#) and `MethodToken` now derives `Hash`.
 - **Breaking**: wave 21 of the node-convergence campaign flips the SDK's
   contract-manifest family to the canonical node types: the SDK-owned
   `ContractManifest`/`ContractAbi`/`ContractGroup`/`ContractPermission`/
