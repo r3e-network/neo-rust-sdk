@@ -355,7 +355,7 @@ async fn send_nft_transaction(
 		.get_hash_data()
 		.await
 		.map_err(|e| CliError::Transaction(format!("Failed to get transaction hash data: {e}")))?;
-	let witness = neo3::builder::Witness::create(tx_hash, &key_pair)
+	let witness = neo3::builder::WitnessExt::create(tx_hash, &key_pair)
 		.map_err(|e| CliError::Transaction(format!("Failed to create witness: {e}")))?;
 	tx.add_witness(witness);
 

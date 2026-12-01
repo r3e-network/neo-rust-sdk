@@ -4244,6 +4244,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-protocol"
+version = "0.23.0"
+source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
+dependencies = [
+ "neo-crypto",
+ "neo-io",
+ "neo-primitives",
+ "neo-vm",
+ "num-bigint",
+ "num-traits",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "neo-vm"
 version = "0.23.0"
 source = "git+https://github.com/r3e-network/neo-rs?tag=v0.23.0#3dfc03e7ea2af49b6fa05c1eb97f7688a9117725"
@@ -4302,6 +4319,7 @@ dependencies = [
  "neo-io",
  "neo-json",
  "neo-primitives",
+ "neo-protocol",
  "neo-vm",
  "num-bigint",
  "num-traits",

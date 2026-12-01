@@ -397,7 +397,7 @@ async fn deploy_contract(
 		.await
 		.map_err(|e| CliError::Transaction(format!("Failed to get transaction hash: {}", e)))?;
 
-	let witness = neo3::builder::Witness::create(tx_hash, &key_pair)
+	let witness = neo3::builder::WitnessExt::create(tx_hash, &key_pair)
 		.map_err(|e| CliError::Transaction(format!("Failed to create witness: {}", e)))?;
 
 	// Add the witness to the transaction
@@ -578,7 +578,7 @@ async fn update_contract(
 		.await
 		.map_err(|e| CliError::Transaction(format!("Failed to get transaction hash: {}", e)))?;
 
-	let witness = neo3::builder::Witness::create(tx_hash, &key_pair)
+	let witness = neo3::builder::WitnessExt::create(tx_hash, &key_pair)
 		.map_err(|e| CliError::Transaction(format!("Failed to create witness: {}", e)))?;
 
 	// Add the witness to the transaction
@@ -762,7 +762,7 @@ async fn invoke_contract(
 			.await
 			.map_err(|e| CliError::Transaction(format!("Failed to get transaction hash: {}", e)))?;
 
-		let witness = neo3::builder::Witness::create(tx_hash, &key_pair)
+		let witness = neo3::builder::WitnessExt::create(tx_hash, &key_pair)
 			.map_err(|e| CliError::Transaction(format!("Failed to create witness: {}", e)))?;
 
 		// Add the witness to the transaction

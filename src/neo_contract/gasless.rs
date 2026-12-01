@@ -1,7 +1,7 @@
 //! # Gas-less Transaction Relaying (Task #81 - v3.2.0 Phase 4)
 use crate::neo_builder::{
 	AccountSigner, BuilderError, CallFlags, GasEstimator, ScriptBuilder, ScriptBuilderExt, Signer,
-	Witness,
+	Witness, WitnessExt,
 };
 use crate::neo_clients::APITrait;
 use crate::neo_protocol::Account;

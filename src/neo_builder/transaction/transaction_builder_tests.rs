@@ -18,7 +18,8 @@ mod tests {
 		ContractParameter, InvocationResult,
 		builder::{
 			AccountSigner, BuilderError, ContractSigner, ScriptBuilder, ScriptBuilderExt, Signer,
-			TransactionAttribute, TransactionBuilder, TransactionError, Witness, init_logger,
+			TransactionAttribute, TransactionBuilder, TransactionError, Witness, WitnessExt,
+			init_logger,
 		},
 		config::{NeoConstants, TestConstants},
 		crypto::{KeyPair, Secp256r1PrivateKey},
@@ -372,7 +373,14 @@ mod tests {
 		let signers = tx
 			.witnesses()
 			.iter()
-			.map(|witness| witness.verification.get_public_keys().unwrap().first().unwrap().clone())
+			.map(|witness| {
+				VerificationScript::from(witness.verification_script().to_vec())
+					.get_public_keys()
+					.unwrap()
+					.first()
+					.unwrap()
+					.clone()
+			})
 			.collect::<Vec<_>>();
 
 		assert!(signers.contains(&ACCOUNT1.deref().clone().key_pair.clone().unwrap().public_key()));
@@ -1379,7 +1387,7 @@ mod tests {
 		assert_eq!(tx.script(), &script);
 		assert_eq!(tx.witnesses().len(), 1);
 		assert_eq!(
-			tx.witnesses().first().unwrap().verification.script(),
+			tx.witnesses().first().unwrap().verification_script(),
 			expected_verification_script
 		);
 	}
@@ -2543,12 +2551,14 @@ mod tests {
 		assert!(
 			tx.witnesses
 				.iter()
-				.any(|w| w.verification == account1.verification_script().clone().unwrap())
+				.any(|w| VerificationScript::from(w.verification_script().to_vec())
+					== account1.verification_script().clone().unwrap())
 		);
 		assert!(
 			tx.witnesses
 				.iter()
-				.any(|w| w.verification == account2.verification_script().clone().unwrap())
+				.any(|w| VerificationScript::from(w.verification_script().to_vec())
+					== account2.verification_script().clone().unwrap())
 		);
 	}
 

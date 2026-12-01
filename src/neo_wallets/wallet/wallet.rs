@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	neo_builder::{Transaction, TransactionBuilder, Witness},
+	neo_builder::{Transaction, TransactionBuilder, Witness, WitnessExt},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient},
 	neo_config::NeoConstants,
 	neo_crypto::{CryptoError, HashableForVec, KeyPair, Secp256r1Signature},

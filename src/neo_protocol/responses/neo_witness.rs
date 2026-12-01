@@ -14,8 +14,8 @@ impl NeoWitness {
 
 	pub fn from_witness(witness: Witness) -> Self {
 		Self {
-			invocation: Base64Encode::to_base64(witness.invocation.script()),
-			verification: Base64Encode::to_base64(witness.verification.script()),
+			invocation: Base64Encode::to_base64(&witness.invocation_script().to_vec()),
+			verification: Base64Encode::to_base64(&witness.verification_script().to_vec()),
 		}
 	}
 }

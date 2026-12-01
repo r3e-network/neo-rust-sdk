@@ -64,7 +64,7 @@ use crate::neo_builder::{
 	BuilderError,
 	transaction::{
 		Signer, SignerType, Transaction, TransactionAttribute, TransactionError,
-		VerificationScript, Witness, WitnessScope,
+		VerificationScript, Witness, WitnessExt, WitnessScope,
 	},
 };
 
@@ -1495,7 +1495,7 @@ mod multisig_tests {
 
 		let witness = result.unwrap();
 		// Verify the witness has a verification script
-		assert!(!witness.verification.script().is_empty());
+		assert!(!witness.verification_script().is_empty());
 	}
 
 	#[test]

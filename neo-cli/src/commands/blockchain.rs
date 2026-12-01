@@ -515,8 +515,12 @@ async fn show_transaction(
 	if !tx.witnesses.is_empty() {
 		println!("\nWitnesses ({}):", tx.witnesses.len());
 		for (i, witness) in tx.witnesses.iter().enumerate() {
-			println!("  {}. Invocation Script: 0x{}", i + 1, hex::encode(&witness.invocation));
-			println!("     Verification Script: 0x{}", hex::encode(&witness.verification));
+			println!(
+				"  {}. Invocation Script: 0x{}",
+				i + 1,
+				hex::encode(witness.invocation_script())
+			);
+			println!("     Verification Script: 0x{}", hex::encode(witness.verification_script()));
 		}
 	}
 

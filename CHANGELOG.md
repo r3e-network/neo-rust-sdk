@@ -49,6 +49,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepts 65-byte (r‖s‖v) or 64-byte EIP-2098 compact signatures and rejects
   zero/order-size R/S values before recovery). Signatures and return shapes
   are unchanged.
+- **Breaking**: wave 12 of the node-convergence campaign pins the canonical
+  protocol crate (`neo3-protocol`, the node's `neo-protocol` at v0.23.0) and
+  flips `neo_builder::Witness` to the canonical node type: it is now a direct
+  `pub use` of `neo3_protocol::witness::Witness`, whose script bytes are
+  private and whose script hash is computed once and cached. The SDK-domain
+  API — `from_scripts`, `from_scripts_obj`, `create`,
+  `create_multi_sig_witness`, `create_multi_sig_witness_script`,
+  `create_contract_witness`, `try_encode` and `try_to_array` — moved to the
+  new `WitnessExt` extension trait implemented for the canonical type;
+  import the trait wherever a witness is constructed. Direct field access
+  (`witness.invocation` / `witness.verification`) becomes the accessors
+  `invocation_script()` / `verification_script()`. Wire encoding is
+  byte-identical (the SDK `Encoder` var-bytes path delegates to the same
+  canonical var-int as the node's `Serializable` impl) and the per-script
+  `MAX_TRANSACTION_SIZE` guard from the old `InvocationScript::try_encode`
+  is preserved. `Transaction`'s `Hash` impl now hashes each witness through
+  its canonical binary encoding (the canonical type does not implement
+  `Hash`). The SDK-owned serde derive was dropped — the canonical base64
+  JSON form (`{"invocation": …, "verification": …}`) takes over; the RPC
+  `NeoWitness` DTO and all hex/base64 wire output are unchanged.
 - **Breaking**: wave 8 of the node-convergence campaign flips
   `neo_builder::ScriptBuilder` to the canonical node type. The SDK-owned
   `Encoder`-backed builder (with its `Eq`/`Hash` derives and `getset`

@@ -10,7 +10,7 @@ use tracing::info;
 
 use crate::{
 	Bytes,
-	builder::{BuilderError, Signer, TransactionAttribute, TransactionError, Witness},
+	builder::{BuilderError, Signer, TransactionAttribute, TransactionError, Witness, WitnessExt},
 	codec::{Decoder, Encoder, NeoSerializable, VarSizeTrait},
 	config::NeoConstants,
 	crypto::HashableForVec,
@@ -221,7 +221,11 @@ impl<'a, P: JsonRpcProvider + 'static> Hash for Transaction<'a, P> {
 		self.net_fee.hash(state);
 		self.attributes.hash(state);
 		self.script.hash(state);
-		self.witnesses.hash(state);
+		// The canonical `Witness` does not implement `Hash`; hashing its
+		// canonical binary encoding is content-equivalent.
+		for witness in &self.witnesses {
+			witness.try_to_array().unwrap_or_default().hash(state);
+		}
 	}
 }
 
