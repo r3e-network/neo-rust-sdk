@@ -4,7 +4,8 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
-	ContractParameter, ScriptHash, deserialize_script_hash, serialize_script_hash,
+	ContractParameter, ContractParameterExt, ScriptHash, deserialize_script_hash,
+	serialize_script_hash,
 };
 use crate::{
 	builder::{AccountSigner, TransactionBuilder},
@@ -94,10 +95,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![
-			from_token.into(),
-			to_token.into(),
-			ContractParameter::integer(amount),
-			ContractParameter::integer(min_return),
+			ContractParameter::h160(from_token),
+			ContractParameter::h160(to_token),
+			ContractParameter::integer(amount.into()),
+			ContractParameter::integer(min_return.into()),
 		];
 
 		let mut builder = self.invoke_function(Self::SWAP, params).await?;
@@ -132,10 +133,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![
-			token_a.into(),
-			token_b.into(),
-			ContractParameter::integer(amount_a),
-			ContractParameter::integer(amount_b),
+			ContractParameter::h160(token_a),
+			ContractParameter::h160(token_b),
+			ContractParameter::integer(amount_a.into()),
+			ContractParameter::integer(amount_b.into()),
 		];
 
 		let mut builder = self.invoke_function(Self::ADD_LIQUIDITY, params).await?;
@@ -167,7 +168,11 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		liquidity: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![token_a.into(), token_b.into(), ContractParameter::integer(liquidity)];
+		let params = vec![
+			ContractParameter::h160(token_a),
+			ContractParameter::h160(token_b),
+			ContractParameter::integer(liquidity.into()),
+		];
 
 		let mut builder = self.invoke_function(Self::REMOVE_LIQUIDITY, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -196,7 +201,8 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![token.into(), ContractParameter::integer(amount)];
+		let params =
+			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
 		let mut builder = self.invoke_function(Self::STAKE, params).await?;
 		let signer = AccountSigner::called_by_entry(account)

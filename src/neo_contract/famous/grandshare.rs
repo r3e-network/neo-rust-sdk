@@ -4,7 +4,8 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
-	ContractParameter, ScriptHash, deserialize_script_hash, serialize_script_hash,
+	ContractParameter, ContractParameterExt, ScriptHash, deserialize_script_hash,
+	serialize_script_hash,
 };
 use crate::{
 	builder::{AccountSigner, TransactionBuilder},
@@ -89,8 +90,11 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		requested_amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params =
-			vec![title.into(), description.into(), ContractParameter::integer(requested_amount)];
+		let params = vec![
+			ContractParameter::string(title.into()),
+			ContractParameter::string(description.into()),
+			ContractParameter::integer(requested_amount.into()),
+		];
 
 		let mut builder = self.invoke_function(Self::SUBMIT_PROPOSAL, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -151,8 +155,10 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params =
-			vec![ContractParameter::integer(project_id.into()), ContractParameter::integer(amount)];
+		let params = vec![
+			ContractParameter::integer(project_id.into()),
+			ContractParameter::integer(amount.into()),
+		];
 
 		let mut builder = self.invoke_function(Self::FUND_PROJECT, params).await?;
 		let signer = AccountSigner::called_by_entry(account)

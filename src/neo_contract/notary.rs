@@ -15,7 +15,7 @@ use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, checked_vm_integer, traits::SmartContractTrait},
 	neo_types::{
-		ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -95,7 +95,8 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	///
 	/// The amount of GAS deposited by the account (in smallest units, 1 GAS = 10^8).
 	pub async fn balance_of(&self, account: &H160) -> Result<i64, ContractError> {
-		self.call_function_returning_int("balanceOf", vec![account.into()]).await
+		self.call_function_returning_int("balanceOf", vec![ContractParameter::h160(account)])
+			.await
 	}
 
 	/// Gets the deposit lock expiration height for the specified account.
@@ -110,7 +111,11 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	/// Returns 0 if no deposit exists.
 	pub async fn expiration_of(&self, account: &H160) -> Result<u32, ContractError> {
 		checked_vm_integer(
-			self.call_function_returning_int("expirationOf", vec![account.into()]).await?,
+			self.call_function_returning_int(
+				"expirationOf",
+				vec![ContractParameter::h160(account)],
+			)
+			.await?,
 			"notary deposit expiration",
 		)
 	}
@@ -148,8 +153,11 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 		account: &H160,
 		till: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("lockDepositUntil", vec![account.into(), till.into()])
-			.await
+		self.invoke_function(
+			"lockDepositUntil",
+			vec![ContractParameter::h160(account), ContractParameter::integer(till.into())],
+		)
+		.await
 	}
 
 	/// Withdraws the deposit from the specified account.
@@ -170,8 +178,8 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 		to: Option<&H160>,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = match to {
-			Some(to_addr) => vec![from.into(), to_addr.into()],
-			None => vec![from.into(), crate::neo_types::ContractParameter::any()],
+			Some(to_addr) => vec![ContractParameter::h160(from), ContractParameter::h160(to_addr)],
+			None => vec![ContractParameter::h160(from), ContractParameter::any()],
 		};
 		self.invoke_function("withdraw", params).await
 	}
@@ -191,7 +199,11 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setMaxNotValidBeforeDelta", vec![value.into()]).await
+		self.invoke_function(
+			"setMaxNotValidBeforeDelta",
+			vec![ContractParameter::integer(value.into())],
+		)
+		.await
 	}
 
 	/// Gets the supported standards of the Notary contract.

@@ -104,7 +104,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![ContractParameter::integer(amount)];
+		let params = vec![ContractParameter::integer(amount.into())];
 
 		let mut builder = self.invoke_function(Self::WRAP, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -131,7 +131,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![ContractParameter::integer(amount)];
+		let params = vec![ContractParameter::integer(amount.into())];
 
 		let mut builder = self.invoke_function(Self::UNWRAP, params).await?;
 		let signer = AccountSigner::called_by_entry(account)

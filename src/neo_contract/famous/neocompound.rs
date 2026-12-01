@@ -4,7 +4,8 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
-	ContractParameter, ScriptHash, deserialize_script_hash, serialize_script_hash,
+	ContractParameter, ContractParameterExt, ScriptHash, deserialize_script_hash,
+	serialize_script_hash,
 };
 use crate::{
 	builder::{AccountSigner, TransactionBuilder},
@@ -87,7 +88,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![token.into(), ContractParameter::integer(amount)];
+		let params =
+			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
 		let mut builder = self.invoke_function(Self::DEPOSIT, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -116,7 +118,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 		amount: i64,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![token.into(), ContractParameter::integer(amount)];
+		let params =
+			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
 		let mut builder = self.invoke_function(Self::WITHDRAW, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -143,7 +146,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 		token: &ScriptHash,
 		account: &Account,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![token.into()];
+		let params = vec![ContractParameter::h160(token)];
 
 		let mut builder = self.invoke_function(Self::COMPOUND, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
@@ -165,7 +168,9 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 	///
 	/// The APY as a floating-point percentage
 	pub async fn get_apy(&self, token: &ScriptHash) -> Result<f64, ContractError> {
-		let result = self.call_function_returning_int(Self::GET_APY, vec![token.into()]).await?;
+		let result = self
+			.call_function_returning_int(Self::GET_APY, vec![ContractParameter::h160(token)])
+			.await?;
 		// Convert the integer result to a floating-point percentage (assuming APY is stored as an integer with a fixed decimal point)
 		Ok(result as f64 / 100.0) // Assuming 2 decimal places for percentage
 	}

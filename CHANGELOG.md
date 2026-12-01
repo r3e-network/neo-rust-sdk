@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: wave 23 of the node-convergence campaign replaces the SDK's
+  `ContractParameter` struct with a direct `pub use` re-export of the canonical
+  `neo3_smart_contract::ContractParameter` and adds the canonical
+  `ContractParameterValue` enum (replacing `ParameterValue`) to the public
+  surface. The struct is now a thin wrapper over the typed value enum
+  (`Boolean`/`Integer`/`ByteArray`/`String`/`Hash160`/`Hash256`/`PublicKey`/
+  `Signature`/`Array`/`Map`/`Void`/`InteropInterface`/`Any`), serde delegates
+  to the canonical `to_json`/`from_json` pair, and the JSON form is the C#
+  `ContractParameter.ToJson` wire form exactly: `Hash160`/`Hash256` values are
+  `"0x"`-prefixed, integers of any magnitude are decimal strings, and maps
+  are `[{"key","value"}]` objects. The SDK-owned constructors and
+  extractors move to a new `ContractParameterExt` trait (`bool`, `h160`,
+  `h256`, `public_key`, `signature`, `any`, `from_nef_file`,
+  `try_from_nef_file`, `from_json_value`, `get_type`, the `to_*` extractors and
+  the `as_*` accessors); the inherent canonical names (`integer`, `boolean`,
+  `byte_array`, `string`, `array`, `map`, `void`, `from_json`) stay on the
+  type itself, and `integer` now takes a `BigInt`. The `From` conversions
+  from primitives, `H160` and `NefFile` are gone (illegal under the orphan
+  rule for a foreign type), the `ContractParameterMap` type and the
+  `serialize_map`/`deserialize_map` serde helpers are removed in favour of
+  `Vec<(ContractParameter, ContractParameter)>`, and `ScriptBuilderExt::push_map`
+  takes a slice of pairs. **Wire fixes**: `push_param` now pushes the raw
+  bytes for `Hash160`/`Hash256`/`Signature`/`PublicKey` values (the legacy
+  builder pushed the hex text itself), `RoleManagement::designate_as_role`
+  sends the node set as `PublicKey` parameters instead of generic values, and
+  RPC requests carry `Hash160` parameters in the `"0x"`-prefixed form the C#
+  clients send. Node-side enabler (r3e-network/neo-rs `5a0003243`):
+  `ContractParameter` gained the wire-exact serde, `from_json` and `Hash`.
 - **Breaking**: wave 22 of the node-convergence campaign deletes the SDK's
   `ContractMethodToken` struct and re-exports the canonical node
   `MethodToken` under the old name (the canonical type is also exported as

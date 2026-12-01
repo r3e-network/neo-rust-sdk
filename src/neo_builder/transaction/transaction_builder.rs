@@ -57,7 +57,9 @@ use hex_literal::hex;
 use once_cell::sync::Lazy;
 use primitive_types::H160;
 // Import from neo_types
-use crate::neo_types::{Bytes, ContractParameter, InvocationResult, ScriptHash};
+use crate::neo_types::{
+	Bytes, ContractParameter, ContractParameterExt, InvocationResult, ScriptHash,
+};
 
 // Import transaction types from neo_builder
 use crate::neo_builder::{
@@ -853,7 +855,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 				.invoke_function(
 					&GAS_TOKEN_HASH,
 					Self::BALANCE_OF_FUNCTION.to_string(),
-					vec![ContractParameter::from(sender.get_signer_hash())],
+					vec![ContractParameter::h160(sender.get_signer_hash())],
 					None,
 				)
 				.await
@@ -996,7 +998,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_builder::{TransactionBuilder, ScriptBuilder, ScriptBuilderExt, AccountSigner};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
-	/// use neo3::neo_types::ContractParameter;
+	/// use neo3::neo_types::{ContractParameter, ContractParameterExt};
 	/// use std::str::FromStr;
 	/// use neo3::neo_clients::APITrait;
 	///
@@ -1018,9 +1020,9 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///         &contract_hash,
 	///         "transfer",
 	///         &[
-	///             ContractParameter::from(from_address),
-	///             ContractParameter::from(to_address),
-	///             ContractParameter::integer(amount),
+	///             ContractParameter::h160(&from_address),
+	///             ContractParameter::h160(&to_address),
+	///             ContractParameter::integer(amount.into()),
 	///             ContractParameter::any()
 	///         ],
 	///         None

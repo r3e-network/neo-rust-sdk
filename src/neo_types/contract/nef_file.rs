@@ -8,7 +8,7 @@
 //! (byte parsing, checksum verification/repair and the SDK encoder bridge)
 //! through [`NefFileExt`].
 
-use crate::{TypeError, codec::Encoder, neo_types::contract::ContractParameter};
+use crate::{TypeError, codec::Encoder};
 use neo3_io::{BinaryWriter, MemoryReader, Serializable};
 
 pub use neo3_smart_contract::{MethodToken, NefFile};
@@ -84,18 +84,6 @@ impl NefFileExt for NefFile {
 		let bytes = self.try_to_array()?;
 		writer.write_bytes(&bytes);
 		Ok(())
-	}
-}
-
-impl From<NefFile> for ContractParameter {
-	fn from(val: NefFile) -> ContractParameter {
-		ContractParameter::try_from_nef_file(&val).unwrap_or_else(|err| {
-			tracing::warn!(
-				error = %err,
-				"Failed to convert owned NEF file to contract parameter via safe path; falling back to legacy serializer"
-			);
-			ContractParameter::byte_array(NefFileExt::to_array(&val))
-		})
 	}
 }
 

@@ -12,7 +12,7 @@ use crate::{
 	neo_crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_protocol::Account,
 	neo_types::{
-		ContractParameter, ContractParameterType, NNSName, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, NNSName, ScriptHash, StackItem,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -66,7 +66,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		Ok(self
 			.call_function_returning_int(
 				"unclaimedGas",
-				vec![script_hash.into(), block_height.into()],
+				vec![
+					ContractParameter::h160(script_hash),
+					ContractParameter::integer(block_height.into()),
+				],
 			)
 			.await? as i64)
 	}
@@ -77,14 +80,22 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		&self,
 		candidate_key: &Secp256r1PublicKey,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("registerCandidate", vec![candidate_key.into()]).await
+		self.invoke_function(
+			"registerCandidate",
+			vec![ContractParameter::public_key(candidate_key)],
+		)
+		.await
 	}
 
 	pub async fn unregister_candidate(
 		&self,
 		candidate_key: &Secp256r1PublicKey,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("unregisterCandidate", vec![candidate_key.into()]).await
+		self.invoke_function(
+			"unregisterCandidate",
+			vec![ContractParameter::public_key(candidate_key)],
+		)
+		.await
 	}
 
 	// Committee and Candidates Information
@@ -130,8 +141,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		candidate: Option<&Secp256r1PublicKey>,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = match candidate {
-			Some(key) => vec![voter.into(), key.into()],
-			None => vec![voter.into(), ContractParameter::new(ContractParameterType::Any)],
+			Some(key) => vec![ContractParameter::h160(voter), ContractParameter::public_key(key)],
+			None => vec![ContractParameter::h160(voter), ContractParameter::any()],
 		};
 
 		self.invoke_function("vote", params).await
@@ -150,8 +161,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		candidate: Option<&Secp256r1PublicKey>,
 	) -> Result<Vec<u8>, ContractError> {
 		let params = match candidate {
-			Some(key) => vec![voter.into(), key.into()],
-			None => vec![voter.into(), ContractParameter::new(ContractParameterType::Any)],
+			Some(key) => vec![ContractParameter::h160(voter), ContractParameter::public_key(key)],
+			None => vec![ContractParameter::h160(voter), ContractParameter::any()],
 		};
 
 		self.build_invoke_function_script("vote", params).await
@@ -167,7 +178,11 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		&self,
 		gas_per_block: i64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setGasPerBlock", vec![gas_per_block.into()]).await
+		self.invoke_function(
+			"setGasPerBlock",
+			vec![ContractParameter::integer(gas_per_block.into())],
+		)
+		.await
 	}
 
 	pub async fn get_register_price(&self) -> Result<i64, ContractError> {
@@ -178,7 +193,11 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		&self,
 		register_price: i64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setRegisterPrice", vec![register_price.into()]).await
+		self.invoke_function(
+			"setRegisterPrice",
+			vec![ContractParameter::integer(register_price.into())],
+		)
+		.await
 	}
 
 	/// Gets the committee multi-sig address.
@@ -217,13 +236,16 @@ impl<'a, P: JsonRpcProvider + 'static> NeoToken<'a, P> {
 		pubkey: &Secp256r1PublicKey,
 	) -> Result<i64, ContractError> {
 		Ok(self
-			.call_function_returning_int("getCandidateVote", vec![pubkey.into()])
+			.call_function_returning_int(
+				"getCandidateVote",
+				vec![ContractParameter::public_key(pubkey)],
+			)
 			.await? as i64)
 	}
 
 	pub async fn get_account_state(&self, account: &H160) -> Result<AccountState, ContractError> {
 		let result = self
-			.call_invoke_function("getAccountState", vec![account.into()], vec![])
+			.call_invoke_function("getAccountState", vec![ContractParameter::h160(account)], vec![])
 			.await?;
 		self.throw_if_fault_state(&result)?;
 

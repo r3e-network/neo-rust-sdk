@@ -1,7 +1,7 @@
 use std::{string::ToString, sync::Arc};
 
 use crate::{
-	ContractParameter, NNSName, ScriptHash, ScriptHashExtension, StackItem,
+	ContractParameter, ContractParameterExt, NNSName, ScriptHash, ScriptHashExtension, StackItem,
 	builder::TransactionBuilder,
 	deserialize_script_hash, deserialize_script_hash_option,
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
@@ -79,7 +79,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 	// Implementation
 
 	pub async fn add_root(&self, root: &str) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let args = vec![root.to_string().into()];
+		let args = vec![ContractParameter::string(root.to_string())];
 		self.invoke_function(Self::ADD_ROOT, args).await
 	}
 
@@ -110,7 +110,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		self.check_domain_name_availability(name, true).await?;
 
-		let args = vec![name.into(), owner.into()];
+		let args = vec![ContractParameter::string(name.into()), ContractParameter::h160(&owner)];
 		self.invoke_function(Self::REGISTER, args).await
 	}
 
@@ -123,7 +123,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		self.check_domain_name_availability(name, true).await?;
 
-		let args = vec![name.into(), admin.into()];
+		let args = vec![ContractParameter::string(name.into()), ContractParameter::h160(&admin)];
 		self.invoke_function(Self::SET_ADMIN, args).await
 	}
 
@@ -135,7 +135,11 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 		record_type: RecordType,
 		data: &str,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let args = vec![name.into(), (record_type as u8).into(), data.into()];
+		let args = vec![
+			ContractParameter::string(name.into()),
+			ContractParameter::integer((record_type as u8).into()),
+			ContractParameter::string(data.into()),
+		];
 
 		self.invoke_function(Self::SET_RECORD, args).await
 	}
@@ -147,12 +151,15 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 		name: &str,
 		record_type: RecordType,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let args = vec![name.into(), (record_type as u8).into()];
+		let args = vec![
+			ContractParameter::string(name.into()),
+			ContractParameter::integer((record_type as u8).into()),
+		];
 		self.invoke_function(Self::DELETE_RECORD, args).await
 	}
 
 	pub async fn is_available(&self, name: &str) -> Result<bool, ContractError> {
-		let args = vec![name.into()];
+		let args = vec![ContractParameter::string(name.into())];
 		self.call_function_returning_bool(Self::IS_AVAILABLE, args).await
 	}
 	pub async fn renew(
@@ -162,12 +169,13 @@ impl<'a, P: JsonRpcProvider + 'static> NeoNameService<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		self.check_domain_name_availability(name, true).await?;
 
-		let args = vec![name.into(), years.into()];
+		let args =
+			vec![ContractParameter::string(name.into()), ContractParameter::integer(years.into())];
 		self.invoke_function(Self::RENEW, args).await
 	}
 
 	async fn get_name_state(&self, name: &[u8]) -> Result<NameState, ContractError> {
-		let args = vec![name.into()];
+		let args = vec![ContractParameter::byte_array(name.to_vec())];
 		let provider = self.provider.ok_or(ContractError::ProviderNotSet(
 			"Provider is required for NeoNameService".to_string(),
 		))?;
@@ -297,8 +305,8 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 				&self.script_hash(),
 				"resolve".to_string(),
 				vec![
-					ContractParameter::from(name.name()),
-					ContractParameter::from(RecordType::TXT as u8),
+					ContractParameter::string(name.name().into()),
+					ContractParameter::integer((RecordType::TXT as u8).into()),
 				],
 				None,
 			)

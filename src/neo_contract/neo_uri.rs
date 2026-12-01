@@ -8,7 +8,7 @@ use crate::{
 	},
 	neo_protocol::Account,
 	neo_types::{
-		ContractParameter, ScriptHash, ScriptHashExtension,
+		ContractParameter, ContractParameterExt, ScriptHash, ScriptHashExtension,
 		serde_with_utils::{
 			deserialize_script_hash_option, deserialize_url_option, serialize_script_hash_option,
 			serialize_url_option,
@@ -174,7 +174,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoURI<'a, P> {
 				&[
 					ContractParameter::h160(&sender.get_script_hash()),
 					ContractParameter::h160(&recipient),
-					ContractParameter::integer(amt as i64),
+					ContractParameter::integer((amt as i64).into()),
 					ContractParameter::any(),
 				],
 				None,

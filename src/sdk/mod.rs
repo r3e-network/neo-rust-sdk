@@ -102,7 +102,9 @@ use crate::{
 	neo_clients::{APITrait, HttpProvider, RpcCache, RpcClient},
 	neo_error::unified::{ErrorRecovery, NeoError},
 	neo_types::VMState,
-	neo_types::{ContractParameter, ScriptHash, ScriptHashExtension, StackItem},
+	neo_types::{
+		ContractParameter, ContractParameterExt, ScriptHash, ScriptHashExtension, StackItem,
+	},
 	neo_wallets::wallet::Wallet,
 };
 use hex_literal::hex;
@@ -641,7 +643,7 @@ pub async fn build_and_send_transfer(
 		&[
 			ContractParameter::h160(&from_account.get_script_hash()),
 			ContractParameter::h160(&to_hash),
-			ContractParameter::integer(amount_i64),
+			ContractParameter::integer(amount_i64.into()),
 			data,
 		],
 		Some(CallFlags::ALL),

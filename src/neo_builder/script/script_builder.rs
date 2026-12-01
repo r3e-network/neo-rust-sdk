@@ -23,14 +23,12 @@
 //! ```
 
 use crate::{
-	Bytes, ContractParameter, ContractParameterType, OpCode, ParameterValue, ScriptHashExtension,
+	Bytes, ContractParameter, ContractParameterValue, OpCode, ScriptHashExtension,
 	builder::{BuilderError, CallFlags, InteropService},
 	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
-	neo_crypto::utils::FromBase64String,
 };
 use num_bigint::BigInt;
 use primitive_types::{H160, H256};
-use std::collections::HashMap;
 
 /// Canonical script builder re-exported from the node's VM crate.
 pub use neo3_vm::ScriptBuilder;
@@ -100,7 +98,7 @@ pub trait ScriptBuilderExt {
 	/// Pushes a map of contract parameters to the script and packs it.
 	fn push_map(
 		&mut self,
-		map: &HashMap<ContractParameter, ContractParameter>,
+		entries: &[(ContractParameter, ContractParameter)],
 	) -> Result<&mut Self, BuilderError>;
 
 	/// Appends the `Pack` opcode to the script.
@@ -192,40 +190,31 @@ impl ScriptBuilderExt for ScriptBuilder {
 	}
 
 	fn push_param(&mut self, param: &ContractParameter) -> Result<&mut Self, BuilderError> {
-		if param.get_type() == ContractParameterType::Any {
-			self.op_code(&[OpCode::PUSHNULL]);
-			return Ok(self);
-		}
-		match &param
-			.value
-			.clone()
-			.ok_or_else(|| BuilderError::IllegalArgument("Parameter value is None".to_string()))?
-		{
-			ParameterValue::Boolean(b) => Ok(self.push_bool(*b)),
-			ParameterValue::Integer(i) => Ok(self.push_integer(BigInt::from(i.clone()))),
-			ParameterValue::ByteArray(b) => {
-				// Decode the base64-encoded string to get the actual bytes
-				let bytes = b.from_base64_string().map_err(|e| {
-					BuilderError::IllegalArgument(format!(
-						"Failed to decode base64 ByteArray: {}",
-						e
-					))
-				})?;
-				Ok(self.push_data(bytes))
+		match &param.value {
+			ContractParameterValue::Boolean(value) => Ok(self.push_bool(*value)),
+			ContractParameterValue::Integer(value) => Ok(self.push_integer(value.clone())),
+			// The canonical values carry raw bytes; the legacy builder pushed
+			// the hex text itself for hashes, signatures and public keys.
+			ContractParameterValue::ByteArray(bytes) => Ok(self.push_data(bytes.clone())),
+			ContractParameterValue::Signature(bytes) | ContractParameterValue::PublicKey(bytes) => {
+				Ok(self.push_data(bytes.clone()))
 			},
-			ParameterValue::Signature(b) | ParameterValue::PublicKey(b) => {
-				Ok(self.push_data(b.as_bytes().to_vec()))
-			},
-			ParameterValue::H160(h) => Ok(self.push_data(h.as_bytes().to_vec())),
-			ParameterValue::H256(h) => Ok(self.push_data(h.as_bytes().to_vec())),
-			ParameterValue::String(s) => Ok(self.push_data(s.as_bytes().to_vec())),
-			ParameterValue::Array(arr) => self
-				.push_array(arr)
+			ContractParameterValue::Hash160(hash) => Ok(self.push_data(hash.to_bytes().to_vec())),
+			ContractParameterValue::Hash256(hash) => Ok(self.push_data(hash.to_bytes().to_vec())),
+			ContractParameterValue::String(value) => Ok(self.push_data(value.as_bytes().to_vec())),
+			ContractParameterValue::Array(items) => self
+				.push_array(items)
 				.map_err(|e| BuilderError::IllegalArgument(format!("Failed to push array: {}", e))),
-			ParameterValue::Map(map) => self
-				.push_map(&map.0)
+			ContractParameterValue::Map(entries) => self
+				.push_map(entries)
 				.map_err(|e| BuilderError::IllegalArgument(format!("Failed to push map: {}", e))),
-			_ => Err(BuilderError::IllegalArgument("Unsupported parameter type".to_string())),
+			ContractParameterValue::Any => {
+				self.op_code(&[OpCode::PUSHNULL]);
+				Ok(self)
+			},
+			ContractParameterValue::Void | ContractParameterValue::InteropInterface => {
+				Err(BuilderError::IllegalArgument("Parameter value is None".to_string()))
+			},
 		}
 	}
 
@@ -268,16 +257,14 @@ impl ScriptBuilderExt for ScriptBuilder {
 
 	fn push_map(
 		&mut self,
-		map: &HashMap<ContractParameter, ContractParameter>,
+		entries: &[(ContractParameter, ContractParameter)],
 	) -> Result<&mut Self, BuilderError> {
-		for (k, v) in map {
-			let kk: ContractParameter = k.clone().into();
-			let vv: ContractParameter = v.clone().into();
-			self.push_param(&vv)?;
-			self.push_param(&kk)?;
+		for (key, value) in entries {
+			self.push_param(value)?;
+			self.push_param(key)?;
 		}
 
-		Ok(self.push_integer(BigInt::from(map.len())).op_code(&[OpCode::PACKMAP]))
+		Ok(self.push_integer(BigInt::from(entries.len())).op_code(&[OpCode::PACKMAP]))
 	}
 
 	fn pack(&mut self) -> &mut Self {
@@ -382,11 +369,8 @@ impl ScriptBuilderExt for ScriptBuilder {
 mod tests {
 	use super::*;
 	use crate::neo_crypto::utils::ToHexString;
-	use crate::neo_types::{
-		ContractParameter, ContractParameterType, contract::ContractParameterMap,
-	};
+	use crate::neo_types::ContractParameter;
 	use num_bigint::BigInt;
-	use std::collections::HashMap;
 
 	#[test]
 	fn test_push_empty_array() {
@@ -534,14 +518,13 @@ mod tests {
 
 	#[test]
 	fn test_map() {
-		let mut map = HashMap::new();
-		map.insert(
+		let entries = vec![(
 			ContractParameter::string("first".to_string()),
 			ContractParameter::byte_array(hex::decode("7365636f6e64").unwrap()),
-		);
+		)];
 
 		let mut builder = ScriptBuilder::new();
-		builder.push_map(&map).unwrap();
+		builder.push_map(&entries).unwrap();
 
 		let expected = builder.to_bytes().to_hex_string();
 
@@ -554,7 +537,7 @@ mod tests {
 
 		let expected2 = builder2.to_bytes().to_hex_string();
 
-		let mut builder3 = ScriptBuilder::new().push_map(&map).unwrap().to_bytes().to_hex_string();
+		let builder3 = ScriptBuilder::new().push_map(&entries).unwrap().to_bytes().to_hex_string();
 
 		assert_eq!(expected, expected2);
 		assert_eq!(expected, builder3);
@@ -562,19 +545,16 @@ mod tests {
 
 	#[test]
 	fn test_map_nested() {
-		let mut inner = ContractParameterMap::new();
-		inner.0.insert(
+		let inner = vec![(
 			ContractParameter::string("inner_key".to_string()),
-			ContractParameter::integer(42),
-		);
-
-		let mut outer = ContractParameterMap::new();
-		outer.0.insert(
+			ContractParameter::integer(42.into()),
+		)];
+		let outer = vec![(
 			ContractParameter::string("outer_key".to_string()),
 			ContractParameter::map(inner),
-		);
+		)];
 
-		let expected = ScriptBuilder::new().push_map(&outer.0).unwrap().to_bytes().to_hex_string();
+		let expected = ScriptBuilder::new().push_map(&outer).unwrap().to_bytes().to_hex_string();
 
 		// Manually build the expected script
 		let mut manual_builder = ScriptBuilder::new();

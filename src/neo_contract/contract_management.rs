@@ -8,7 +8,7 @@ use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, SmartContractTrait, checked_vm_integer},
 	neo_types::{
-		ContractParameter, ContractState, NefFile, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, ContractState, NefFile, ScriptHash, StackItem,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -55,7 +55,11 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 		&self,
 		fee: u64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setMinimumDeploymentFee", vec![fee.into()]).await
+		self.invoke_function(
+			"setMinimumDeploymentFee",
+			vec![ContractParameter::integer(fee.into())],
+		)
+		.await
 	}
 
 	pub async fn get_contract(&self, hash: H160) -> Result<ContractState, ContractError> {
@@ -71,7 +75,13 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 	}
 
 	pub async fn get_contract_hash_by_id(&self, id: i32) -> Result<ScriptHash, ContractError> {
-		let result = self.call_invoke_function("getContractById", vec![id.into()], vec![]).await?;
+		let result = self
+			.call_invoke_function(
+				"getContractById",
+				vec![ContractParameter::integer(id.into())],
+				vec![],
+			)
+			.await?;
 		self.throw_if_fault_state(&result)?;
 
 		let item = result
@@ -106,7 +116,9 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 	///
 	/// Available since Neo v3.11.2 (`getContractId`).
 	pub async fn get_contract_id(&self, hash: H160) -> Result<Option<i32>, ContractError> {
-		let result = self.call_invoke_function("getContractId", vec![hash.into()], vec![]).await?;
+		let result = self
+			.call_invoke_function("getContractId", vec![ContractParameter::h160(&hash)], vec![])
+			.await?;
 		self.throw_if_fault_state(&result)?;
 
 		let item = result
@@ -132,7 +144,11 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 		let result = self
 			.call_invoke_function(
 				"hasMethod",
-				vec![hash.into(), method.into(), params.into()],
+				vec![
+					ContractParameter::h160(&hash),
+					ContractParameter::string(method.into()),
+					ContractParameter::integer(params.into()),
+				],
 				vec![],
 			)
 			.await?;
@@ -151,7 +167,11 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 		manifest: &[u8],
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![nef.into(), manifest.into(), data.unwrap_or_else(ContractParameter::any)];
+		let params = vec![
+			ContractParameter::from_nef_file(nef),
+			ContractParameter::byte_array(manifest.to_vec()),
+			data.unwrap_or_else(ContractParameter::any),
+		];
 		self.invoke_function("deploy", params).await
 	}
 
@@ -161,7 +181,11 @@ impl<'a, P: JsonRpcProvider + 'static> ContractManagement<'a, P> {
 		manifest: &[u8],
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		let params = vec![nef.into(), manifest.into(), data.unwrap_or_else(ContractParameter::any)];
+		let params = vec![
+			ContractParameter::from_nef_file(nef),
+			ContractParameter::byte_array(manifest.to_vec()),
+			data.unwrap_or_else(ContractParameter::any),
+		];
 		self.invoke_function("update", params).await
 	}
 

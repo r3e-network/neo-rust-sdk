@@ -76,7 +76,7 @@ use serde::{
 };
 
 use crate::{
-	Address, AddressOrScriptHash, ContractParameter, ScriptHash, ScriptHashExtension,
+	Address, AddressOrScriptHash, ScriptHash, ScriptHashExtension,
 	builder::WitnessScope,
 	crypto::{Secp256r1PrivateKey, Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_protocol::HardForks,
@@ -1371,47 +1371,6 @@ where
 		hashmap.insert(k_u256, v_vec_u256);
 	}
 	Ok(hashmap)
-}
-
-pub fn serialize_map<S>(
-	map: &HashMap<ContractParameter, ContractParameter>,
-	serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	let mut serializable_map: Vec<(String, &ContractParameter)> = Vec::new();
-
-	for (k, v) in map.iter() {
-		let key_str = serde_json::to_string(k).map_err(|e| {
-			serde::ser::Error::custom(format!("Failed to serialize contract parameter: {}", e))
-		})?;
-		serializable_map.push((key_str, v));
-	}
-
-	serializable_map.serialize(serializer)
-}
-
-pub fn deserialize_map<'de, D>(
-	deserializer: D,
-) -> Result<HashMap<ContractParameter, ContractParameter>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	let deserialized_vector: Vec<(String, ContractParameter)> = Vec::deserialize(deserializer)?;
-	let mut map: HashMap<ContractParameter, ContractParameter> = HashMap::new();
-
-	for (k, v) in deserialized_vector {
-		let key = serde_json::from_str::<ContractParameter>(&k).map_err(|e| {
-			serde::de::Error::custom(format!(
-				"Failed to deserialize contract parameter from '{}': {}",
-				k, e
-			))
-		})?;
-		map.insert(key, v);
-	}
-
-	Ok(map)
 }
 
 const WILDCARD_CHAR: &str = "*";

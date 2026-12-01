@@ -3,13 +3,12 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	ValueExtension,
 	neo_builder::TransactionBuilder,
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, traits::SmartContractTrait},
 	neo_crypto::Secp256r1PublicKey,
 	neo_types::{
-		ContractParameter, ScriptHash, StackItem,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -41,7 +40,7 @@ impl<'a, P: JsonRpcProvider + 'static> RoleManagement<'a, P> {
 		let invocation = self
 			.call_invoke_function(
 				"getDesignatedByRole",
-				vec![role.into(), block_index.into()],
+				vec![role.into(), ContractParameter::integer(block_index.into())],
 				vec![],
 			)
 			.await?;
@@ -101,9 +100,11 @@ impl<'a, P: JsonRpcProvider + 'static> RoleManagement<'a, P> {
 			));
 		}
 
-		let params: Vec<_> = pub_keys.into_iter().map(|key| key.to_value()).collect();
+		let params: Vec<ContractParameter> =
+			pub_keys.iter().map(ContractParameter::public_key).collect();
 
-		self.invoke_function("designateAsRole", vec![role.into(), params.into()]).await
+		self.invoke_function("designateAsRole", vec![role.into(), ContractParameter::array(params)])
+			.await
 	}
 }
 
@@ -151,6 +152,6 @@ impl From<Role> for StackItem {
 
 impl From<Role> for ContractParameter {
 	fn from(role: Role) -> ContractParameter {
-		ContractParameter::integer(role.byte() as i64)
+		ContractParameter::integer((role.byte() as i64).into())
 	}
 }

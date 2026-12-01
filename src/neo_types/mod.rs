@@ -44,11 +44,10 @@
 //!
 //! ```rust,no_run
 //! use neo3::prelude::*;
-//! use std::str::FromStr;
 //!
 //! // Create different types of contract parameters
 //! let string_param = ContractParameter::string("Hello, Neo!".to_string());
-//! let integer_param = ContractParameter::integer(42);
+//! let integer_param = ContractParameter::integer(42.into());
 //! let bool_param = ContractParameter::bool(true);
 //!
 //! // Create a parameter array for a contract invocation

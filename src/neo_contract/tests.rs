@@ -136,13 +136,13 @@ mod tests {
 	fn test_contract_parameter_creation() {
 		// Test creation of different contract parameter types
 		let string_param = ContractParameter::string("test_string".to_string());
-		let int_param = ContractParameter::integer(42);
+		let int_param = ContractParameter::integer(42.into());
 		let bool_param = ContractParameter::bool(true);
 		let hash160_param = ContractParameter::h160(&get_test_contract_hash());
 		let array_param = ContractParameter::array(vec![
-			ContractParameter::integer(1),
-			ContractParameter::integer(2),
-			ContractParameter::integer(3),
+			ContractParameter::integer(1.into()),
+			ContractParameter::integer(2.into()),
+			ContractParameter::integer(3.into()),
 		]);
 
 		// Verify parameter types
@@ -157,7 +157,7 @@ mod tests {
 	fn test_contract_parameter_value_extraction() {
 		// Test extracting values from contract parameters
 		let string_param = ContractParameter::string("hello world".to_string());
-		let int_param = ContractParameter::integer(12345);
+		let int_param = ContractParameter::integer(12345.into());
 		let bool_param = ContractParameter::bool(true);
 
 		// Verify parameter types (since we can't pattern match on structs easily)

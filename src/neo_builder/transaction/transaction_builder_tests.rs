@@ -15,7 +15,7 @@ mod tests {
 	)]
 
 	use crate::{
-		ContractParameter, InvocationResult,
+		ContractParameter, ContractParameterExt, InvocationResult,
 		builder::{
 			AccountSigner, BuilderError, Conflicts, ContractSigner, ScriptBuilder,
 			ScriptBuilderExt, Signer, TransactionAttribute, TransactionAttributeExt,
@@ -439,11 +439,11 @@ mod tests {
 				&H160::from_str(TestConstants::NEO_TOKEN_HASH).unwrap(),
 				"transfer",
 				&[
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(
-						H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(
+						&H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
 					),
-					ContractParameter::from(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1306,7 +1306,10 @@ mod tests {
 			Arc::new(mock_provider.into_client())
 		};
 		let contract_hash = H160::from_str("e87819d005b730645050f89073a4cd7bf5f6bd3c").unwrap();
-		let params = vec![ContractParameter::from("iamgroot"), ContractParameter::from(2)];
+		let params = vec![
+			ContractParameter::string("iamgroot".into()),
+			ContractParameter::integer(2.into()),
+		];
 		let invocation_script = ScriptBuilder::new()
 			.push_data("iamgroot".as_bytes().to_vec())
 			.push_integer(BigInt::from(2))
@@ -1355,11 +1358,11 @@ mod tests {
 				&ScriptHashExtension::from_hex(TestConstants::NEO_TOKEN_HASH).unwrap(),
 				"transfer",
 				&[
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(
-						H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(
+						&H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
 					),
-					ContractParameter::from(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1393,11 +1396,11 @@ mod tests {
 				&ScriptHashExtension::from_hex(TestConstants::NEO_TOKEN_HASH).unwrap(),
 				"transfer",
 				&[
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(
-						H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(
+						&H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
 					),
-					ContractParameter::from(11),
+					ContractParameter::integer(11.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1410,9 +1413,9 @@ mod tests {
 				&ScriptHashExtension::from_hex(TestConstants::NEO_TOKEN_HASH).unwrap(),
 				"transfer",
 				&[
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(ACCOUNT2.address_or_scripthash().script_hash()),
-					ContractParameter::from(22),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(&ACCOUNT2.address_or_scripthash().script_hash()),
+					ContractParameter::integer(22.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1442,11 +1445,14 @@ mod tests {
 						TestConstants::NEO_TOKEN_HASH,
 						"transfer",
 						vec![
-							ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-							ContractParameter::from(
-								H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+							ContractParameter::h160(
+								&ACCOUNT1.address_or_scripthash().script_hash()
 							),
-							ContractParameter::from(5),
+							ContractParameter::h160(
+								&H160::from_str("969a77db482f74ce27105f760efa139223431394")
+									.unwrap(),
+							),
+							ContractParameter::integer(5.into()),
 							ContractParameter::any(),
 						],
 					]),
@@ -1464,11 +1470,11 @@ mod tests {
 				&H160::from_str(TestConstants::NEO_TOKEN_HASH).unwrap(),
 				"transfer".to_string(),
 				vec![
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(
-						H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(
+						&H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
 					),
-					ContractParameter::from(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1522,7 +1528,7 @@ mod tests {
 			let mut mock_provider_guard = mock_provider_guard
 				.mock_response_for_balance_of(
 					&hex::encode(GAS_TOKEN_HASH.deref().as_bytes()),
-					&hex::encode(ACCOUNT1.address_or_scripthash().script_hash().as_bytes()),
+					&ACCOUNT1.address_or_scripthash().script_hash(),
 					"invokefunction_balanceOf_1000000.json",
 				)
 				.await;
@@ -1542,7 +1548,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&recipient),
-					ContractParameter::integer(2_000_000),
+					ContractParameter::integer(2_000_000.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -1613,7 +1619,7 @@ mod tests {
 			let mut mock_provider_guard = mock_provider_guard
 				.mock_response_for_balance_of(
 					&hex::encode(GAS_TOKEN_HASH.deref().as_bytes()),
-					&hex::encode(ACCOUNT1.address_or_scripthash().script_hash().as_bytes()),
+					&ACCOUNT1.address_or_scripthash().script_hash(),
 					"invokefunction_balanceOf_1000000.json",
 				)
 				.await;
@@ -1633,7 +1639,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&recipient),
-					ContractParameter::integer(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -2077,7 +2083,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&recipient),
-					ContractParameter::integer(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -2182,7 +2188,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&recipient),
-					ContractParameter::integer(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -2249,7 +2255,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
-					ContractParameter::integer(1),
+					ContractParameter::integer(1.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -2313,7 +2319,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
-					ContractParameter::integer(1),
+					ContractParameter::integer(1.into()),
 					ContractParameter::any(),
 				],
 				None,
@@ -2367,7 +2373,7 @@ mod tests {
 				&[
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
 					ContractParameter::h160(&account1.address_or_scripthash().script_hash()),
-					ContractParameter::integer(1),
+					ContractParameter::integer(1.into()),
 					ContractParameter::any(),
 				],
 				None,

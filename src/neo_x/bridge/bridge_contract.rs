@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 use crate::{
-	ContractParameter,
+	ContractParameter, ContractParameterExt,
 	neo_builder::{AccountSigner, TransactionBuilder},
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, SmartContractTrait, checked_vm_integer},
@@ -106,8 +106,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 		}
 
 		let params = vec![
-			token.into(),
-			ContractParameter::integer(amount),
+			ContractParameter::h160(token),
+			ContractParameter::integer(amount.into()),
 			ContractParameter::string(destination.to_string()),
 		];
 
@@ -160,8 +160,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 		}
 
 		let params = vec![
-			token.into(),
-			ContractParameter::integer(amount),
+			ContractParameter::h160(token),
+			ContractParameter::integer(amount.into()),
 			ContractParameter::string(destination.to_string()),
 		];
 
@@ -192,7 +192,9 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 	///
 	/// The bridge fee as a u64
 	pub async fn get_fee(&self, token: &ScriptHash) -> Result<u64, ContractError> {
-		let result = self.call_function_returning_int(Self::GET_FEE, vec![token.into()]).await?;
+		let result = self
+			.call_function_returning_int(Self::GET_FEE, vec![ContractParameter::h160(token)])
+			.await?;
 		checked_vm_integer(result, "bridge fee")
 	}
 
@@ -206,7 +208,9 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 	///
 	/// The bridge cap as a u64
 	pub async fn get_cap(&self, token: &ScriptHash) -> Result<u64, ContractError> {
-		let result = self.call_function_returning_int(Self::GET_CAP, vec![token.into()]).await?;
+		let result = self
+			.call_function_returning_int(Self::GET_CAP, vec![ContractParameter::h160(token)])
+			.await?;
 		checked_vm_integer(result, "bridge cap")
 	}
 }

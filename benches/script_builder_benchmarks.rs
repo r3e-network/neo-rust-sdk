@@ -28,7 +28,7 @@ use neo3::{
 	neo_builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, Signer, TransactionBuilder},
 	neo_clients::HttpProvider,
 	neo_protocol::{Account, AccountTrait},
-	neo_types::{ContractParameter, OpCode, ScriptHash},
+	neo_types::{ContractParameter, ContractParameterExt, OpCode, ScriptHash},
 };
 use num_bigint::BigInt;
 
@@ -73,7 +73,7 @@ fn bench_script_primitives(c: &mut Criterion) {
 					std::hint::black_box(&[
 						ContractParameter::h160(&contract_hash),
 						ContractParameter::h160(&contract_hash),
-						ContractParameter::integer(100),
+						ContractParameter::integer(100.into()),
 						ContractParameter::any(),
 					]),
 					None,

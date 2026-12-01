@@ -195,7 +195,7 @@
 //! ```no_run
 //! use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 //! use neo3::neo_protocol::{Account, AccountTrait};
-//! use neo3::neo_types::{ScriptHash, ContractParameter, ScriptHashExtension};
+//! use neo3::neo_types::{ScriptHash, ContractParameter, ContractParameterExt, ScriptHashExtension};
 //! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, TransactionBuilder, AccountSigner};
 //! use std::str::FromStr;
 //!
@@ -222,7 +222,7 @@
 //!             &[
 //!                 ContractParameter::h160(&sender.get_script_hash()),
 //!                 ContractParameter::h160(&recipient),
-//!                 ContractParameter::integer(1_0000_0000), // 1 GAS (8 decimals)
+//!                 ContractParameter::integer(1_0000_0000.into()), // 1 GAS (8 decimals)
 //!                 ContractParameter::any(),
 //!             ],
 //!             None,
@@ -298,7 +298,7 @@
 //! ```no_run
 //! use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 //! use neo3::neo_protocol::{Account, AccountTrait};
-//! use neo3::neo_types::{ScriptHash, ContractParameter};
+//! use neo3::neo_types::{ScriptHash, ContractParameter, ContractParameterExt};
 //! use std::str::FromStr;
 //!
 //! #[tokio::main]
@@ -527,7 +527,9 @@ pub use crate::neo_types::{
 	ContractManifest,
 	ContractManifestExt,
 	ContractParameter,
+	ContractParameterExt,
 	ContractParameterType,
+	ContractParameterValue,
 	ContractState,
 	InvocationResult,
 	// NNS types
@@ -535,7 +537,6 @@ pub use crate::neo_types::{
 	NefFile,
 	NefFileExt,
 	OpCode,
-	ParameterValue,
 	ScriptHash,
 	ScriptHashExtension,
 	// Additional types
@@ -570,12 +571,12 @@ pub use crate::neo_types::serde_with_utils::{
 	deserialize_boolean_expression, deserialize_bytes, deserialize_h160, deserialize_hardforks,
 	deserialize_hashmap_address_u256, deserialize_hashmap_u256_hashset_h256,
 	deserialize_hashmap_u256_hashset_u256, deserialize_hashmap_u256_vec_u256,
-	deserialize_hashset_u256, deserialize_map, deserialize_private_key, deserialize_public_key,
+	deserialize_hashset_u256, deserialize_private_key, deserialize_public_key,
 	deserialize_public_key_option, deserialize_scope, deserialize_vec_script_hash,
 	deserialize_vec_script_hash_option, deserialize_wildcard, serialize_boolean_expression,
 	serialize_bytes, serialize_h160, serialize_hashmap_address_u256,
 	serialize_hashmap_u256_hashset_h256, serialize_hashmap_u256_hashset_u256,
-	serialize_hashmap_u256_vec_u256, serialize_hashset_u256, serialize_map, serialize_private_key,
+	serialize_hashmap_u256_vec_u256, serialize_hashset_u256, serialize_private_key,
 	serialize_public_key, serialize_public_key_option, serialize_scope, serialize_vec_script_hash,
 	serialize_vec_script_hash_option, serialize_wildcard,
 };
@@ -650,7 +651,7 @@ mod tests {
 						&[
 							ContractParameter::h160(&sender.get_script_hash()),
 							ContractParameter::h160(&recipient.get_script_hash()),
-							ContractParameter::integer(1_0000_0000), // 1 GAS (8 decimals)
+							ContractParameter::integer(1_0000_0000.into()), // 1 GAS (8 decimals)
 							ContractParameter::any(),
 						],
 						None,

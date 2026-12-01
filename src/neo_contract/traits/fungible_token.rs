@@ -1,5 +1,5 @@
 use crate::{
-	Bytes, ContractParameter, NNSName, ScriptHash,
+	Bytes, ContractParameter, ContractParameterExt, NNSName, ScriptHash,
 	builder::{AccountSigner, TransactionBuilder},
 	neo_clients::JsonRpcProvider,
 	neo_contract::{ContractError, FungibleTokenContract, TokenTrait},
@@ -19,8 +19,11 @@ pub trait FungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> {
 	}
 
 	async fn get_balance_of_hash160(&self, script_hash: &H160) -> Result<i64, ContractError> {
-		self.call_function_returning_int(Self::BALANCE_OF, vec![script_hash.into()])
-			.await
+		self.call_function_returning_int(
+			Self::BALANCE_OF,
+			vec![ContractParameter::h160(script_hash)],
+		)
+		.await
 	}
 
 	async fn get_total_balance(&self, wallet: &Wallet) -> Result<i64, ContractError> {
@@ -79,9 +82,9 @@ pub trait FungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> {
 		self.build_invoke_function_script(
 			<FungibleTokenContract<P> as FungibleTokenTrait<P>>::TRANSFER,
 			vec![
-				from.into(),
-				to.into(),
-				amount.into(),
+				ContractParameter::h160(from),
+				ContractParameter::h160(to),
+				ContractParameter::integer(amount.into()),
 				data.unwrap_or_else(ContractParameter::any),
 			],
 		)

@@ -3,7 +3,7 @@ use crate::{
 	neo_clients::{MockProvider, RpcClient},
 	neo_config::TestConstants,
 	neo_protocol::{Account, AccountTrait, ApplicationLog, NeoVersion, RawTransaction},
-	prelude::{ContractParameter, InvocationResult},
+	prelude::{ContractParameter, ContractParameterExt, InvocationResult},
 };
 use lazy_static::lazy_static;
 use primitive_types::H160;
@@ -116,20 +116,14 @@ impl MockClient {
 	pub async fn mock_response_for_balance_of(
 		&mut self,
 		contract_hash: &str,
-		account_script_hash: &str,
+		account: &H160,
 		response_file: &str,
 	) -> &mut Self {
 		let response = load_jsonrpc_response(response_file).await;
-		let expected_params = json!([
-			contract_hash,
-			"balanceOf",
-			[
-				{
-					"type": "Hash160",
-					"value": account_script_hash,
-				}
-			]
-		]);
+		// The expected parameter is derived from the canonical serializer so the
+		// mock follows whatever wire form `ContractParameter` produces.
+		let account_param = serde_json::to_value(ContractParameter::h160(account)).unwrap();
+		let expected_params = json!([contract_hash, "balanceOf", [account_param]]);
 
 		match response {
 			JsonRpcFixture::Result(value) => {
@@ -159,11 +153,11 @@ impl MockClient {
 				TestConstants::NEO_TOKEN_HASH,
 				"transfer",
 				vec![
-					ContractParameter::from(ACCOUNT1.address_or_scripthash().script_hash()),
-					ContractParameter::from(
-						H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
+					ContractParameter::h160(&ACCOUNT1.address_or_scripthash().script_hash()),
+					ContractParameter::h160(
+						&H160::from_str("969a77db482f74ce27105f760efa139223431394").unwrap(),
 					),
-					ContractParameter::from(5),
+					ContractParameter::integer(5.into()),
 					ContractParameter::any(),
 				],
 			]),

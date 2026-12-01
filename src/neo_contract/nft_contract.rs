@@ -8,7 +8,7 @@ use crate::{
 		ContractError,
 		traits::{NonFungibleTokenTrait, SmartContractTrait, TokenTrait},
 	},
-	neo_types::{Bytes, NNSName, StackItem},
+	neo_types::{Bytes, ContractParameter, NNSName, StackItem},
 };
 
 #[derive(Debug)]
@@ -93,7 +93,7 @@ impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P>
 
 		self.call_function_returning_script_hash(
 			<NftContract<P> as NonFungibleTokenTrait<P>>::OWNER_OF,
-			vec![token_id.into()],
+			vec![ContractParameter::byte_array(token_id)],
 		)
 		.await
 	}
@@ -101,8 +101,11 @@ impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P>
 	async fn token_uri(&mut self, token_id: Bytes) -> Result<String, ContractError> {
 		self.throw_if_divisible_nft().await?;
 
-		self.call_function_returning_string(Self::TOKEN_URI, vec![token_id.into()])
-			.await
+		self.call_function_returning_string(
+			Self::TOKEN_URI,
+			vec![ContractParameter::byte_array(token_id)],
+		)
+		.await
 	}
 
 	async fn properties(
@@ -119,7 +122,7 @@ impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P>
 		let invocation_result = self
 			.call_invoke_function(
 				<NftContract<P> as NonFungibleTokenTrait<P>>::PROPERTIES,
-				vec![token_id.into()],
+				vec![ContractParameter::byte_array(token_id)],
 				vec![],
 			)
 			.await?;

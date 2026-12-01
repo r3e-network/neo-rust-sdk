@@ -28,7 +28,7 @@ use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, NeoIterator, checked_vm_integer, traits::SmartContractTrait},
 	neo_types::{
-		ScriptHash, StackItem, WhitelistedContract,
+		ContractParameter, ContractParameterExt, ScriptHash, StackItem, WhitelistedContract,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -148,7 +148,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setMillisecondsPerBlock", vec![value.into()]).await
+		self.invoke_function(
+			"setMillisecondsPerBlock",
+			vec![ContractParameter::integer(value.into())],
+		)
+		.await
 	}
 
 	/// Gets the maximum ValidUntilBlock increment for transactions.
@@ -173,7 +177,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setMaxValidUntilBlockIncrement", vec![value.into()]).await
+		self.invoke_function(
+			"setMaxValidUntilBlockIncrement",
+			vec![ContractParameter::integer(value.into())],
+		)
+		.await
 	}
 
 	/// Gets the maximum number of blocks accessible to smart contracts.
@@ -197,7 +205,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setMaxTraceableBlocks", vec![value.into()]).await
+		self.invoke_function(
+			"setMaxTraceableBlocks",
+			vec![ContractParameter::integer(value.into())],
+		)
+		.await
 	}
 
 	// ========== Attribute Fees (HF_Echidna) ==========
@@ -211,8 +223,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	/// * `attribute_type` - The transaction attribute type (as a byte value).
 	pub async fn get_attribute_fee(&self, attribute_type: u8) -> Result<u32, ContractError> {
 		checked_vm_integer(
-			self.call_function_returning_int("getAttributeFee", vec![attribute_type.into()])
-				.await?,
+			self.call_function_returning_int(
+				"getAttributeFee",
+				vec![ContractParameter::integer(attribute_type.into())],
+			)
+			.await?,
 			"attribute fee",
 		)
 	}
@@ -232,15 +247,22 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		attribute_type: u8,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setAttributeFee", vec![attribute_type.into(), value.into()])
-			.await
+		self.invoke_function(
+			"setAttributeFee",
+			vec![
+				ContractParameter::integer(attribute_type.into()),
+				ContractParameter::integer(value.into()),
+			],
+		)
+		.await
 	}
 
 	// ========== Account Blocking ==========
 
 	/// Checks if the specified account is blocked.
 	pub async fn is_blocked(&self, script_hash: &H160) -> Result<bool, ContractError> {
-		self.call_function_returning_bool("isBlocked", vec![script_hash.into()]).await
+		self.call_function_returning_bool("isBlocked", vec![ContractParameter::h160(script_hash)])
+			.await
 	}
 
 	/// Gets blocked accounts as an iterator.
@@ -288,7 +310,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		account: &H160,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("blockAccount", vec![account.into()]).await
+		self.invoke_function("blockAccount", vec![ContractParameter::h160(account)])
+			.await
 	}
 
 	/// Blocks an account by address.
@@ -310,7 +333,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		account: &H160,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("unblockAccount", vec![account.into()]).await
+		self.invoke_function("unblockAccount", vec![ContractParameter::h160(account)])
+			.await
 	}
 
 	/// Unblocks an account by address.
@@ -335,7 +359,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		fee: i64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setFeePerByte", vec![fee.into()]).await
+		self.invoke_function("setFeePerByte", vec![ContractParameter::integer(fee.into())])
+			.await
 	}
 
 	/// Sets the execution fee factor.
@@ -346,7 +371,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		fee: u64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setExecFeeFactor", vec![fee.into()]).await
+		self.invoke_function("setExecFeeFactor", vec![ContractParameter::integer(fee.into())])
+			.await
 	}
 
 	/// Sets the storage price.
@@ -357,7 +383,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		price: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("setStoragePrice", vec![price.into()]).await
+		self.invoke_function("setStoragePrice", vec![ContractParameter::integer(price.into())])
+			.await
 	}
 
 	// ========== Whitelist Fee Contracts (HF_Faun) ==========
@@ -473,7 +500,12 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		self.invoke_function(
 			"setWhitelistFeeContract",
-			vec![contract_hash.into(), method.into(), arg_count.into(), fixed_fee.into()],
+			vec![
+				ContractParameter::h160(contract_hash),
+				ContractParameter::string(method.into()),
+				ContractParameter::integer(arg_count.into()),
+				ContractParameter::integer(fixed_fee.into()),
+			],
 		)
 		.await
 	}
@@ -496,7 +528,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		self.invoke_function(
 			"removeWhitelistFeeContract",
-			vec![contract_hash.into(), method.into(), arg_count.into()],
+			vec![
+				ContractParameter::h160(contract_hash),
+				ContractParameter::string(method.into()),
+				ContractParameter::integer(arg_count.into()),
+			],
 		)
 		.await
 	}
@@ -519,7 +555,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		account: &H160,
 		token: &H160,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		self.invoke_function("recoverFund", vec![account.into(), token.into()]).await
+		self.invoke_function(
+			"recoverFund",
+			vec![ContractParameter::h160(account), ContractParameter::h160(token)],
+		)
+		.await
 	}
 
 	// ========== Hardfork Activation (HF_Huyao, Neo v3.11.x) ==========
@@ -541,7 +581,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		hardfork: &str,
 	) -> Result<Option<u32>, ContractError> {
 		let output = self
-			.call_invoke_function("getHardforkActivationHeight", vec![hardfork.into()], vec![])
+			.call_invoke_function(
+				"getHardforkActivationHeight",
+				vec![ContractParameter::string(hardfork.into())],
+				vec![],
+			)
 			.await?;
 		self.throw_if_fault_state(&output)?;
 
@@ -581,8 +625,14 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 				"Hardfork activation delay should be positive".to_string(),
 			));
 		}
-		self.invoke_function("activateHardfork", vec![hardfork.into(), activation_delay.into()])
-			.await
+		self.invoke_function(
+			"activateHardfork",
+			vec![
+				ContractParameter::string(hardfork.into()),
+				ContractParameter::integer(activation_delay.into()),
+			],
+		)
+		.await
 	}
 
 	// ========== Temporary Storage Policy (HF_Huyao, Neo v3.11.x) ==========
@@ -624,7 +674,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		let value = i64::try_from(value).map_err(|_| {
 			ContractError::InvalidArgError("TemporaryStorageMaxTTL out of range".to_string())
 		})?;
-		self.invoke_function("setTemporaryStorageMaxTTL", vec![value.into()]).await
+		self.invoke_function(
+			"setTemporaryStorageMaxTTL",
+			vec![ContractParameter::integer(value.into())],
+		)
+		.await
 	}
 }
 

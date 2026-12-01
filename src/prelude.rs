@@ -70,8 +70,8 @@ pub use crate::neo_types::{
 
 // Contract-related types
 pub use crate::neo_types::{
-	ContractManifest, ContractManifestExt, ContractParameter, ContractParameterType, ContractState,
-	InvocationResult, NefFile, NefFileExt,
+	ContractManifest, ContractManifestExt, ContractParameter, ContractParameterExt,
+	ContractParameterType, ContractState, InvocationResult, NefFile, NefFileExt,
 };
 
 // VM and runtime types

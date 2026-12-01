@@ -398,7 +398,9 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, AccountSigner, TransactionBuilder, CallFlags};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
-	/// use neo3::neo_types::{Address, ContractParameter, ScriptHash, AddressExtension};
+	/// use neo3::neo_types::{
+	///     Address, AddressExtension, ContractParameter, ContractParameterExt, ScriptHash,
+	/// };
 	/// use std::str::FromStr;
 	///
 	/// #[tokio::main]
@@ -414,16 +416,16 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///     // Create a token transfer transaction
 	///     let from_address = account.get_address();
 	///     let to_address = "NdUL5oDPD159KeFpD5A9zw5xNF1xLX6nLT";
-	///     let amount = 1_000_000; // 1 GAS (with 8 decimals)
+	///     let amount = 1_000_000i64; // 1 GAS (with 8 decimals)
 	///     
 	///     let mut script_builder = ScriptBuilder::new();
 	///     let script = script_builder.contract_call(
 	///         &ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?, // GAS token
 	///         "transfer",
 	///         &[
-	///             ContractParameter::from(account.get_script_hash()),
-	///             ContractParameter::from(Address::from_str(to_address)?.address_to_script_hash()?),
-	///             ContractParameter::integer(amount),
+	///             ContractParameter::h160(&account.get_script_hash()),
+	///             ContractParameter::h160(&Address::from_str(to_address)?.address_to_script_hash()?),
+	///             ContractParameter::integer(amount.into()),
 	///             ContractParameter::any()
 	///         ],
 	///         Some(CallFlags::ALL)
@@ -506,7 +508,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, AccountSigner, TransactionBuilder, CallFlags};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
-	/// use neo3::neo_types::{ContractParameter, ScriptHash};
+	/// use neo3::neo_types::{ContractParameter, ContractParameterExt, ScriptHash};
 	/// use std::str::FromStr;
 	///
 	/// #[tokio::main]
@@ -657,7 +659,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	///         &[
 	///             ContractParameter::string("myKey".to_string()),
 	///             ContractParameter::string("myValue".to_string()),
-	///             ContractParameter::integer(42)
+	///             ContractParameter::integer(42.into())
 	///         ],
 	///         Some(CallFlags::ALL)
 	///     )?;

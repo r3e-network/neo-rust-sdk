@@ -38,7 +38,7 @@
 //!
 //! ```no_run
 //! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, Signer, WitnessScope, TransactionSigner};
-//! use neo3::neo_types::{ContractParameter, ScriptHash};
+//! use neo3::neo_types::{ContractParameter, ContractParameterExt, ScriptHash};
 //! use std::str::FromStr;
 //!
 //! fn basic_examples() -> Result<(), Box<dyn std::error::Error>> {
