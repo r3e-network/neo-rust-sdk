@@ -186,17 +186,21 @@ bip39 = { version = "2.2.2", features = ["rand", "zeroize"] }
 # is published to crates.io; the keys already use the published `neo3-*` names,
 # so switching later is a one-line change per crate (see docs/CRATE_PUBLICATION.md
 # in the neo-rs repository).
-neo3-primitives = { package = "neo-primitives", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-io = { package = "neo-io", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-json = { package = "neo-json", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-crypto = { package = "neo-crypto", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-vm = { package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-protocol = { package = "neo-protocol", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
-neo3-smart-contract = { package = "neo-smart-contract", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+#
+# Each dependency carries BOTH a `version` (for crates.io publish) and a `git`
+# source (for local development). `cargo publish` strips the `git` and uses the
+# crates.io version; local builds use the git tag via the `[patch]` section.
+neo3-primitives = { version = "0.23.0", package = "neo-primitives", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-io = { version = "0.23.0", package = "neo-io", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-json = { version = "0.23.0", package = "neo-json", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-crypto = { version = "0.23.0", package = "neo-crypto", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-vm = { version = "0.23.0", package = "neo-vm", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-protocol = { version = "0.23.0", package = "neo-protocol", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-smart-contract = { version = "0.23.0", package = "neo-smart-contract", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 # NEP-2 / NEP-6 key and wallet formats (`ScryptParameters`, `nep2`).
-neo3-wallets = { package = "neo-wallets", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0", default-features = false }
+neo3-wallets = { version = "0.23.0", package = "neo-wallets", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0", default-features = false }
 # JSON-RPC wire models and the shared RPC error vocabulary (C# `RpcClient` DTOs).
-neo3-rpc-client = { package = "neo-rpc-client", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
+neo3-rpc-client = { version = "0.23.0", package = "neo-rpc-client", git = "https://github.com/r3e-network/neo-rs", tag = "v0.23.0" }
 
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained
