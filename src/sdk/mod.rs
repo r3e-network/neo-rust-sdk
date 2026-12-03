@@ -469,8 +469,8 @@ pub struct TokenBalance {
 	pub amount: DecimalAmount,
 }
 
-/// Transaction hash type
-pub type TxHash = String;
+/// Transaction hash type (canonical `H256`, re-exported from `neo_types`).
+pub type TxHash = crate::neo_types::TxHash;
 
 /// Common tokens
 #[derive(Debug, Clone)]
@@ -719,7 +719,7 @@ pub async fn build_and_send_transfer(
 		send_tx_with_retry(&mut tx, max_attempts, DEFAULT_RETRY_DELAY, "send transfer transaction")
 			.await?;
 
-	Ok(result.hash.to_string())
+	Ok(result.hash)
 }
 
 impl Neo {
@@ -1424,7 +1424,7 @@ impl Neo {
 			cache.invalidate_by_prefix("balance:").await;
 		}
 
-		Ok(result.hash.to_string())
+		Ok(result.hash)
 	}
 
 	/// Wait for a transaction to be confirmed

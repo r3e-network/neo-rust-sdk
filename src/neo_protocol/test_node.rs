@@ -132,7 +132,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::RwLock;
+use tokio::sync::RwLock;
 use time::OffsetDateTime;
 
 // =============================================================================
@@ -526,7 +526,7 @@ impl TestNode {
 		if self.response_delay_ms > 0 {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
-		Ok(self.ledger.read().unwrap().block_height)
+		Ok(self.ledger.read().await.block_height)
 	}
 
 	/// Gets the best block hash
@@ -555,7 +555,7 @@ impl TestNode {
 		if self.response_delay_ms > 0 {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
-		let ledger = self.ledger.read().unwrap();
+		let ledger = self.ledger.read().await;
 		// Blocks are keyed by their index (0..block_height-1), so the best block
 		// is the highest index present in the ledger. Using `block_height`
 		// directly would miss the last mined block since it has already been
@@ -573,7 +573,7 @@ impl TestNode {
 		if self.response_delay_ms > 0 {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
-		Ok(self.ledger.read().unwrap().blocks.get(&index).cloned())
+		Ok(self.ledger.read().await.blocks.get(&index).cloned())
 	}
 
 	/// Gets block by hash
@@ -581,7 +581,7 @@ impl TestNode {
 		if self.response_delay_ms > 0 {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
-		let ledger = self.ledger.read().unwrap();
+		let ledger = self.ledger.read().await;
 		let index = *ledger.blocks_by_hash.get(&hash).ok_or(TestNodeError::UnknownBlock)?;
 		Ok(ledger.blocks.get(&index).cloned())
 	}
@@ -591,7 +591,7 @@ impl TestNode {
 		&self,
 		hash: H256,
 	) -> Result<Option<TestTransaction>, TestNodeError> {
-		if let Some(error) = self.faults.read().unwrap().get(&hash) {
+		if let Some(error) = self.faults.read().await.get(&hash) {
 			return Err(error.clone());
 		}
 
@@ -599,7 +599,7 @@ impl TestNode {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
 
-		let ledger = self.ledger.read().unwrap();
+		let ledger = self.ledger.read().await;
 		let block_hash =
 			*ledger.transactions.get(&hash).ok_or(TestNodeError::UnknownTransaction)?;
 		let block = ledger
@@ -635,7 +635,7 @@ impl TestNode {
 	/// }
 	/// ```
 	pub async fn mine_block(&self) -> Result<TestBlock, TestNodeError> {
-		let ledger = self.ledger.write().unwrap();
+		let ledger = self.ledger.write().await;
 		let prev_hash = if ledger.block_height > self.config.initial_height {
 			ledger
 				.blocks
@@ -668,7 +668,7 @@ impl TestNode {
 		drop(ledger); // Release mutable borrow before reading immutably
 
 		// Now perform writes with cloned values
-		let mut ledger = self.ledger.write().unwrap();
+		let mut ledger = self.ledger.write().await;
 		let validator_count = self.config.validator_count as usize;
 		ledger.blocks.insert(current_height, block_clone);
 		ledger.blocks_by_hash.insert(block_hash, current_height);
@@ -723,7 +723,7 @@ impl TestNode {
 	pub async fn add_transaction(&self, tx: TestTransaction) -> Result<(), TestNodeError> {
 		// Look for the latest block in the ledger
 		let (block_hash, target_height) = {
-			let ledger = self.ledger.read().unwrap();
+			let ledger = self.ledger.read().await;
 			// Find the maximum height with a block
 			let max_height = ledger.blocks.keys().max().copied().unwrap_or(0);
 			(ledger.blocks.get(&max_height).map(|b| b.hash), max_height)
@@ -733,7 +733,7 @@ impl TestNode {
 			return Err(TestNodeError::UnknownBlock);
 		};
 
-		let mut ledger = self.ledger.write().unwrap();
+		let mut ledger = self.ledger.write().await;
 		if let Some(block) = ledger.blocks.get_mut(&target_height) {
 			block.transactions.push(tx.clone());
 			// Use block hash as value for transactions
@@ -776,10 +776,10 @@ impl TestNode {
 	///     Ok(())
 	/// }
 	/// ```
-	pub fn take_snapshot(&self) -> Result<NodeSnapshot, TestNodeError> {
-		let ledger = self.ledger.read().unwrap();
-		let contracts = self.contracts.read().unwrap();
-		let faults = self.faults.read().unwrap();
+	pub async fn take_snapshot(&self) -> Result<NodeSnapshot, TestNodeError> {
+		let ledger = self.ledger.read().await;
+		let contracts = self.contracts.read().await;
+		let faults = self.faults.read().await;
 
 		// Collect all account balances
 		let mut account_balances = HashMap::new();
@@ -837,10 +837,10 @@ impl TestNode {
 	///     Ok(())
 	/// }
 	/// ```
-	pub fn restore_snapshot(&self, snapshot: &NodeSnapshot) -> Result<(), TestNodeError> {
-		let mut ledger = self.ledger.write().unwrap();
-		let mut contracts = self.contracts.write().unwrap();
-		let mut faults = self.faults.write().unwrap();
+	pub async fn restore_snapshot(&self, snapshot: &NodeSnapshot) -> Result<(), TestNodeError> {
+		let mut ledger = self.ledger.write().await;
+		let mut contracts = self.contracts.write().await;
+		let mut faults = self.faults.write().await;
 
 		// Restore ledger state
 		ledger.block_height = snapshot.block_height;
@@ -913,7 +913,7 @@ impl TestNode {
 	pub async fn set_token_balance(&self, account: &H160, amount: U256) {
 		let contract_hash = H160::from_low_u64_le(1);
 
-		let mut contracts = self.contracts.write().unwrap();
+		let mut contracts = self.contracts.write().await;
 		let contract = contracts.entry(contract_hash).or_insert_with(|| ContractState {
 			hash: contract_hash,
 			token_balances: HashMap::new(),
@@ -954,7 +954,7 @@ impl TestNode {
 	/// }
 	/// ```
 	pub async fn get_token_balance(&self, account: &H160) -> Option<U256> {
-		let contracts = self.contracts.read().unwrap();
+		let contracts = self.contracts.read().await;
 		let contract_hash = H160::from_low_u64_le(1);
 		contracts
 			.get(&contract_hash)
@@ -991,8 +991,8 @@ impl TestNode {
 	///     Ok(())
 	/// }
 	/// ```
-	pub fn inject_fault(&self, tx_hash: H256, error: TestNodeError) {
-		self.faults.write().unwrap().insert(tx_hash, error);
+	pub async fn inject_fault(&self, tx_hash: H256, error: TestNodeError) {
+		self.faults.write().await.insert(tx_hash, error);
 	}
 
 	/// Clears all fault injections
@@ -1014,8 +1014,8 @@ impl TestNode {
 	/// node.clear_faults();
 	/// assert_eq!(node.check_fault(&H256::from_low_u64_le(1)), None);
 	/// ```
-	pub fn clear_faults(&self) {
-		self.faults.write().unwrap().clear();
+	pub async fn clear_faults(&self) {
+		self.faults.write().await.clear();
 	}
 
 	/// Checks if a transaction should fail due to injected fault
@@ -1044,8 +1044,8 @@ impl TestNode {
 	/// node.inject_fault(tx_hash, TestNodeError::Timeout);
 	/// assert!(matches!(node.check_fault(&tx_hash), Some(TestNodeError::Timeout)));
 	/// ```
-	pub fn check_fault(&self, tx_hash: &H256) -> Option<TestNodeError> {
-		self.faults.read().unwrap().get(tx_hash).cloned()
+	pub async fn check_fault(&self, tx_hash: &H256) -> Option<TestNodeError> {
+		self.faults.read().await.get(tx_hash).cloned()
 	}
 
 	/// Sets response delay (simulates network latency)
@@ -1167,7 +1167,7 @@ impl TestNode {
 	/// ```
 	pub async fn reset_chain(&self) -> Result<(), TestNodeError> {
 		let initial_height = self.config.initial_height;
-		let mut ledger = self.ledger.write().unwrap();
+		let mut ledger = self.ledger.write().await;
 
 		ledger.block_height = initial_height;
 		ledger.blocks.clear();
@@ -1179,8 +1179,8 @@ impl TestNode {
 		drop(ledger);
 
 		// Clear contracts and faults
-		self.contracts.write().unwrap().clear();
-		self.faults.write().unwrap().clear();
+		self.contracts.write().await.clear();
+		self.faults.write().await.clear();
 
 		Ok(())
 	}
@@ -1194,8 +1194,8 @@ impl TestNode {
 	/// let node = TestNode::new();
 	/// node.set_next_primary(2); // Set validator 2 as next primary
 	/// ```
-	pub fn set_next_primary(&self, index: usize) {
-		let mut ledger = self.ledger.write().unwrap();
+	pub async fn set_next_primary(&self, index: usize) {
+		let mut ledger = self.ledger.write().await;
 		ledger.next_primary = index;
 	}
 

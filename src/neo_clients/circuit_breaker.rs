@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 use crate::neo_error::{Neo3Error, Neo3Result};
 use std::{
 	sync::{

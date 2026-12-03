@@ -43,7 +43,6 @@
 /// This builder implements `Debug`, `Clone`, `Eq`, `PartialEq`, and `Hash` traits.
 /// It uses generics to allow for different types of JSON-RPC providers.
 use std::{
-	cell::RefCell,
 	collections::{HashMap, HashSet},
 	fmt::Debug,
 	hash::{Hash, Hasher},
@@ -104,7 +103,7 @@ pub struct TransactionBuilder<'a, P: JsonRpcProvider + 'static> {
 	attributes: Vec<TransactionAttribute>,
 	#[getset(get = "pub", set = "pub")]
 	script: Option<Bytes>,
-	fee_consumer: Option<Box<dyn Fn(i64, i64)>>,
+	fee_consumer: Option<Box<dyn Fn(i64, i64) + Send + Sync>>,
 	fee_error: Option<TransactionError>,
 	allows_transmission_on_fault: Option<bool>,
 	multi_sig_signatures: HashMap<H160, Vec<(Secp256r1PublicKey, Secp256r1Signature)>>,
@@ -1464,9 +1463,9 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
                 "Cannot handle a consumer for this case, since an exception will be thrown if the sender cannot cover the fees.".to_string(),
             ));
 		}
-		let consumer = RefCell::new(consumer);
+		let consumer = std::sync::Mutex::new(consumer);
 		self.fee_consumer = Some(Box::new(move |fee, balance| {
-			let mut consumer = consumer.borrow_mut();
+			let mut consumer = consumer.lock().unwrap();
 			consumer(fee, balance);
 		}));
 		Ok(self)

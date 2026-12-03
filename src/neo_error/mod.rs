@@ -31,6 +31,10 @@ pub mod unified;
 /// pattern. This enum is kept so existing call sites that match on
 /// `Neo3Error::Crypto(_)`, etc. continue to work; the [`unified::NeoError`]
 /// type has a `From<Neo3Error>` impl for seamless interop.
+#[deprecated(
+	since = "5.1.0",
+	note = "use `neo3::prelude::NeoError` instead; `Neo3Error` will be removed in a future major release"
+)]
 #[allow(missing_docs)]
 #[derive(Error, Debug)]
 #[non_exhaustive]
@@ -225,18 +229,28 @@ pub enum SerializationError {
 }
 
 /// Result type alias for Neo3 operations
+#[deprecated(
+	since = "5.1.0",
+	note = "use `Result<T, neo3::prelude::NeoError>` instead"
+)]
 pub type Neo3Result<T> = Result<T, Neo3Error>;
 
 /// Legacy alias for backward compatibility
+#[deprecated(
+	since = "5.1.0",
+	note = "use `neo3::prelude::NeoError` instead; this alias refers to the legacy `Neo3Error`"
+)]
 pub type NeoError = Neo3Error;
 
 // Additional From implementations for common error types
+#[allow(deprecated)]
 impl From<std::io::Error> for Neo3Error {
 	fn from(err: std::io::Error) -> Self {
 		Neo3Error::Wallet(WalletError::Io(err))
 	}
 }
 
+#[allow(deprecated)]
 impl From<serde_json::Error> for Neo3Error {
 	fn from(err: serde_json::Error) -> Self {
 		Neo3Error::Serialization(SerializationError::Json(err))
@@ -249,15 +263,18 @@ pub trait ErrorContext<T> {
 	///
 	/// The closure is invoked lazily and only on the error path so the
 	/// happy-path cost is a single function pointer.
+	#[allow(deprecated)]
 	fn with_context<F>(self, f: F) -> Neo3Result<T>
 	where
 		F: FnOnce() -> String;
 }
 
+#[allow(deprecated)]
 impl<T, E> ErrorContext<T> for Result<T, E>
 where
 	E: Into<Neo3Error>,
 {
+	#[allow(deprecated)]
 	fn with_context<F>(self, f: F) -> Neo3Result<T>
 	where
 		F: FnOnce() -> String,

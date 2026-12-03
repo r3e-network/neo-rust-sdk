@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 use crate::{
 	neo_clients::{
 		Cache, CacheConfig, CircuitBreaker, CircuitBreakerConfig, ConnectionPool, PoolConfig,

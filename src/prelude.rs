@@ -58,6 +58,13 @@
 // whole SDK. This is the same type returned by the high-level `sdk::Neo`.
 pub use crate::neo_error::unified::NeoError;
 
+// Domain error types — re-exported so users can match on specific failure
+// modes without reaching into internal module paths.
+pub use crate::neo_clients::ProviderError;
+pub use crate::neo_error::{
+	ContractError, CryptoError, NetworkError, SerializationError, TransactionError, WalletError,
+};
+
 // SDK version
 pub use crate::VERSION;
 
@@ -112,10 +119,10 @@ pub use crate::neo_types::{
 };
 
 // === Core Functionality Modules ===
-// These are aliased module names for user convenience
+// Aliased module names are defined once in `lib.rs` and re-exported here for
+// `use neo3::prelude::*` convenience.
 pub use crate::{
-	neo_builder as builder, neo_clients as providers, neo_codec as codec, neo_config as config,
-	neo_crypto as crypto, neo_protocol as protocol, neo_wallets as wallets, neo_x as x,
+	builder, codec, config, crypto, protocol, providers, wallets, x,
 };
 
 // === Extension modules ===

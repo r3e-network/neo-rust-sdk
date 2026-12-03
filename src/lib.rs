@@ -75,19 +75,36 @@
 //! - **ledger**: Enables Ledger hardware wallet types. The feature gate is compile-checked, but
 //!   production use should include real-device signing tests in your release environment.
 //!
+//! - **ws** / **legacy-ws**: Enables WebSocket transport for real-time subscriptions. `legacy-ws` is an
+//!   alias for `ws`.
+//!
+//! - **otlp**: Enables OpenTelemetry OTLP trace export via gRPC. Pulls in tonic/gRPC and the
+//!   OpenTelemetry stack. Use `--features otlp` to activate.
+//!
+//! - **metrics-prometheus**: Enables a Prometheus metrics endpoint (`/metrics`). Purely additive;
+//!   reuses tokio + serde_json already in the dependency tree.
+//!
+//! - **metrics-otlp**: Alias for `otlp`; enables OpenTelemetry OTLP trace/metrics export.
+//!
+//! - **mock**: Enables the mock client and in-memory provider for offline tests and CI.
+//!
+//! - **ipc**: Enables inter-process communication support via `rustc-hash`.
+//!
+//! - **init**: Enables initialisation helpers.
+//!
 //! - **yubi** / **mock-hsm**: Enables YubiHSM support, or the YubiHSM mock backend for tests.
 //!
 //! To enable specific features in your project, modify your `Cargo.toml` as follows:
 //!
 //! ```toml
 //! [dependencies]
-//! neo3 = { version = "1.2", features = ["futures", "ledger"] }
+//! neo3 = { version = "5.0", features = ["futures", "ledger"] }
 //! ```
 //!
 //! You can disable default features with:
 //!
 //! ```toml
-//! neo3 = { version = "1.2", default-features = false, features = ["futures"] }
+//! neo3 = { version = "5.0", default-features = false, features = ["futures"] }
 //! ```
 //!
 //! ## Overview

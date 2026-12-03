@@ -3,7 +3,7 @@ use alloy::sol_types::SolCall;
 
 use crate::neo_clients::HttpProvider as N3HttpProvider;
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
-use crate::neo_types::ScriptHash;
+use crate::neo_types::{ScriptHash, TxHash};
 use crate::neo_wallets::WalletTrait;
 use crate::neo_wallets::wallet::Wallet as N3Wallet;
 use crate::neo_x::bridge::bridge_contract::NeoXBridgeContract;
@@ -127,7 +127,7 @@ impl<'a> EcosystemClient<'a> {
 	/// `amount` is a human-readable decimal string in the native token's scale
 	/// on both chains: 8 decimals on Neo N3, 18 decimals on Neo X
 	/// (e.g. `"1.5"` sends 1.5 GAS on either chain).
-	pub async fn transfer(&self, to: &str, amount: &str) -> Result<String, NeoError> {
+	pub async fn transfer(&self, to: &str, amount: &str) -> Result<TxHash, NeoError> {
 		match self {
 			Self::N3 { provider, wallet } => {
 				let parsed = DecimalAmount::parse(amount, GAS_DECIMALS)
@@ -154,7 +154,7 @@ impl<'a> EcosystemClient<'a> {
 					.send_transaction_request(request)
 					.await
 					.map_err(|e| NeoError::transaction("Neo X transfer failed", e))?;
-				Ok(format!("{:?}", receipt.transaction_hash))
+				Ok(primitive_types::H256(receipt.transaction_hash.0))
 			},
 		}
 	}
