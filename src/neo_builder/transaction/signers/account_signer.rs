@@ -14,7 +14,7 @@ use crate::{
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};

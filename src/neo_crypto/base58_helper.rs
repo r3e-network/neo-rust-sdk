@@ -1,4 +1,4 @@
-use neo3_crypto::Base58;
+use neo3_cryptography::Base58;
 use neo3_primitives::base58_check::{self, Base58CheckDecodeError};
 use thiserror::Error;
 
@@ -70,7 +70,7 @@ pub fn base58check_decode(input: &str) -> Option<Vec<u8>> {
 /// let checksum = calculate_checksum(&bytes);
 /// ```
 pub fn calculate_checksum(input: &[u8]) -> [u8; 4] {
-	let hash256 = neo3_crypto::Crypto::hash256(input);
+	let hash256 = neo3_cryptography::Crypto::hash256(input);
 	let mut checksum = [0u8; 4];
 	checksum.copy_from_slice(&hash256[..4]);
 	checksum

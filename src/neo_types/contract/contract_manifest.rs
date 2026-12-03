@@ -269,9 +269,9 @@ mod tests {
 	fn contract_group_round_trips_the_csharp_wire_format() {
 		let pubkey_hex = "03b209fd4f53a7170ea4444e0cb0a6bb6a53c2bd016926989cf85f9b0fba17a70c";
 		let group = ContractGroup {
-			pub_key: neo3_crypto::ECPoint::decode(
-				&neo3_crypto::Hex::try_decode(pubkey_hex).expect("hex"),
-				neo3_crypto::ECCurve::secp256r1(),
+			pub_key: neo3_cryptography::ECPoint::decode(
+				&neo3_cryptography::Hex::try_decode(pubkey_hex).expect("hex"),
+				neo3_cryptography::ECCurve::secp256r1(),
 			)
 			.expect("valid ECPoint"),
 			signature: vec![0xAB; 64],

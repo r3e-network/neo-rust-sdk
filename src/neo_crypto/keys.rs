@@ -10,8 +10,8 @@
 use core::fmt;
 use std::hash::Hash;
 
-use neo3_crypto::{ECC, ECCurve, ECPoint, Secp256r1Crypto};
-pub use neo3_crypto::ECPoint as Secp256r1PublicKey;
+use neo3_cryptography::{ECC, ECCurve, ECPoint, Secp256r1Crypto};
+pub use neo3_cryptography::ECPoint as Secp256r1PublicKey;
 use primitive_types::U256;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroize;

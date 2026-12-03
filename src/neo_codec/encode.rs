@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 
 use crate::codec::{CodecError, Decoder, Encoder};
-use neo3_io::var_int;
+use neo3_codec::var_int;
 use neo3_primitives::{UInt160, UInt256};
 use primitive_types::{H160, H256};
 
@@ -195,7 +195,7 @@ mod tests {
 		assert_eq!(encoder.to_bytes(), h160.to_array());
 
 		// The SDK and canonical wire formats must be byte-identical.
-		let canonical = <UInt160 as neo3_io::SerializableExtensions>::to_array(&uint160).unwrap();
+		let canonical = <UInt160 as neo3_codec::SerializableExtensions>::to_array(&uint160).unwrap();
 		assert_eq!(encoder.to_bytes(), canonical);
 
 		let bytes = h160.to_array();

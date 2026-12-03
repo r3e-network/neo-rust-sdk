@@ -1,4 +1,4 @@
-use neo3_crypto::Base58;
+use neo3_cryptography::Base58;
 use neo3_primitives::base58_check;
 use neo3_primitives::{UInt160, UInt256};
 use primitive_types::{H160, H256};
@@ -624,6 +624,6 @@ mod tests {
 			&hex::decode("23ba2703c53263e8d6e522dc32203339dcd8eee9").unwrap(),
 		)
 		.unwrap();
-		assert_eq!(hash.to_bs58_string(), neo3_crypto::Base58::encode(hash.as_bytes()));
+		assert_eq!(hash.to_bs58_string(), neo3_cryptography::Base58::encode(hash.as_bytes()));
 	}
 }

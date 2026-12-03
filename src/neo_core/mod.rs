@@ -17,13 +17,13 @@
 pub use neo3_primitives;
 
 /// Canonical serialization: `Serializable`, `BinaryWriter`, var-size values.
-pub use neo3_io;
+pub use neo3_codec;
 
 /// Canonical JSON token model (`JToken`, `JObject`, `JArray`), matching C# Neo.Json.
 pub use neo3_json;
 
 /// Canonical crypto: hashing, Base58/Base64/hex, EC curves, signatures.
-pub use neo3_crypto;
+pub use neo3_cryptography;
 
 /// Canonical wallets: keys, NEP-2, NEP-6, signing service.
 pub use neo3_wallets;

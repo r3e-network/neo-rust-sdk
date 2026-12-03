@@ -113,7 +113,7 @@ impl StringExt for String {
 	fn var_size(&self) -> usize {
 		// Delegates to the canonical var-int encoded length so the SDK's
 		// size accounting is byte-identical to the node's wire format.
-		neo3_io::var_int::encoded_len(self.len() as u64)
+		neo3_codec::var_int::encoded_len(self.len() as u64)
 	}
 
 	fn is_valid_address(&self) -> bool {

@@ -21,7 +21,7 @@ use crate::{
 	neo_protocol::{ApplicationLog, RawTransaction},
 	neo_types::NameOrAddress,
 };
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 use neo3_protocol::payloads::Transaction as CanonicalTransaction;
 
 /// A Neo N3 blockchain transaction.

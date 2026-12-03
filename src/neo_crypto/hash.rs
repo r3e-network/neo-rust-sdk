@@ -1,4 +1,4 @@
-use neo3_crypto::{Base58, Bip32Crypto, Crypto, Hex};
+use neo3_cryptography::{Base58, Bip32Crypto, Crypto, Hex};
 
 pub trait HashableForVec {
 	/// Single SHA256 digest, matching the canonical `Crypto::sha256`.

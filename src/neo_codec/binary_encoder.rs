@@ -1,17 +1,17 @@
 //! Binary encoder for the Neo N3 wire format.
 //!
-//! All primitive writes delegate to the canonical [`neo3_io::BinaryWriter`],
+//! All primitive writes delegate to the canonical [`neo3_codec::BinaryWriter`],
 //! so the SDK and the node can never disagree on var-int, fixed-size integer,
 //! or byte-array encoding.
 
 use std::hash::Hasher;
 
 use crate::codec::{CodecError, NeoSerializable};
-use neo3_io::{BinaryWriter, Serializable};
+use neo3_codec::{BinaryWriter, Serializable};
 
 /// A binary encoder that writes to an internal byte buffer.
 ///
-/// Every write delegates to [`BinaryWriter`](neo3_io::BinaryWriter), so the
+/// Every write delegates to [`BinaryWriter`](neo3_codec::BinaryWriter), so the
 /// SDK and the node produce byte-identical output.
 #[derive(Debug, Clone)]
 pub struct Encoder {

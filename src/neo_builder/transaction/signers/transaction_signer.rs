@@ -13,7 +13,7 @@ use crate::{
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash_option,
 };
 use lazy_static::lazy_static;
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};

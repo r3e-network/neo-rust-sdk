@@ -22,7 +22,7 @@ use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 use neo3_primitives::UInt256;
 
 pub use neo3_protocol::payloads::TransactionAttribute;

@@ -2,14 +2,14 @@
 //!
 //! The SDK's historical `NeoConstants` struct duplicated values the node
 //! already owns. Every size, limit and magic number below now delegates to
-//! the canonical `neo3_primitives` / `neo3_protocol` / `neo3_io` constants so
+//! the canonical `neo3_primitives` / `neo3_protocol` / `neo3_codec` constants so
 //! the SDK and the node can never disagree on a wire limit.
 //!
 //! SDK-only concerns (RPC message size, request timeout, seed nodes, NEP-2
 //! headers, scrypt parameters) remain here because they have no canonical
 //! owner.
 
-use neo3_io::var_int;
+use neo3_codec::var_int;
 use neo3_primitives::constants;
 
 /// Compile-time protocol constants, each delegating to the canonical owner.
@@ -134,7 +134,7 @@ impl Default for NeoConstants {
 }
 
 /// Returns the number of bytes the canonical var-int encoding of `value`
-/// occupies. Delegates to `neo3_io::var_int::encoded_len` so the SDK's
+/// occupies. Delegates to `neo3_codec::var_int::encoded_len` so the SDK's
 /// size accounting is byte-identical to the node's wire format.
 #[must_use]
 pub fn var_int_size(value: usize) -> usize {

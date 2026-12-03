@@ -2,7 +2,7 @@
 //!
 //! This module provides cryptographic functions that mirror the Neo N3 CryptoLib native contract.
 //! These functions are used for hashing, signature verification, and key recovery. All bodies
-//! delegate to the canonical `neo3_crypto` implementations (`Crypto`, `Ed25519Crypto`,
+//! delegate to the canonical `neo3_cryptography` implementations (`Crypto`, `Ed25519Crypto`,
 //! `Secp256k1Crypto`) so the SDK and the node cannot disagree on results.
 //!
 //! ## Features
@@ -19,7 +19,7 @@
 //! - Ed25519 signature verification (HF_Echidna, strict verification as the node)
 //! - secp256k1 public key recovery (HF_Echidna, C# `Crypto.ECRecover` semantics)
 
-use neo3_crypto::{Crypto, Ed25519Crypto, Secp256k1Crypto};
+use neo3_cryptography::{Crypto, Ed25519Crypto, Secp256k1Crypto};
 
 /// Computes the SHA3-512 hash of the input data.
 ///

@@ -1,34 +1,34 @@
 //! Binary decoder for the Neo N3 wire format.
 //!
-//! All primitive reads delegate to the canonical [`neo3_io::MemoryReader`],
+//! All primitive reads delegate to the canonical [`neo3_codec::MemoryReader`],
 //! so the SDK and the node can never disagree on var-int, fixed-size integer,
 //! or byte-array decoding.
 
 use crate::codec::{CodecError, NeoSerializable};
 use num_bigint::{BigInt, Sign};
-use neo3_io::MemoryReader;
+use neo3_codec::MemoryReader;
 
 use crate::neo_types::OpCode;
 
 /// Error conversion from the canonical [`MemoryReader`] error type.
-impl From<neo3_io::IoError> for CodecError {
-    fn from(e: neo3_io::IoError) -> Self {
+impl From<neo3_codec::IoError> for CodecError {
+    fn from(e: neo3_codec::IoError) -> Self {
         match e {
-            neo3_io::IoError::Format => CodecError::InvalidFormat,
-            neo3_io::IoError::InvalidUtf8 => {
+            neo3_codec::IoError::Format => CodecError::InvalidFormat,
+            neo3_codec::IoError::InvalidUtf8 => {
                 CodecError::InvalidEncoding("invalid utf-8 data".to_string())
             },
-            neo3_io::IoError::InvalidData { context, value } => {
+            neo3_codec::IoError::InvalidData { context, value } => {
                 CodecError::InvalidEncoding(format!("{context}: {value}"))
             },
-            neo3_io::IoError::Io(e) => CodecError::CanonicalIo(e.to_string()),
+            neo3_codec::IoError::Io(e) => CodecError::CanonicalIo(e.to_string()),
         }
     }
 }
 
 /// A binary decoder that reads from a byte slice.
 ///
-/// Every read delegates to [`MemoryReader`](neo3_io::MemoryReader), so the
+/// Every read delegates to [`MemoryReader`](neo3_codec::MemoryReader), so the
 /// SDK and the node produce identical decoding.
 
 #[derive(Debug, Clone)]
@@ -376,7 +376,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Reads a value implementing the canonical `neo-io` `Serializable` trait.
-    pub fn read_canonical<S: neo3_io::Serializable>(&mut self) -> Result<S, CodecError> {
+    pub fn read_canonical<S: neo3_codec::Serializable>(&mut self) -> Result<S, CodecError> {
         S::deserialize(&mut self.reader)
             .map_err(|e| CodecError::CanonicalIo(e.to_string()))
     }
@@ -433,7 +433,7 @@ mod tests {
         // by the canonical MemoryReader.
         let bytes = [0xfd_u8, 0x00, 0x01];
         assert_eq!(Decoder::new(&bytes).read_var_int().unwrap(), 256);
-        let mut canonical_reader = neo3_io::MemoryReader::new(&bytes);
+        let mut canonical_reader = neo3_codec::MemoryReader::new(&bytes);
         assert_eq!(canonical_reader.read_var_uint().unwrap(), 256);
     }
 

@@ -17,7 +17,7 @@ use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 use neo3_primitives::{WitnessCondition, WitnessRule};
 use std::hash::{Hash, Hasher};
 

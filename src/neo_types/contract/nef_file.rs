@@ -9,7 +9,7 @@
 //! through [`NefFileExt`].
 
 use crate::{TypeError, codec::Encoder};
-use neo3_io::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
 
 pub use neo3_smart_contract::{MethodToken, NefFile};
 
@@ -91,7 +91,7 @@ impl NefFileExt for NefFile {
 mod tests {
 	use super::*;
 	use crate::crypto::HashableForVec;
-	use neo3_io::BinaryWriter;
+	use neo3_codec::BinaryWriter;
 
 	/// Hand-builds a valid NEF payload in the canonical wire form.
 	fn create_valid_serialized_nef_bytes() -> Vec<u8> {
