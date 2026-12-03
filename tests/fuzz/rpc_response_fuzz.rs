@@ -4,7 +4,7 @@
 
 use base64::Engine;
 use neo3::neo_types::contract::InvocationResult;
-use neo3::neo_types::{OpCode, StackItem, VMState};
+use neo3::neo_types::{OpCode, StackItem, VmState};
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -95,7 +95,7 @@ fn test_opcode_and_vm_state_random_data() {
 		}
 
 		// Also try converting random integers to VM states
-		let vm_states = vec![VMState::None, VMState::Halt, VMState::Fault, VMState::Break];
+		let vm_states = vec![VmState::None, VmState::Halt, VmState::Fault, VmState::Break];
 		for state in vm_states {
 			let _ = format!("{:?}", state); // Just verify formatting works
 		}

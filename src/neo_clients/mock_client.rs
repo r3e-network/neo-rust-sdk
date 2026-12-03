@@ -1,5 +1,5 @@
 use crate::{
-	crypto::{KeyPair, Secp256r1PrivateKey},
+	crypto::{KeyPair, KeyPairExt},
 	neo_clients::{MockProvider, RpcClient},
 	neo_config::TestConstants,
 	neo_protocol::{Account, AccountTrait, ApplicationLog, NeoVersion, RawTransaction},
@@ -12,25 +12,21 @@ use std::{path::PathBuf, str::FromStr};
 
 lazy_static! {
 	pub static ref ACCOUNT1: Account = Account::from_key_pair(
-		KeyPair::from_secret_key(
-			&Secp256r1PrivateKey::from_bytes(
-				&hex::decode("e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3")
-					.unwrap()
-			)
-			.unwrap()
-		),
+		KeyPair::from_private_key(
+			&hex::decode("e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3")
+				.unwrap()
+		)
+		.unwrap(),
 		None,
 		None
 	)
 	.expect("Failed to create ACCOUNT1");
 	pub static ref ACCOUNT2: Account = Account::from_key_pair(
-		KeyPair::from_secret_key(
-			&Secp256r1PrivateKey::from_bytes(
-				&hex::decode("b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9")
-					.unwrap()
-			)
-			.unwrap()
-		),
+		KeyPair::from_private_key(
+			&hex::decode("b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9")
+				.unwrap()
+		)
+		.unwrap(),
 		None,
 		None
 	)

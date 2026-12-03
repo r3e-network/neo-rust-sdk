@@ -7,6 +7,7 @@ use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::TypeError;
+use crate::neo_types::VmStateExt;
 use neo3::prelude::StackItem;
 
 /// The result of a contract invocation as reported by `invokefunction`.
@@ -54,10 +55,10 @@ impl From<RpcInvokeResult> for InvocationResult {
 	}
 }
 
-/// The VM state reported by `invokefunction` responses is the SDK's shared
-/// [`VMState`] type; the name `NeoVMStateType` is kept as a facade alias so
-/// existing imports keep working.
-pub use crate::neo_types::VMState as NeoVMStateType;
+/// The VM state reported by `invokefunction` responses is the canonical
+/// node type `neo3_vm::VmState`; the name `NeoVMStateType` is kept as a
+/// facade alias so existing imports keep working.
+pub use neo3_vm::VmState as NeoVMStateType;
 
 /// Reads the node's invocation result from a buffered wire value.
 ///
@@ -69,9 +70,9 @@ fn decode_result(value: serde_json::Value) -> Result<RpcInvokeResult, String> {
 	let state = value
 		.get("state")
 		.cloned()
-		.and_then(|state| serde_json::from_value::<NeoVMStateType>(state).ok())
-		.unwrap_or_default()
-		.into_canonical();
+		.and_then(|state| serde_json::from_value::<String>(state).ok())
+		.map(|s| NeoVMStateType::from_rpc_str(&s))
+		.unwrap_or(neo3_vm::VmState::None);
 	let gas_consumed = match value.get("gasconsumed") {
 		Some(serde_json::Value::String(text)) => text.clone(),
 		Some(serde_json::Value::Number(number)) => number.to_string(),
@@ -268,7 +269,7 @@ impl InvocationResult {
 	/// The VM state in the SDK's upper-case RPC form.
 	#[must_use]
 	pub fn vm_state(&self) -> NeoVMStateType {
-		NeoVMStateType::from(self.state)
+		self.state
 	}
 
 	/// Returns the session iterator id of the top-level stack item at `index`.

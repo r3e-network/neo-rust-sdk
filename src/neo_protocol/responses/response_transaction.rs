@@ -1,9 +1,10 @@
 use super::{RTransactionSigner, TransactionAttributeEnum};
 use crate::{TypeError, neo_protocol::NeoWitness};
 use getset::{CopyGetters, Getters, MutGetters, Setters};
-use neo3::VMState;
+use neo3_vm::VmState;
 use primitive_types::H256;
 use serde::{Deserialize, Serialize};
+use crate::neo_types::{deserialize_vm_state, serialize_vm_state};
 
 #[derive(Serialize, Deserialize, Getters, Setters, MutGetters, CopyGetters, Debug, Clone)]
 pub struct RTransaction {
@@ -67,9 +68,14 @@ pub struct RTransaction {
 	#[getset(get = "pub", set = "pub")]
 	pub block_time: i64,
 
-	#[serde(rename = "vmstate", default)]
+	#[serde(
+		rename = "vmstate",
+		default = "crate::neo_types::vm_state_default",
+		deserialize_with = "deserialize_vm_state",
+		serialize_with = "serialize_vm_state"
+	)]
 	#[getset(get = "pub", set = "pub")]
-	pub vmstate: VMState,
+	pub vmstate: VmState,
 }
 
 impl RTransaction {
@@ -103,7 +109,7 @@ impl RTransaction {
 			block_hash: Default::default(),
 			confirmations: Default::default(),
 			block_time: Default::default(),
-			vmstate: Default::default(),
+			vmstate: crate::neo_types::vm_state_default(),
 		}
 	}
 

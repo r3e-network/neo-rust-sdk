@@ -15,7 +15,7 @@
 //! - Numeric types with blockchain-specific operations
 //! - Serialization and deserialization utilities
 //! - Stack item representations for VM operations
-//! - Blockchain-specific enumerations (OpCode, VMState)
+//! - Blockchain-specific enumerations (OpCode, VmState)
 //!
 //! This module forms the type foundation for the entire SDK, providing the core data structures
 //! that represent Neo N3 blockchain concepts.
@@ -78,16 +78,12 @@ use serde::{Deserialize, Serialize};
 // Re-export everything from these modules
 pub use address::*;
 pub use address_or_scripthash::*;
-pub use bytes::*;
 pub use contract::*;
 pub use error::*;
 pub use nns::*;
-pub use numeric::*;
 // `OpCode` is the canonical node opcode table re-exported from `neo3_vm` —
 // the SDK does not maintain its own opcode definitions.
 pub use neo3_vm::OpCode;
-pub use path_or_string::*;
-pub use plugin_type::*;
 pub mod script_hash;
 pub use neo3_primitives::Hardfork;
 pub use script_hash::{
@@ -98,7 +94,6 @@ pub use serde_with_utils::*;
 pub use stack_item::*;
 pub use syncing::*;
 pub use tx_pool::*;
-pub use url_session::*;
 pub use util::*;
 pub use whitelisted_contract::*;
 
@@ -113,17 +108,12 @@ pub mod whitelisted_contract;
 mod address;
 mod address_or_scripthash;
 pub mod block;
-mod bytes;
-mod numeric;
-mod path_or_string;
-mod plugin_type;
 mod stack_item;
 mod string;
 mod syncing;
 mod tx_pool;
-mod url_session;
 mod util;
-mod vm_state;
+mod vm_state_helpers;
 
 pub type Byte = u8;
 pub type Bytes = Vec<u8>;
@@ -360,4 +350,10 @@ pub use address::NameOrAddress;
 
 // Other re-exports
 pub use string::{StringExt, TryStringExt};
-pub use vm_state::VMState;
+// `VmState` is the canonical node VM-state type, re-exported from `neo3_vm`
+// so the SDK exposes a single source of truth for execution states.
+pub use neo3_vm::VmState;
+// Lenient RPC parsing/rendering helpers for the canonical `VmState`.
+pub use vm_state_helpers::{
+	VmStateExt, deserialize_vm_state, serialize_vm_state, vm_state_default,
+};

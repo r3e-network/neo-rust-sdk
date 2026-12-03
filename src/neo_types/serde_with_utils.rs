@@ -85,14 +85,6 @@ use crate::{
 	},
 };
 
-pub fn serialize_h160_without_0x<S>(h160: &H160, serializer: S) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	let hex_str = format!("{:x}", h160);
-	serializer.serialize_str(&hex_str)
-}
-
 /// Serializes an H160 hash to a hex string with `0x` prefix.
 ///
 /// # Example
@@ -252,41 +244,6 @@ where
 	Ok(bytes)
 }
 
-pub fn serialize_url<S>(item: Url, serializer: S) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	// deserialize_script_hash
-	let item_str = format!("{}", item);
-	serializer.serialize_str(&item_str)
-}
-
-pub fn deserialize_pubkey<'de, D>(deserializer: D) -> Result<Secp256r1PublicKey, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	let a: &[u8] = Deserialize::deserialize(deserializer)?;
-	Secp256r1PublicKeyExt::from_bytes(a).map_err(serde::de::Error::custom)
-}
-
-pub fn serialize_pubkey<S>(item: Secp256r1PublicKey, serializer: S) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	let item_str = format!("{:?}", item.get_encoded(true));
-	serializer.serialize_str(&item_str)
-}
-
-pub fn deserialize_url<'de, D>(deserializer: D) -> Result<Url, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	let s: String = Deserialize::deserialize(deserializer)?;
-	let url = Url::parse(&s)
-		.map_err(|e| serde::de::Error::custom(format!("Failed to parse URL '{}': {}", s, e)))?;
-	Ok(url)
-}
-
 pub fn serialize_url_option<S>(item: &Option<Url>, serializer: S) -> Result<S::Ok, S::Error>
 where
 	S: Serializer,
@@ -391,95 +348,6 @@ where
 	parse_string_u256(&s).map_err(|e| {
 		serde::de::Error::custom(format!("Failed to parse U256 from string '{}': {}", s, e))
 	})
-}
-
-pub fn serialize_u256_option<S>(item: &Option<U256>, serializer: S) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	match item {
-		Some(u256) => {
-			let u256_str = encode_string_u256(u256);
-			serializer.serialize_str(&u256_str)
-		},
-		None => serializer.serialize_none(),
-	}
-}
-
-pub fn deserialize_u256_option<'de, D>(deserializer: D) -> Result<Option<U256>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	let s: Option<String> = Deserialize::deserialize(deserializer)?;
-	match s {
-		Some(s) => {
-			let u256 = parse_string_u256(&s).map_err(|e| {
-				serde::de::Error::custom(format!("Failed to parse U256 from string '{}': {}", s, e))
-			})?;
-			Ok(Some(u256))
-		},
-		None => Ok(None),
-	}
-}
-
-/// Serializes a u32 value to a hex string with `0x` prefix.
-///
-/// # Example
-///
-/// The value `20` will be serialized as `"0x14"`.
-///
-/// ```rust
-/// use neo3::neo_types::serde_with_utils::{serialize_u32, deserialize_u32};
-/// use serde::{Serialize, Deserialize};
-///
-/// #[derive(Serialize, Deserialize)]
-/// struct Example {
-///     #[serde(serialize_with = "serialize_u32", deserialize_with = "deserialize_u32")]
-///     value: u32,
-/// }
-/// ```
-pub fn serialize_u32<S>(item: &u32, serializer: S) -> Result<S::Ok, S::Error>
-where
-	S: Serializer,
-{
-	let item_str = format!("0x{:x}", item);
-	serializer.serialize_str(&item_str)
-}
-
-/// Deserializes a u32 value from a string.
-///
-/// Accepts both decimal strings and hex strings (with `0x` prefix).
-///
-/// # Errors
-///
-/// Returns an error if the string cannot be parsed as a 32-bit unsigned integer.
-///
-/// ```rust
-/// use neo3::neo_types::serde_with_utils::{serialize_u32, deserialize_u32};
-/// use serde::{Serialize, Deserialize};
-///
-/// #[derive(Serialize, Deserialize)]
-/// struct Example {
-///     #[serde(serialize_with = "serialize_u32", deserialize_with = "deserialize_u32")]
-///     value: u32,
-/// }
-/// ```
-pub fn deserialize_u32<'de, D>(deserializer: D) -> Result<u32, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	let s: String = Deserialize::deserialize(deserializer)?;
-	let v = if s.starts_with("0x") {
-		let trimmed = s.trim_start_matches("0x");
-		u32::from_str_radix(trimmed, 16).map_err(|e| {
-			serde::de::Error::custom(format!("Failed to parse hex u32 '{}': {}", s, e))
-		})?
-	} else {
-		s.parse::<u32>().map_err(|e| {
-			serde::de::Error::custom(format!("Failed to parse decimal u32 '{}': {}", s, e))
-		})?
-	};
-	Ok(v)
 }
 
 /// Serializes a u64 value to its decimal string representation.

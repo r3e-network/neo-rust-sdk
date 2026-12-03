@@ -76,7 +76,7 @@ use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_config::{NEOCONFIG, NeoConstants},
 	neo_crypto::{
-		Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature, utils::ToHexString,
+		KeyPairExt, Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature, utils::ToHexString,
 	},
 	neo_protocol::AccountTrait,
 };
@@ -941,7 +941,7 @@ pub(crate) fn fee_estimate_witness(signer: &Signer) -> Result<PricedWitness, Tra
 			if let Some(key_pair) = account.key_pair() {
 				return Ok(PricedWitness::Actual(Witness::from_scripts(
 					vec![],
-					VerificationScript::from_public_key(key_pair.public_key_ref())
+						VerificationScript::from_public_key(&key_pair.public_key_ref())
 						.script()
 						.to_vec(),
 				)));
@@ -1517,129 +1517,139 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 #[cfg(test)]
 mod multisig_tests {
 	use super::*;
-	use crate::neo_crypto::KeyPair;
+	use crate::neo_crypto::{KeyPair, KeyPairExt};
 
-	#[test]
-	fn test_create_multi_sig_witness_for_account_success() {
-		// Create 3 key pairs
-		let key_pair1 = KeyPair::new_random();
-		let key_pair2 = KeyPair::new_random();
-		let key_pair3 = KeyPair::new_random();
+		#[test]
+		fn test_create_multi_sig_witness_for_account_success() {
+			// Create 3 key pairs
+			let key_pair1 = KeyPair::generate().unwrap();
+			let key_pair2 = KeyPair::generate().unwrap();
+			let key_pair3 = KeyPair::generate().unwrap();
 
-		let mut public_keys =
-			vec![key_pair1.public_key(), key_pair2.public_key(), key_pair3.public_key()];
+			let mut public_keys = vec![
+				key_pair1.public_key_ref(),
+				key_pair2.public_key_ref(),
+				key_pair3.public_key_ref(),
+			];
 
-		// Create a 2-of-3 multisig account
-		let threshold = 2u32;
-		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+			// Create a 2-of-3 multisig account
+			let threshold = 2u32;
+			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
 
-		// Sign a test message with 2 key pairs (meeting threshold)
-		let message = vec![0u8; 32];
-		let sig1 = key_pair1.private_key_ref().unwrap().sign_tx(&message).unwrap();
-		let sig2 = key_pair2.private_key_ref().unwrap().sign_tx(&message).unwrap();
+			// Sign a test message with 2 key pairs (meeting threshold)
+			let message = vec![0u8; 32];
+			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+			let sig2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
 
-		let collected = vec![(key_pair1.public_key(), sig1), (key_pair2.public_key(), sig2)];
+			let collected =
+				vec![(key_pair1.public_key_ref(), sig1), (key_pair2.public_key_ref(), sig2)];
 
-		// This should succeed
-		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-			&account,
-			&collected,
-		);
-		assert!(result.is_ok(), "Multi-sig witness creation should succeed with enough signatures");
+			// This should succeed
+			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+			);
+			assert!(result.is_ok(), "Multi-sig witness creation should succeed with enough signatures");
 
-		let witness = result.unwrap();
-		// Verify the witness has a verification script
-		assert!(!witness.verification_script().is_empty());
-	}
+			let witness = result.unwrap();
+			// Verify the witness has a verification script
+			assert!(!witness.verification_script().is_empty());
+		}
 
-	#[test]
-	fn test_create_multi_sig_witness_for_account_below_threshold() {
-		// Create 3 key pairs
-		let key_pair1 = KeyPair::new_random();
-		let key_pair2 = KeyPair::new_random();
-		let key_pair3 = KeyPair::new_random();
+		#[test]
+		fn test_create_multi_sig_witness_for_account_below_threshold() {
+			// Create 3 key pairs
+			let key_pair1 = KeyPair::generate().unwrap();
+			let key_pair2 = KeyPair::generate().unwrap();
+			let key_pair3 = KeyPair::generate().unwrap();
 
-		let mut public_keys =
-			vec![key_pair1.public_key(), key_pair2.public_key(), key_pair3.public_key()];
+			let mut public_keys = vec![
+				key_pair1.public_key_ref(),
+				key_pair2.public_key_ref(),
+				key_pair3.public_key_ref(),
+			];
 
-		// Create a 2-of-3 multisig account
-		let threshold = 2u32;
-		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+			// Create a 2-of-3 multisig account
+			let threshold = 2u32;
+			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
 
-		// Sign with only 1 key pair (below threshold)
-		let message = vec![0u8; 32];
-		let sig1 = key_pair1.private_key_ref().unwrap().sign_tx(&message).unwrap();
+			// Sign with only 1 key pair (below threshold)
+			let message = vec![0u8; 32];
+			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
 
-		let collected = vec![(key_pair1.public_key(), sig1)];
+			let collected = vec![(key_pair1.public_key_ref(), sig1)];
 
-		// This should fail
-		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-			&account,
-			&collected,
-		);
-		assert!(result.is_err(), "Multi-sig witness creation should fail below threshold");
+			// This should fail
+			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+			);
+			assert!(result.is_err(), "Multi-sig witness creation should fail below threshold");
 
-		let err = result.unwrap_err();
-		assert!(matches!(err, BuilderError::SignerConfiguration(_)));
-	}
+			let err = result.unwrap_err();
+			assert!(matches!(err, BuilderError::SignerConfiguration(_)));
+		}
 
-	#[test]
-	fn test_create_multi_sig_witness_ignores_non_participant_signatures() {
-		// Create 3 participant key pairs
-		let key_pair1 = KeyPair::new_random();
-		let key_pair2 = KeyPair::new_random();
-		let key_pair3 = KeyPair::new_random();
+		#[test]
+		fn test_create_multi_sig_witness_ignores_non_participant_signatures() {
+			// Create 3 participant key pairs
+			let key_pair1 = KeyPair::generate().unwrap();
+			let key_pair2 = KeyPair::generate().unwrap();
+			let key_pair3 = KeyPair::generate().unwrap();
 
-		// Create an outsider key pair (not a participant)
-		let outsider_key_pair = KeyPair::new_random();
+			// Create an outsider key pair (not a participant)
+			let outsider_key_pair = KeyPair::generate().unwrap();
 
-		let mut public_keys =
-			vec![key_pair1.public_key(), key_pair2.public_key(), key_pair3.public_key()];
+			let mut public_keys = vec![
+				key_pair1.public_key_ref(),
+				key_pair2.public_key_ref(),
+				key_pair3.public_key_ref(),
+			];
 
-		// Create a 2-of-3 multisig account
-		let threshold = 2u32;
-		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+			// Create a 2-of-3 multisig account
+			let threshold = 2u32;
+			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
 
-		// Sign with 1 participant and 1 outsider
-		let message = vec![0u8; 32];
-		let sig1 = key_pair1.private_key_ref().unwrap().sign_tx(&message).unwrap();
-		let outsider_sig = outsider_key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
+			// Sign with 1 participant and 1 outsider
+			let message = vec![0u8; 32];
+			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+			let outsider_sig = KeyPairExt::sign(&outsider_key_pair, &message).unwrap();
 
-		let collected =
-			vec![(key_pair1.public_key(), sig1), (outsider_key_pair.public_key(), outsider_sig)];
+			let collected =
+				vec![(key_pair1.public_key_ref(), sig1), (outsider_key_pair.public_key_ref(), outsider_sig)];
 
-		// This should fail because only 1 valid participant signature (outsider doesn't count)
-		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-			&account,
-			&collected,
-		);
-		assert!(result.is_err(), "Should reject non-participant signatures");
-	}
+			// This should fail because only 1 valid participant signature (outsider doesn't count)
+			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+			);
+			assert!(result.is_err(), "Should reject non-participant signatures");
+		}
 
-	#[test]
-	fn test_add_multi_sig_signature_and_set_multi_sig_signatures() {
-		let mut builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
-			TransactionBuilder::new();
+		#[test]
+		fn test_add_multi_sig_signature_and_set_multi_sig_signatures() {
+			let mut builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
+				TransactionBuilder::new();
 
-		let key_pair = KeyPair::new_random();
-		let message = vec![0u8; 32];
-		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
+			let key_pair = KeyPair::generate().unwrap();
+			let message = vec![0u8; 32];
+			let signature = KeyPairExt::sign(&key_pair, &message).unwrap();
 
-		let signer_hash = H160::random();
+			let signer_hash = H160::random();
 
-		// Test add_multi_sig_signature
-		builder.add_multi_sig_signature(&signer_hash, key_pair.public_key(), signature.clone());
-		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
+			// Test add_multi_sig_signature
+			builder.add_multi_sig_signature(&signer_hash, key_pair.public_key_ref(), signature.clone());
+			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
 
-		// Add another signature
-		let key_pair2 = KeyPair::new_random();
-		let signature2 = key_pair2.private_key_ref().unwrap().sign_tx(&message).unwrap();
-		builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key(), signature2);
-		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 2);
+			// Add another signature
+			let key_pair2 = KeyPair::generate().unwrap();
+			let signature2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
+			builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key_ref(), signature2);
+			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 2);
 
-		// Test set_multi_sig_signatures (should replace)
-		let new_signatures = vec![(key_pair.public_key(), signature)];
-		builder.set_multi_sig_signatures(&signer_hash, new_signatures);
-		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
-	}
+			// Test set_multi_sig_signatures (should replace)
+			let new_signatures = vec![(key_pair.public_key_ref(), signature)];
+			builder.set_multi_sig_signatures(&signer_hash, new_signatures);
+			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
+		}
 }

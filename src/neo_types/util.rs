@@ -342,21 +342,18 @@ pub fn vec_to_array32(vec: Vec<u8>) -> Result<[u8; 32], TypeError> {
 
 /// Calculates the size of a variable as the number of bytes required to represent it.
 ///
+/// Delegates to the canonical `neo3_io::var_int::encoded_len` so the SDK's
+/// size accounting is byte-identical to the node's wire format.
+///
 /// # Examples
 ///
 /// ```
 /// use neo3::neo_types::var_size;
-/// assert_eq!(var_size(256), 2); // 256 requires at least 2 bytes.
+/// assert_eq!(var_size(256), 3); // 256 >= 0xFD uses the 3-byte marker form.
 /// assert_eq!(var_size(1), 1); // Smallest non-zero values require at least 1 byte.
 /// ```
 pub fn var_size(value: usize) -> usize {
-	let mut v = value;
-	let mut bytes = 0;
-	while v > 0 {
-		v >>= 8;
-		bytes += 1;
-	}
-	if bytes == 0 { 1 } else { bytes }
+	neo3_io::var_int::encoded_len(value as u64)
 }
 
 pub trait ToBase58 {

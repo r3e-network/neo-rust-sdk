@@ -3,23 +3,19 @@ pub use contract_method_token::*;
 pub use contract_nef::*;
 pub use contract_parameter::*;
 pub use contract_state::*;
-pub use contract_storage_entry::*;
 pub use invocation_result::*;
 pub use native_contract_state::*;
 pub use nef_file::*;
 pub use neo3_primitives::ContractParameterType;
-pub use nep17contract::*;
 
 mod contract_manifest;
 mod contract_method_token;
 mod contract_nef;
 mod contract_parameter;
 mod contract_state;
-mod contract_storage_entry;
 mod invocation_result;
 mod native_contract_state;
 mod nef_file;
-mod nep17contract;
 
 #[cfg(test)]
 mod contract_parameter_type_tests {

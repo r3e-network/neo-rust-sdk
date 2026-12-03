@@ -5,7 +5,7 @@ use crate::{
 	builder::{BuilderError, ScriptBuilder, ScriptBuilderExt},
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
-	crypto::{KeyPair, Secp256r1Signature},
+	crypto::{KeyPair, KeyPairExt, Secp256r1Signature},
 	var_size,
 };
 use getset::{Getters, Setters};
@@ -63,7 +63,7 @@ impl InvocationScript {
 			},
 			_ => return Self::new_with_script(script),
 		};
-		let prefix_len = *decoder.pointer();
+		let prefix_len = decoder.position();
 		if prefix_len + declared_len != script.len() {
 			return Self::new_with_script(script);
 		}
@@ -104,7 +104,10 @@ impl InvocationScript {
 		message: Vec<u8>,
 		key_pair: &KeyPair,
 	) -> Result<Self, BuilderError> {
-		let signature = key_pair.private_key_ref()?.sign_tx(&message)?;
+		let signature = key_pair
+			.private_key_ref()
+			.map_err(|e| BuilderError::IllegalState(format!("No private key: {e}")))?
+			.sign_tx(&message)?;
 		Ok(Self::from_signature(signature))
 	}
 
@@ -232,7 +235,7 @@ mod tests {
 	#[test]
 	fn test_from_message_and_key_pair() {
 		let message = vec![0u8; 10];
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate().unwrap();
 		let script =
 			InvocationScript::from_message_and_key_pair(message.clone(), &key_pair).unwrap();
 		let expected_signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
@@ -265,7 +268,7 @@ mod tests {
 	#[test]
 	fn test_deserialize_signature_invocation_script() {
 		let message = vec![0u8; 10];
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate().unwrap();
 		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let script =
 			format!("{}40{}", OpCode::PUSHDATA1.to_hex_string(), hex::encode(signature.to_bytes()));
@@ -284,7 +287,7 @@ mod tests {
 	#[test]
 	fn test_get_signatures() {
 		let message = vec![0u8; 10];
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate().unwrap();
 		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let inv = InvocationScript::from_signatures(&[
 			signature.clone(),
@@ -297,7 +300,7 @@ mod tests {
 	#[test]
 	fn test_from_serialized_script_accepts_raw_script() {
 		let message = vec![0u8; 10];
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate().unwrap();
 		let signature = key_pair.private_key_ref().unwrap().sign_tx(&message).unwrap();
 		let script =
 			format!("{}40{}", OpCode::PUSHDATA1.to_hex_string(), hex::encode(signature.to_bytes()));

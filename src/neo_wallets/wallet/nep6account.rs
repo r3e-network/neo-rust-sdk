@@ -291,25 +291,23 @@ mod tests {
 	use crate::{
 		ContractParameterType,
 		config::TestConstants,
-		crypto::{PrivateKeyExtension, Secp256r1PrivateKey, Secp256r1PublicKey},
+		crypto::{KeyPair, KeyPairExt, PrivateKeyExtension, Secp256r1PrivateKey, Secp256r1PublicKey},
 		neo_clients::ProviderError,
-		neo_protocol::{Account, AccountTrait},
+		neo_protocol::{Account, AccountTrait, NEP2},
 		neo_types::Base64Encode,
 		neo_wallets::NEP6Account,
 	};
 
 	#[test]
 	fn test_decrypt_with_standard_scrypt_params() {
-		use crate::{crypto::KeyPair, neo_protocol::NEP2};
-
-		let private_key = Secp256r1PrivateKey::from_bytes(
-			&hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY)
-				.expect("Should be able to decode valid hex in test"),
-		)
-		.expect("Should be able to create private key from valid bytes in test");
+		let private_key_bytes = hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY)
+			.expect("Should be able to decode valid hex in test");
+		let private_key = Secp256r1PrivateKey::from_bytes(&private_key_bytes)
+			.expect("Should be able to create private key from valid bytes in test");
 
 		// Create a key pair and encrypt it with current parameters
-		let key_pair = KeyPair::from_secret_key(&private_key);
+		let key_pair = KeyPair::from_private_key(&private_key_bytes)
+			.expect("Should be able to create key pair from valid bytes in test");
 		let encrypted_key = NEP2::encrypt(TestConstants::DEFAULT_ACCOUNT_PASSWORD, &key_pair)
 			.expect("Should be able to encrypt key pair");
 
@@ -332,7 +330,7 @@ mod tests {
 				.private_key_bytes()
 				.unwrap()
 				.to_vec(),
-			private_key.to_vec()
+			private_key.to_raw_bytes().to_vec()
 		);
 
 		// Decrypt again
@@ -344,23 +342,20 @@ mod tests {
 				.key_pair
 				.clone()
 				.expect("Key pair should be present after decryption")
-				.private_key()
-				.unwrap(),
-			private_key
+				.private_key(),
+			&private_key.to_raw_bytes()
 		);
 	}
 
 	#[test]
 	fn test_decrypt_encrypted_only_account_repairs_script_hash() {
-		use crate::{crypto::KeyPair, neo_protocol::NEP2};
+		let private_key_bytes = hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY)
+			.expect("Should be able to decode valid hex in test");
+		let private_key = Secp256r1PrivateKey::from_bytes(&private_key_bytes)
+			.expect("Should be able to create private key from valid bytes in test");
 
-		let private_key = Secp256r1PrivateKey::from_bytes(
-			&hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY)
-				.expect("Should be able to decode valid hex in test"),
-		)
-		.expect("Should be able to create private key from valid bytes in test");
-
-		let key_pair = KeyPair::from_secret_key(&private_key);
+		let key_pair = KeyPair::from_private_key(&private_key_bytes)
+			.expect("Should be able to create key pair from valid bytes in test");
 		let encrypted_key = NEP2::encrypt(TestConstants::DEFAULT_ACCOUNT_PASSWORD, &key_pair)
 			.expect("Should be able to encrypt key pair");
 
@@ -375,7 +370,7 @@ mod tests {
 			.decrypt_private_key(TestConstants::DEFAULT_ACCOUNT_PASSWORD)
 			.expect("Should be able to decrypt private key with correct password in test");
 
-		assert_eq!(account.get_script_hash(), key_pair.get_script_hash());
+		assert_eq!(account.get_script_hash(), KeyPairExt::get_script_hash(&key_pair));
 	}
 
 	#[test]

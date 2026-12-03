@@ -1,5 +1,4 @@
 use crate::{
-	NeoVMStateType,
 	builder::{TransactionAttribute, TransactionSigner, WitnessRule, WitnessScope, hash_rules},
 	deserialize_h256, deserialize_h256_option,
 	neo_protocol::NeoWitness,
@@ -42,7 +41,7 @@ pub struct TransactionResult {
 	pub block_time: Option<u64>,
 	#[serde(rename = "vmstate")]
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub vm_state: Option<NeoVMStateType>,
+	pub vm_state: Option<neo3_vm::VmState>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

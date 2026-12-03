@@ -27,8 +27,8 @@
 //! use neo3::neo_crypto::KeyPair;
 //!
 //! // Generate a new random key pair
-//! let key_pair = KeyPair::new_random();
-//! println!("Public key: {:?}", key_pair.public_key());
+//! let key_pair = KeyPair::generate().unwrap();
+//! println!("Public key: {:?}", key_pair.compressed_public_key());
 //! // SECURITY: Avoid logging private keys.
 //!
 //! // Create a key pair from a private key (32 bytes)
@@ -42,7 +42,7 @@
 //! use neo3::neo_crypto::KeyPair;
 //!
 //! // Generate a key pair
-//! let key_pair = KeyPair::new_random();
+//! let key_pair = KeyPair::generate().unwrap();
 //!
 //! // Data to sign
 //! let data = b"Hello, Neo!";
@@ -61,7 +61,7 @@
 //! let key_pair = KeyPair::from_wif(wif).unwrap();
 //!
 //! // Export a private key to WIF format
-//! let exported_wif = key_pair.export_as_wif().unwrap();
+//! let exported_wif = key_pair.to_wif();
 //! assert_eq!(wif, exported_wif);
 //! ```
 
@@ -86,5 +86,5 @@ pub use crypto_lib::{
 };
 pub use error::CryptoError;
 pub use hash::HashableForVec;
-pub use key_pair::KeyPair;
+pub use key_pair::{KeyPair, KeyPairExt};
 pub use keys::{Secp256r1PublicKey, Secp256r1Signature};

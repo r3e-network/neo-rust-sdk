@@ -14,7 +14,7 @@
 //! | **High-level SDK** | [`Neo`], [`NeoBuilder`], [`SdkConfig`], [`Token`], [`Balance`], [`Network`] |
 //! | Primitives | [`Address`], [`ScriptHash`], [`Bytes`], `H160`, `H256`, `U256` |
 //! | Contracts | [`ContractManifest`], [`ContractParameter`], [`InvocationResult`], [`NefFile`] |
-//! | VM | [`OpCode`], [`StackItem`], [`StackValueExt`], [`VMState`] |
+//! | VM | [`OpCode`], [`StackItem`], [`StackValueExt`], [`VmState`] |
 //! | NNS | [`NNSName`] |
 //! | Errors | [`NeoError`] — unified error with `kind()` / `is_retryable()` / recovery hints |
 //! | Module aliases | `builder`, `providers`, `codec`, `config`, `crypto`, `protocol`, `wallets`, `x` |
@@ -75,7 +75,8 @@ pub use crate::neo_types::{
 };
 
 // VM and runtime types
-pub use crate::neo_types::{OpCode, StackItem, StackItemType, StackValue, StackValueExt, VMState};
+pub use crate::neo_types::{OpCode, StackItem, StackItemType, StackValue, StackValueExt, VmState};
+pub use crate::neo_types::VmStateExt;
 
 // NNS-related types
 pub use crate::neo_types::NNSName;

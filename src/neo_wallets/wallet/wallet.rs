@@ -887,13 +887,16 @@ impl Wallet {
 		let message = message.as_ref();
 		let binding = message.sha256();
 		let message_hash = binding.as_slice();
-		self.default_account()
+		let signature = self
+			.default_account()
 			.ok_or(WalletError::NoDefaultAccount)?
 			.key_pair()
 			.clone()
 			.ok_or(WalletError::NoKeyPair)?
 			.sign(message_hash)
-			.map_err(|_e| WalletError::NoKeyPair)
+			.map_err(|_e| WalletError::NoKeyPair)?;
+		Secp256r1Signature::from_bytes(&signature)
+			.map_err(|_| WalletError::NoKeyPair)
 	}
 
 	/// Generates a witness for a transaction using the default account's key pair.
@@ -1112,7 +1115,7 @@ impl Wallet {
 	#[deprecated(since = "1.0.8", note = "Use `import_private_key` instead")]
 	pub fn import_from_wif(&mut self, private_key: &str) -> Result<&Account, WalletError> {
 		// Create a key pair from the private key
-		let key_pair = KeyPair::from_wif(private_key).map_err(WalletError::CryptoError)?;
+		let key_pair = KeyPair::from_wif(private_key).map_err(|e| WalletError::CryptoError(CryptoError::InvalidFormat(e.to_string())))?;
 
 		// Create an account from the key pair
 		let account = Account::from_key_pair(key_pair, None, None)

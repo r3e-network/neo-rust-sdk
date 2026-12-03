@@ -22,7 +22,7 @@ mod tests {
 			TransactionBuilder, TransactionError, Witness, WitnessExt, init_logger,
 		},
 		config::{NeoConstants, TestConstants},
-		crypto::{KeyPair, Secp256r1PrivateKey},
+		crypto::{KeyPair, KeyPairExt, Secp256r1PrivateKey},
 		neo_builder::{GAS_TOKEN_HASH, OracleResponse, OracleResponseCode},
 		neo_clients::{APITrait, MockClient, MockProvider, RpcClient, node_version_json},
 		neo_crypto::utils::ToHexString,
@@ -58,29 +58,25 @@ mod tests {
 
 	lazy_static! {
 		pub static ref ACCOUNT1: Account = Account::from_key_pair(
-			KeyPair::from_secret_key(
-				&Secp256r1PrivateKey::from_bytes(
-					&hex::decode(
-						"e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3"
-					)
-					.expect("Test private key 1 should be valid hex")
+			KeyPair::from_private_key(
+				&hex::decode(
+					"e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3"
 				)
-				.expect("Test private key 1 should be valid bytes for Secp256r1PrivateKey")
-			),
+				.expect("Test private key 1 should be valid hex")
+			)
+			.expect("Test private key 1 should be valid bytes for Secp256r1PrivateKey"),
 			None,
 			None
 		)
 		.expect("Failed to create ACCOUNT1 from valid key pair");
 		pub static ref ACCOUNT2: Account = Account::from_key_pair(
-			KeyPair::from_secret_key(
-				&Secp256r1PrivateKey::from_bytes(
-					&hex::decode(
-						"b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9"
-					)
-					.expect("Test private key 2 should be valid hex")
+			KeyPair::from_private_key(
+				&hex::decode(
+					"b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9"
 				)
-				.expect("Test private key 2 should be valid bytes for Secp256r1PrivateKey")
-			),
+				.expect("Test private key 2 should be valid hex")
+			)
+			.expect("Test private key 2 should be valid bytes for Secp256r1PrivateKey"),
 			None,
 			None
 		)
@@ -396,8 +392,8 @@ mod tests {
 			})
 			.collect::<Vec<_>>();
 
-		assert!(signers.contains(&ACCOUNT1.deref().clone().key_pair.clone().unwrap().public_key()));
-		assert!(signers.contains(&ACCOUNT2.deref().clone().key_pair.clone().unwrap().public_key()));
+		assert!(signers.contains(&ACCOUNT1.deref().clone().key_pair.clone().unwrap().public_key_ref()));
+		assert!(signers.contains(&ACCOUNT2.deref().clone().key_pair.clone().unwrap().public_key_ref()));
 	}
 
 	#[tokio::test]

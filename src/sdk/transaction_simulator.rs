@@ -81,8 +81,8 @@ use crate::neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient};
 use crate::neo_crypto::utils::ToHexString;
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 use crate::neo_types::{
-	ContractParameter, ContractParameterExt, Diagnostics, InvocationResult, NeoVMStateType,
-	Notification, ScriptHash, ScriptHashExtension, StackItem, StackValueExt,
+	ContractParameter, ContractParameterExt, Diagnostics, InvocationResult, Notification,
+	ScriptHash, ScriptHashExtension, StackItem, StackValueExt,
 };
 use crate::sdk::DecimalAmount;
 
@@ -124,7 +124,7 @@ pub struct SimulationResult {
 	/// Whether the script executed to `HALT`
 	pub success: bool,
 	/// VM state after execution
-	pub vm_state: NeoVMStateType,
+	pub vm_state: neo3_vm::VmState,
 	/// The exception the node reported for a faulted execution
 	pub exception: Option<String>,
 	/// Gas the script consumed, in GAS base units (`1e-8` GAS)
@@ -1785,7 +1785,7 @@ mod tests {
 	fn simulation_result_survives_a_serde_roundtrip() {
 		let result = SimulationResult {
 			success: true,
-			vm_state: NeoVMStateType::Halt,
+			vm_state: neo3_vm::VmState::Halt,
 			exception: None,
 			gas_consumed: 1_000_000,
 			system_fee: 1_000_000,

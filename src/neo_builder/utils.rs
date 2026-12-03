@@ -135,7 +135,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		builder::{Conflicts, WitnessScope},
-		neo_crypto::KeyPair,
+		neo_crypto::{KeyPair, KeyPairExt},
 	};
 	use neo3_primitives::UInt256;
 	use primitive_types::H160;
@@ -154,8 +154,8 @@ mod tests {
 
 	#[test]
 	fn test_try_public_keys_to_scripthash_rejects_zero_threshold() {
-		let key_pair = KeyPair::new_random();
-		let mut public_keys = vec![key_pair.public_key().clone()];
+		let key_pair = KeyPair::generate().unwrap();
+		let mut public_keys = vec![KeyPairExt::public_key_ref(&key_pair)];
 
 		let result = try_public_keys_to_scripthash(&mut public_keys, 0);
 		assert!(result.is_err());
@@ -163,8 +163,8 @@ mod tests {
 
 	#[test]
 	fn test_try_public_keys_to_scripthash_rejects_threshold_above_len() {
-		let key_pair = KeyPair::new_random();
-		let mut public_keys = vec![key_pair.public_key().clone()];
+		let key_pair = KeyPair::generate().unwrap();
+		let mut public_keys = vec![KeyPairExt::public_key_ref(&key_pair)];
 
 		let result = try_public_keys_to_scripthash(&mut public_keys, 2);
 		assert!(result.is_err());
@@ -173,8 +173,8 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "invalid multi-sig input")]
 	fn test_public_keys_to_scripthash_panics_instead_of_returning_zero_hash() {
-		let key_pair = KeyPair::new_random();
-		let mut public_keys = vec![key_pair.public_key().clone()];
+		let key_pair = KeyPair::generate().unwrap();
+		let mut public_keys = vec![KeyPairExt::public_key_ref(&key_pair)];
 
 		let _ = public_keys_to_scripthash(&mut public_keys, 0);
 	}

@@ -25,7 +25,7 @@ use crate::{
 	},
 	codec::{Decoder, Encoder, NeoSerializable},
 	config::NeoConstants,
-	crypto::{KeyPair, Secp256r1PublicKey, Secp256r1Signature},
+	crypto::{KeyPair, KeyPairExt, Secp256r1PublicKey, Secp256r1Signature},
 };
 pub use neo3_protocol::witness::Witness;
 
@@ -93,7 +93,7 @@ impl WitnessExt for Witness {
 	fn create(message_to_sign: Bytes, key_pair: &KeyPair) -> Result<Self, BuilderError> {
 		let invocation_script =
 			InvocationScript::from_message_and_key_pair(message_to_sign, key_pair)?;
-		let verification_script = VerificationScript::from_public_key(&key_pair.public_key());
+		let verification_script = VerificationScript::from_public_key(&key_pair.public_key_ref());
 		Ok(Self::new_with_scripts(
 			invocation_script.script().clone(),
 			verification_script.script().clone(),

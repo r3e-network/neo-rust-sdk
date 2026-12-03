@@ -297,6 +297,23 @@ impl From<&ScriptHash> for Address {
 	}
 }
 
+impl std::str::FromStr for Address {
+	type Err = TypeError;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		// Delegate validation to the canonical `UInt160::from_address` so the
+		// SDK keeps a single source of truth for address parsing.
+		UInt160::from_address(s).map_err(|_| TypeError::InvalidAddress)?;
+		Ok(Self(s.to_string()))
+	}
+}
+
+impl Default for Address {
+	fn default() -> Self {
+		Self(String::new())
+	}
+}
+
 /// Extension trait for convenient ScriptHash creation from various types.
 pub trait IntoScriptHash {
 	/// Converts this value into a ScriptHash.

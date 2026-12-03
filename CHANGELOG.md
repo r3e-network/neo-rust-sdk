@@ -7,8 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-03
+
 ### Removed
 
+- **Breaking**: the SDK's duplicate `VMState` enum (`neo_types::VMState`). `neo3_vm::VmState`
+  is now the single VM-state type, re-exported as `neo3::prelude::VmState` (and
+  `neo3::neo_types::VmState`). The SDK's two RPC-specific behaviors — case-insensitive parsing
+  and empty-string-as-`None` — move to a new `VmStateExt` trait (`from_rpc_str`, `to_rpc_string`)
+  plus serde helpers (`deserialize_vm_state`, `serialize_vm_state`, `vm_state_default`).
+  `NeoVMStateType` remains as a facade alias of the canonical type.
+- **Breaking**: the SDK's private `Bytes` newtype (`neo_types::bytes::Bytes`). The public
+  `neo3::prelude::Bytes` was always `Vec<u8>`; the dead newtype is deleted.
+- **Breaking**: the `neo_types::numeric` module (`ToBytes`, `ToBytesPadded`, `power_of`,
+  `to_unsigned`, private `var_size`). All were unused; the canonical `neo3_io::var_int::encoded_len`
+  is the single owner of var-int size accounting.
+- **Breaking**: the `neo_types::url_session` (`URLSession`), `neo_types::plugin_type`
+  (`NodePluginType`) and `neo_types::path_or_string` (`PathOrString`) modules. All were dead
+  code with no callers.
+- **Breaking**: `neo_types::contract::ContractStorageEntry` and `neo_types::contract::Nep17Contract`.
+  Both were dead code with no callers.
+- **Breaking**: nine unused serde helpers from `neo_types::serde_with_utils`:
+  `serialize_u32`/`deserialize_u32`, `serialize_url`/`deserialize_url`, `serialize_pubkey`/
+  `deserialize_pubkey`, `serialize_u256_option`/`deserialize_u256_option`, and
+  `serialize_h160_without_0x`. The `_option` and `public_key`/`vec_public_key` variants that
+  are actually used remain.
 - **Breaking**: `ContractManifestExt::parse_lossy` and `default_manifest`. `parse_lossy`
   backfilled a missing `"name"`/`"abi"` before parsing and `default_manifest`
   returned an empty manifest that no contract deployed; both let a caller continue with a
@@ -79,6 +102,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: the SDK's `KeyPair` is now a thin re-export of the canonical
+  `neo3_wallets::KeyPair` (`neo3::crypto::KeyPair`). The SDK's historical struct with
+  `Secp256r1PrivateKey`/`Secp256r1PublicKey` fields and `ZeroizeOnDrop` is deleted. The
+  canonical type owns the key material and delegates all cryptographic operations to
+  `neo3_crypto`'s `Secp256r1Crypto`/`ECC`/`ECDsa`. SDK-ergonomic method names
+  (`private_key_bytes`, `private_key_ref`, `public_key_bytes`, `public_key_ref`,
+  `public_key_vec`, `sign`, `export_as_wif`, `get_script_hash`, `get_address`) move to a new
+  `KeyPairExt` extension trait. `KeyPair::generate()` replaces `new_random()`;
+  `from_private_key(&[u8])` replaces `from_secret_key`; `to_wif()` replaces `export_as_wif`.
+- **Breaking**: the SDK's `Secp256r1PublicKey` is now a direct re-export of the canonical
+  `neo3_crypto::ECPoint`. The SDK's wrapper struct is deleted. SDK method names (`from_bytes`,
+  `from_encoded`, `verify`, `get_encoded`, `get_encoded_compressed_hex`) move to the
+  `Secp256r1PublicKeyExt` extension trait. `Secp256r1PrivateKey` and `Secp256r1Signature`
+  are raw byte arrays (`[u8; 32]` / `[u8; 64]`) — the node never wraps them in SDK structs.
+- **Breaking**: the SDK's `Decoder`/`Encoder` (`neo_codec`) now wrap the canonical
+  `neo3_io::MemoryReader`/`BinaryWriter` internally. All primitive reads/writes delegate to
+  the canonical types, so the SDK and the node produce byte-identical wire output. The
+  `NeoSerializable` trait is kept as the SDK codec surface, but its `Encoder`/`Decoder`
+  parameters are the SDK wrappers that delegate to `neo3_io`.
+- **Breaking**: `NeoConstants` constants now delegate to the canonical owners
+  (`neo3_primitives::constants`, `neo3_protocol::payloads::signer`). `MAGIC_NUMBER_MAINNET`,
+  `MAGIC_NUMBER_TESTNET`, `MAX_TRANSACTION_SIZE`, `MAX_TRANSACTION_ATTRIBUTES`, `HASH160_SIZE`,
+  `HASH256_SIZE`, `MAX_SIGNER_SUBITEMS`, `MAX_SUBITEMS` all read from the node crates.
+  SDK-only constants (RPC message size, request timeout, seed nodes, scrypt params, NEP-2
+  headers) remain.
+- **Breaking**: `neo_types::var_size()` and `StringExt::var_size()` now delegate to the
+  canonical `neo3_io::var_int::encoded_len`. The SDK's hand-rolled byte-counting loops are
+  deleted; size accounting is byte-identical to the node's wire format.
+- **Breaking**: `script_hash::Address` now implements `FromStr` (delegating validation to
+  canonical `UInt160::from_address`) and `Default`. This fixes `Address::from_str` /
+  `Address::default` call sites that previously failed to compile.
 - **Breaking**: NEP-2 is a facade over the node's `neo-wallets` crate (`neo3-wallets`
   dependency, `crate::neo_core::neo3_wallets` re-export). `NEP2::encrypt`/`decrypt` (NEP-6
   scrypt parameters) and `encrypt_with_params`/`decrypt_with_params` are kept and now run

@@ -88,7 +88,7 @@ use crate::{
 	Base64Encode, ScriptHashExtension,
 	neo_builder::{VerificationScript, script_hash_from_uint160},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient, public_key_to_address},
-	neo_crypto::{KeyPair, Secp256r1PublicKey, Secp256r1Signature, private_key_from_wif},
+	neo_crypto::{KeyPair, KeyPairExt, Secp256r1PublicKey, Secp256r1Signature, private_key_from_wif},
 	neo_protocol::{NEP2, get_nep2_from_private_key, get_private_key_from_nep2},
 	neo_types::{
 		Address, AddressOrScriptHash, ContractParameterType, ScriptHash,
@@ -236,7 +236,7 @@ impl Account {
 		self.verification_script.clone()
 	}
 	pub fn get_public_key(&self) -> Option<Secp256r1PublicKey> {
-		self.key_pair.as_ref().map(|k| k.public_key())
+		self.key_pair.as_ref().map(|k| k.public_key_ref())
 	}
 }
 
@@ -403,13 +403,13 @@ impl AccountTrait for Account {
 		signing_threshold: Option<u32>,
 		nr_of_participants: Option<u32>,
 	) -> Result<Self, Self::Error> {
-		let address = public_key_to_address(key_pair.public_key_ref());
+		let address = public_key_to_address(&key_pair.public_key_ref());
 		Ok(Self {
 			key_pair: Some(key_pair.clone()),
 			address_or_scripthash: AddressOrScriptHash::Address(address.clone()),
 			label: Some(address),
 			verification_script: Some(VerificationScript::from_public_key(
-				key_pair.public_key_ref(),
+				&key_pair.public_key_ref(),
 			)),
 			is_default: false,
 			is_locked: false,
@@ -446,7 +446,8 @@ impl AccountTrait for Account {
 	}
 
 	fn from_wif(wif: &str) -> Result<Self, Self::Error> {
-		let key_pair = KeyPair::from_secret_key(&private_key_from_wif(wif)?);
+		let key_pair = KeyPair::from_private_key(private_key_from_wif(wif)?.to_raw_bytes().as_slice())
+			.map_err(|e| Self::Error::IllegalState(format!("Failed to create key pair: {e}")))?;
 		Self::from_key_pair(key_pair, None, None)
 	}
 
@@ -475,13 +476,13 @@ impl AccountTrait for Account {
 		// without an address or verification script in their NEP-6 representation.
 		if self.verification_script.is_none() {
 			self.verification_script =
-				Some(VerificationScript::from_public_key(&key_pair.public_key()));
+				Some(VerificationScript::from_public_key(&key_pair.public_key_ref()));
 		}
 
 		if matches!(self.address_or_scripthash, AddressOrScriptHash::ScriptHash(hash) if hash == H160::zero())
 		{
 			self.address_or_scripthash =
-				AddressOrScriptHash::ScriptHash(key_pair.get_script_hash());
+				AddressOrScriptHash::ScriptHash(script_hash_from_uint160(&key_pair.get_script_hash()));
 		}
 
 		self.key_pair = Some(key_pair);
@@ -690,7 +691,7 @@ impl AccountTrait for Account {
 	}
 
 	fn create() -> Result<Self, Self::Error> {
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate().unwrap();
 		Self::from_key_pair(key_pair, None, None)
 	}
 
