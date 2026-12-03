@@ -25,14 +25,15 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@docusaurus/core": "3.7.0",
-    "@docusaurus/plugin-content-blog": "3.7.0",
-    "@docusaurus/plugin-content-docs": "3.7.0",
-    "@docusaurus/plugin-content-pages": "3.7.0",
-    "@docusaurus/plugin-sitemap": "3.7.0",
-    "@docusaurus/preset-classic": "3.7.0",
-    "@docusaurus/theme-classic": "3.7.0",
-    "@docusaurus/theme-search-algolia": "3.7.0",
+    "@docusaurus/core": "^3.10.2",
+    "@docusaurus/plugin-content-blog": "^3.10.2",
+    "@docusaurus/plugin-content-docs": "^3.10.2",
+    "@docusaurus/plugin-content-pages": "^3.10.2",
+    "@docusaurus/plugin-debug": "^3.10.2",
+    "@docusaurus/plugin-sitemap": "^3.10.2",
+    "@docusaurus/preset-classic": "^3.10.2",
+    "@docusaurus/theme-classic": "^3.10.2",
+    "@docusaurus/theme-search-algolia": "^3.10.2",
     "@mdx-js/react": "^3.0.1",
     "clsx": "^2.1.1",
     "prism-react-renderer": "^2.3.1",
@@ -73,6 +74,9 @@
     "uuid": "^11.0.0",
     "serialize-javascript": "^7.0.5",
     "sockjs": "^0.3.24",
-    "image-size": "^2.1.0"
+    "image-size": "^2.1.0",
+    "tinypool": "^2.1.2",
+    "websocket-driver": "^0.8.2",
+    "faye-websocket": "^0.11.4"
   }
 }
