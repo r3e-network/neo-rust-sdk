@@ -9,15 +9,16 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Crates.io](https://img.shields.io/crates/v/neo3.svg)](https://crates.io/crates/neo3)
 [![Documentation](https://docs.rs/neo3/badge.svg)](https://docs.rs/neo3)
-[![MSRV](https://img.shields.io/badge/MSRV-1.95.0-blue)](https://blog.rust-lang.org/)
+[![MSRV](https://img.shields.io/badge/MSRV-1.100.0-blue)](https://blog.rust-lang.org/)
 
 A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a production-focused toolkit with simplified APIs, real-time features, and developer tools for building blockchain applications.
 
 ## 📊 Project Status
 
-- **Version**: 3.3.3 (Neo node v3.11.2 aligned)
-- **Rust Version**: 1.99.1+ (edition 2024)
-- **Neo Version**: Neo N3 v3.11.2 compatible (hardforks through HF_Jackalope, Policy-activated forks supported)- **Platform Support**: Linux verified locally; Windows and macOS are intended targets and should be validated in your CI before release
+- **Version**: 5.0.0 (Neo node v0.23.0 aligned)
+- **Rust Version**: 1.100.0+ (edition 2024)
+- **Neo Version**: Neo N3 compatible (hardforks through HF_Jackalope, Policy-activated forks supported)
+- **Platform Support**: Linux verified locally; Windows and macOS are intended targets and should be validated in your CI before release
 - **Security**: Dependency auditing via `cargo deny`; wallet exports use authenticated encryption; property-based fuzz regression tests
 - **Coverage**: Unit, integration, and property-based tests, including HD wallet overflow regressions
 - **Production Readiness**: Core wallet, cryptography, RPC, WebSocket, and simulation paths are tested; hardware devices and live broadcasts require environment-specific validation
@@ -34,6 +35,7 @@ A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a 
 - 🌐 **Network Support** - Mainnet, Testnet, and custom network configurations
 
 ### Highlights
+- 🏗️ **Node-Crash Convergence** - The SDK is now a thin shell over the canonical `neo-rs` node crates (`neo3-primitives`, `neo3-codec`, `neo3-cryptography`, `neo3-vm`, `neo3-protocol`, `neo3-smart-contract`, `neo3-wallets`, `neo3-rpc-client`). All duplicate type systems are deleted; the SDK and the node can never disagree on a wire format.
 - 🌉 **Neo X EVM Integration** - Alloy-backed EVM providers and transactions through the unified cross-chain `EcosystemClient`
 - 🛡️ **Protected RPC Routing** - Optional Neo X routing through a third-party Anti-MEV endpoint; protection depends on the service and is not guaranteed
 - 🌐 **WebSocket Support** - Real-time blockchain events with auto-reconnection
@@ -44,7 +46,6 @@ A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a 
 - 📦 **Project Templates** - Quick-start templates for dApps, tokens, and smart contracts
 - 🔧 **Unified Error Handling** - Consistent errors with recovery suggestions
 - ⚡ **Performance Optimized** - <100ms event processing, efficient caching
-- 🆕 **Neo v3.9.1 Compatible** - Full support for latest Neo N3 protocols including Hardfork Echidna, Faun, and Gorgon
 - 🛡️ **Fuzz Testing Infrastructure** - Property-based testing across script parsing, crypto primitives, and RPC deserialization
 - 🛡️ **Zeroize Memory Handling** - Secure memory sanitization for sensitive cryptographic data
 - 📊 **Test Coverage** - Unit, integration, property-based, and HD wallet overflow regression tests
@@ -58,7 +59,7 @@ Add NeoRust to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-neo3 = "3.3.1"
+neo3 = "5.0.0"
 ```
 
 ## Basic Usage
@@ -110,11 +111,11 @@ let client = RpcClient::new(http);
 
 // 3) IPC (enable the `ipc` feature)
 #[cfg(feature = "ipc")]
-	{
-	    use neo3::neo_clients::rpc::transports::Ipc;
-	    let ipc = Ipc::connect("/tmp/neo.ipc").await?;
-	    let client = RpcClient::new(ipc);
-	}
+{
+    use neo3::neo_clients::rpc::transports::Ipc;
+    let ipc = Ipc::connect("/tmp/neo.ipc").await?;
+    let client = RpcClient::new(ipc);
+}
 
 // 4) Offline-friendly mock (enable the `mock` feature; great for tests/CI)
 #[cfg(feature = "mock")]
@@ -141,7 +142,7 @@ let client = RpcClient::new(http);
 Requires the `ws` feature:
 
 ```toml
-neo3 = { version = "3.2.0", features = ["ws"] }
+neo3 = { version = "5.0.0", features = ["ws"] }
 ```
 
 ```rust
@@ -255,6 +256,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## v5.0.0 Breaking Changes
+
+v5.0.0 completes the node-convergence campaign: the SDK is now a thin shell over the canonical `neo-rs` node crates. Every wire-format type is owned by the node; the SDK only adds high-level ergonomics (builders, wallets, RPC clients, Neo X).
+
+### Type replacements
+
+| v4.x (SDK-owned) | v5.0.0 (canonical node type) |
+|---|---|
+| `neo3::neo_types::VMState` | `neo3::prelude::VmState` (re-export of `neo3_vm::VmState`) |
+| `neo3::crypto::KeyPair` (struct) | `neo3::crypto::KeyPair` (re-export of `neo3_wallets::KeyPair`) + `KeyPairExt` trait |
+| `neo3::crypto::Secp256r1PublicKey` (struct) | `neo3::crypto::Secp256r1PublicKey` (re-export of `neo3_crypto::ECPoint`) + `Secp256r1PublicKeyExt` |
+| `neo3::crypto::Secp256r1PrivateKey` (struct) | Raw `[u8; 32]` |
+| `neo3::crypto::Secp256r1Signature` (struct) | Raw `[u8; 64]` |
+| `neo3::neo_types::bytes::Bytes` (private newtype) | `Vec<u8>` (the public `Bytes` alias was always `Vec<u8>`) |
+
+### Removed modules
+
+- `neo_types::numeric` (`ToBytes`, `ToBytesPadded`, `power_of`, `to_unsigned` — all unused)
+- `neo_types::url_session` (`URLSession` — never instantiated)
+- `neo_types::plugin_type` (`NodePluginType` — never used)
+- `neo_types::path_or_string` (`PathOrString` — never used)
+- `neo_types::contract::ContractStorageEntry` (never used)
+- `neo_types::contract::Nep17Contract` (never used)
+- 9 unused serde helpers (`serialize_u32`/`deserialize_u32`, `serialize_url`/`deserialize_url`, `serialize_pubkey`/`deserialize_pubkey`, `serialize_u256_option`/`deserialize_u256_option`, `serialize_h160_without_0x`)
+
+### Method renames
+
+| v4.x | v5.0.0 |
+|---|---|
+| `KeyPair::new_random()` | `KeyPair::generate().unwrap()` |
+| `KeyPair::from_secret_key(&[u8])` | `KeyPair::from_private_key(&[u8])` |
+| `key_pair.public_key()` | `KeyPairExt::public_key_ref(&key_pair)` |
+| `key_pair.sign(msg)` | `KeyPairExt::sign(&key_pair, msg)` |
+| `key_pair.export_as_wif()` | `KeyPairExt::export_as_wif(&key_pair)` or `key_pair.to_wif()` |
+| `VMState::into_canonical()` / `From<neo3_vm::VmState>` | Not needed — `VMState` is gone; use `VmState` directly |
+| `neo_types::var_size(n)` | Delegates to `neo3_io::var_int::encoded_len` (same result) |
+
+### Migration
+
+Most code keeps compiling with import updates. The mechanical changes:
+
+```rust
+// v4.x
+use neo3::neo_types::VMState;
+use neo3::crypto::KeyPair;
+let kp = KeyPair::new_random();
+let state = VMState::Halt;
+
+// v5.0.0
+use neo3::prelude::VmState;
+use neo3::crypto::{KeyPair, KeyPairExt};
+let kp = KeyPair::generate().unwrap();
+let state = VmState::Halt;
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
 ## Components
 
 ### Core SDK (`neo3`)
@@ -293,7 +351,7 @@ cargo build --workspace
 - [Transaction Simulation Guide](docs/guides/transaction-simulation.md)
 - [Examples](examples/)
 - [CLI Documentation](neo-cli/README.md)
-- [Migration Guide to v1.0](docs/guides/migration-v1.0.md)
+- [Changelog](CHANGELOG.md)
 
 ## Examples
 
@@ -367,54 +425,17 @@ cargo audit
 cargo doc --no-deps --all-features
 ```
 
-## Feature Comparison
-
-| Feature | Pre-1.0 | v1.0.x | Improvement |
-|---------|---------|--------|-------------|
-| **Connection Setup** | 5-10 lines | 1 line | 90% reduction |
-| **Balance Check** | Manual RPC + parsing | Single method | 70% reduction |
-| **Error Handling** | Basic errors | Recovery suggestions | Enhanced UX |
-| **Real-time Events** | Not supported | WebSocket with auto-reconnect | New feature |
-| **HD Wallets** | Not supported | BIP-39/44 compliant | New feature |
-| **Gas Estimation** | Manual calculation | Automatic simulation | 95% accuracy |
-| **Transaction Preview** | Not available | Full state change preview | New feature |
-| **Project Setup** | Manual | Template generation | 80% faster |
-| **CLI Experience** | Commands only | Interactive wizard | Enhanced UX |
-
-## Migration to v1.0
-
-### Quick Migration
-
-```rust
-// Pre-1.0
-let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
-let client = RpcClient::new(provider);
-let result = client.invoke_function(&contract, "balanceOf", vec![address], None).await?;
-let balance = parse_balance(result)?; // Manual parsing
-
-// v1.0
-let neo = Neo::testnet().await?;
-let balance = neo.get_balance(address).await?; // Automatic parsing
-```
-
-### Breaking Changes
-
-1. **Error Types**: All errors now use `NeoError` with recovery suggestions
-2. **Module Structure**: Some modules reorganized for better discoverability
-3. **Async Patterns**: Standardized async/await usage across all APIs
-
-See the [full migration guide](docs/guides/migration-v1.0.md) for detailed instructions.
-
 ## Performance Metrics
 
-| Operation | Pre-1.0 | v1.0.x | Improvement |
-|-----------|---------|--------|-------------|
-| **WebSocket Events** | N/A | <100ms | New |
-| **HD Account Derivation** | N/A | <10ms | New |
-| **Transaction Simulation** | N/A | <200ms | New |
-| **Balance Query** | 300-500ms | 200-300ms | 40% faster |
-| **Token Transfer** | 15-20 lines | 5-7 lines | 65% less code |
-| **Error Recovery** | Manual | Automatic suggestions | Enhanced |
+| Operation | v4.x | v5.0.0 | Improvement |
+|-----------|------|--------|-------------|
+| **WebSocket Events** | <100ms | <100ms | — |
+| **HD Account Derivation** | <10ms | <10ms | — |
+| **Transaction Simulation** | <200ms | <200ms | — |
+| **Balance Query** | 200-300ms | 200-300ms | — |
+| **Token Transfer** | 5-7 lines | 5-7 lines | — |
+| **Code Size** | baseline | -50% (vs v3.x) | 50% reduction |
+| **Duplicate Types** | 100+ | 0 | All deleted |
 
 ## Contributing
 
