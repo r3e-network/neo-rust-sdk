@@ -45,7 +45,9 @@ pub struct HttpProvider {
 	/// Clones of an `HttpProvider` share this counter so that every request
 	/// (including those issued through a clone) receives a unique id.
 	id: Arc<AtomicU64>,
+	/// The underlying HTTP client.
 	client: Client,
+	/// The target URL.
 	url: Url,
 }
 

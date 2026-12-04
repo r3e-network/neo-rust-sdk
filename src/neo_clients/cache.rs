@@ -147,15 +147,25 @@ pub struct Cache<K, V> {
 /// Cache statistics
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CacheStats {
+	/// Number of cache hits
 	pub hits: u64,
+	/// Number of cache misses
 	pub misses: u64,
+	/// Number of entries evicted due to capacity limits
 	pub evictions: u64,
+	/// Number of expired entries removed
 	pub expired_removals: u64,
+	/// Current number of entries in the cache
 	pub current_size: usize,
+	/// Maximum number of entries reached during the cache lifetime
 	pub max_size_reached: u64,
 }
 
 impl CacheStats {
+	/// Compute the cache hit rate as `hits / (hits + misses)`.
+	///
+	/// Returns `0.0` when no requests have been recorded.
+	#[must_use]
 	pub fn hit_rate(&self) -> f64 {
 		if self.hits + self.misses == 0 {
 			0.0

@@ -184,12 +184,19 @@ pub struct ConnectionPool {
 /// Connection pool statistics
 #[derive(Debug, Default)]
 pub struct PoolStats {
+	/// Total number of connections created over the pool's lifetime
 	pub total_connections_created: u64,
+	/// Total number of requests submitted to the pool
 	pub total_requests: u64,
+	/// Number of requests that completed successfully
 	pub successful_requests: u64,
+	/// Number of requests that failed
 	pub failed_requests: u64,
+	/// Number of requests that were retried
 	pub retried_requests: u64,
+	/// Number of connections currently checked out
 	pub current_active_connections: usize,
+	/// Number of idle connections currently held by the pool
 	pub current_idle_connections: usize,
 }
 

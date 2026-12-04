@@ -1,5 +1,3 @@
-#![allow(missing_docs)]
-
 use std::{
 	collections::HashMap,
 	io::Write,
@@ -35,9 +33,13 @@ use scrypt::Params;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Wallet {
+	/// The name of the wallet.
 	pub name: String,
+	/// The version of the wallet format.
 	pub version: String,
+	/// The scrypt parameters used for account encryption.
 	pub scrypt_params: ScryptParamsDef,
+	/// The accounts contained in this wallet, keyed by script hash.
 	#[serde(deserialize_with = "deserialize_hash_map_h160_account")]
 	#[serde(serialize_with = "serialize_hash_map_h160_account")]
 	pub accounts: HashMap<H160, Account>,
@@ -265,6 +267,19 @@ impl Wallet {
 		Ok(wallet)
 	}
 
+	/// Creates a wallet from a single account.
+	///
+	/// # Arguments
+	///
+	/// * `account` - The account to include in the wallet
+	///
+	/// # Returns
+	///
+	/// A `Result` containing the new wallet or a `WalletError`.
+	///
+	/// # Errors
+	///
+	/// Returns a [`WalletError`] if the account cannot be added.
 	pub fn from_account(account: &Account) -> Result<Wallet, WalletError> {
 		let mut wallet: Wallet = Wallet::default();
 		wallet.add_account(account.clone());
@@ -310,6 +325,19 @@ impl Wallet {
 		Ok(wallet)
 	}
 
+	/// Saves the wallet to a file at the given path in NEP-6 format.
+	///
+	/// # Arguments
+	///
+	/// * `path` - The file path where the wallet will be written
+	///
+	/// # Returns
+	///
+	/// A `Result` indicating success or containing a `WalletError`.
+	///
+	/// # Errors
+	///
+	/// Returns a [`WalletError`] if serialization or file writing fails.
 	pub fn save_to_file(&self, path: PathBuf) -> Result<(), WalletError> {
 		// Convert wallet to NEP6
 		let nep6 = self.to_nep6()?;
@@ -340,14 +368,45 @@ impl Wallet {
 		Ok(())
 	}
 
+	/// Gets the account with the given script hash, if present.
+	///
+	/// # Arguments
+	///
+	/// * `script_hash` - The script hash of the account to look up
+	///
+	/// # Returns
+	///
+	/// An `Option` containing the account if found.
 	pub fn get_account(&self, script_hash: &H160) -> Option<&Account> {
 		self.accounts.get(script_hash)
 	}
 
+	/// Removes the account with the given script hash from the wallet.
+	///
+	/// # Arguments
+	///
+	/// * `script_hash` - The script hash of the account to remove
+	///
+	/// # Returns
+	///
+	/// `true` if the account was removed, `false` if it was not present.
 	pub fn remove_account(&mut self, script_hash: &H160) -> bool {
 		WalletTrait::remove_account(self, script_hash).is_some()
 	}
 
+	/// Encrypts all account private keys in the wallet with the given password.
+	///
+	/// # Arguments
+	///
+	/// * `password` - The password to encrypt the account private keys with
+	///
+	/// # Returns
+	///
+	/// A `Result` indicating success or containing a `WalletError`.
+	///
+	/// # Errors
+	///
+	/// Returns a [`WalletError`] if any account fails to encrypt.
 	pub fn encrypt_accounts(&mut self, password: &str) -> Result<(), WalletError> {
 		let params = self.effective_scrypt_params();
 		let mut errors = Vec::new();

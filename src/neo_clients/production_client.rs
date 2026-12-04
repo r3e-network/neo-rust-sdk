@@ -138,12 +138,19 @@ impl Default for ProductionClientConfig {
 /// Production client statistics
 #[derive(Debug, Default)]
 pub struct ProductionClientStats {
+	/// Total number of requests handled by the client
 	pub total_requests: u64,
+	/// Number of requests served from cache
 	pub cache_hits: u64,
+	/// Number of requests that missed the cache
 	pub cache_misses: u64,
+	/// Number of requests rejected by the circuit breaker
 	pub circuit_breaker_rejections: u64,
+	/// Number of requests that completed successfully
 	pub successful_requests: u64,
+	/// Number of requests that failed
 	pub failed_requests: u64,
+	/// Rolling average response time in milliseconds
 	pub average_response_time_ms: f64,
 }
 

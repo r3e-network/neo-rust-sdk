@@ -154,12 +154,16 @@ fn is_zst<T>(_t: &T) -> bool {
 	std::mem::size_of::<T>() == 0
 }
 
-#[derive(Serialize, Deserialize, Debug)]
 /// A JSON-RPC request
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Request<'a, T> {
+	/// Request ID.
 	id: u64,
+	/// JSON-RPC version.
 	jsonrpc: &'a str,
+	/// RPC method name.
 	method: &'a str,
+	/// RPC method parameters.
 	#[serde(skip_serializing_if = "is_zst")]
 	params: T,
 }
@@ -174,14 +178,20 @@ impl<'a, T> Request<'a, T> {
 /// A JSON-RPC response
 #[derive(Debug)]
 pub enum Response<'a> {
+	/// Success response with a result.
 	Success { id: u64, result: &'a RawValue },
+	/// Error response.
 	Error { id: u64, error: JsonRpcError },
+	/// Notification.
 	Notification { method: &'a str, params: Params<'a> },
 }
 
+/// Parameters for a JSON-RPC subscription notification.
 #[derive(Deserialize, Debug)]
 pub struct Params<'a> {
+	/// Subscription identifier.
 	pub subscription: U256,
+	/// Notification payload.
 	#[serde(borrow)]
 	pub result: &'a RawValue,
 }

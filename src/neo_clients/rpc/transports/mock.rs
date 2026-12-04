@@ -64,38 +64,52 @@ impl MethodMatcher {
 	}
 }
 
+/// A mock response to return for a matching request.
 #[derive(Clone, Debug)]
 pub enum MockResponse {
+	/// Return a successful result.
 	Result(Value),
+	/// Return a JSON-RPC error.
 	Error(JsonRpcError),
 }
 
+/// Internal rule matching a method and params to a mock response.
 #[derive(Clone, Debug)]
 struct MockRule {
+	/// Method matcher.
 	method: MethodMatcher,
+	/// Params matcher.
 	params: ParamsMatcher,
+	/// Response to return.
 	response: MockResponse,
 }
 
+/// A mock JSON-RPC provider for testing.
 #[derive(Clone, Debug, Default)]
 pub struct MockProvider {
+	/// Registered mock rules.
 	rules: Arc<Mutex<Vec<MockRule>>>,
+	/// Recorded requests.
 	requests: Arc<Mutex<VecDeque<(String, Value)>>>,
 }
 
 impl MockProvider {
+	/// Creates a new empty `MockProvider`.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
+	/// Pushes a result rule matching any params for the given method.
 	pub fn push_result(&self, method: impl Into<String>, result: Value) {
 		self.push_rule(method.into(), ParamsMatcher::Any, MockResponse::Result(result));
 	}
 
+	/// Pushes a result rule matching exact params for the given method.
 	pub fn push_result_with_params(&self, method: impl Into<String>, params: Value, result: Value) {
 		self.push_rule(method.into(), ParamsMatcher::Exact(params), MockResponse::Result(result));
 	}
 
+	/// Pushes a result rule matching partial params for the given method.
 	pub fn push_result_with_partial_params(
 		&self,
 		method: impl Into<String>,
@@ -105,6 +119,7 @@ impl MockProvider {
 		self.push_rule(method.into(), ParamsMatcher::Partial(params), MockResponse::Result(result));
 	}
 
+	/// Pushes an error rule matching any method and params.
 	pub fn push_error_any(&self, error: JsonRpcError) {
 		let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
 		rules.push(MockRule {
@@ -114,19 +129,23 @@ impl MockProvider {
 		});
 	}
 
+	/// Pushes an error rule matching any params for the given method.
 	pub fn push_error(&self, method: impl Into<String>, error: JsonRpcError) {
 		self.push_rule(method.into(), ParamsMatcher::Any, MockResponse::Error(error));
 	}
 
+	/// Pushes a rule with the given method, params matcher, and response.
 	fn push_rule(&self, method: String, params: ParamsMatcher, response: MockResponse) {
 		let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
 		rules.push(MockRule { method: MethodMatcher::Exact(method), params, response });
 	}
 
+	/// Drains and returns all recorded requests.
 	pub fn take_requests(&self) -> VecDeque<(String, Value)> {
 		self.requests.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
 	}
 
+	/// Asserts that the next recorded request matches the given method and params.
 	pub fn assert_request<T: Serialize>(
 		&self,
 		method: &str,

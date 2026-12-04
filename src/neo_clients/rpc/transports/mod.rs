@@ -1,3 +1,8 @@
+//! # Neo RPC Transports
+//!
+//! This module contains the transport layer for Neo JSON-RPC clients,
+//! including HTTP, WebSocket, IPC, mock, retry, and read/write split clients.
+
 pub use common::*;
 pub use http_provider::{ClientError, HttpProvider};
 #[cfg(all(feature = "ipc", any(unix, windows)))]
@@ -20,7 +25,7 @@ mod ipc;
 // pub use quorum::{JsonRpcClientWrapper, Quorum, QuorumError, QuorumProvider, WeightedProvider};
 
 mod common;
-/// archival websocket
+/// Archival websocket transport module.
 #[cfg(feature = "legacy-ws")]
 pub mod legacy_ws;
 #[cfg(any(test, feature = "mock"))]

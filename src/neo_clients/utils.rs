@@ -81,12 +81,27 @@ pub fn interval(duration: Duration) -> impl stream::Stream<Item = ()> + Send + U
 	stream::unfold((), move |_| Delay::new(duration).map(|_| Some(((), ())))).map(drop)
 }
 
-// A generic function to serialize any data structure that implements Serialize trait
+/// A generic function to serialize any data structure that implements Serialize trait.
+///
+/// # Arguments
+/// * `t` - The value to serialize.
+///
+/// # Returns
+/// A `serde_json::Value` on success, or the underlying `serde_json::Error` on failure.
 pub fn try_serialize<T: serde::Serialize>(t: &T) -> Result<serde_json::Value, serde_json::Error> {
 	serde_json::to_value(t)
 }
 
-// A generic function to serialize any data structure that implements Serialize trait
+/// Serialize any data structure that implements the `Serialize` trait, panicking on failure.
+///
+/// # Arguments
+/// * `t` - The value to serialize.
+///
+/// # Returns
+/// The serialized `serde_json::Value`.
+///
+/// # Panics
+/// Panics if serialization fails; use [`try_serialize`] for fallible handling.
 pub fn serialize<T: serde::Serialize>(t: &T) -> serde_json::Value {
 	try_serialize(t).unwrap_or_else(|e| {
 		panic!("failed to serialize value; use try_serialize for fallible handling: {}", e)

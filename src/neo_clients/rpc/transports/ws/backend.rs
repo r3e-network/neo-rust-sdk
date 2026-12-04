@@ -33,6 +33,7 @@ pub(super) struct BackendDriver {
 }
 
 impl BackendDriver {
+	/// Sends a shutdown signal to the backend.
 	pub(super) fn shutdown(self) {
 		// don't care if it fails, as that means the backend is gone anyway
 		let _ = self.shutdown.send(());
@@ -56,16 +57,17 @@ impl BackendDriver {
 /// The `WsBackend` shuts down when instructed to by the `RequestManager` or
 /// when the `RequestManager` drops (because the inbound channel will close)
 pub(super) struct WsBackend {
+	/// The underlying websocket stream.
 	server: InternalStream,
 
-	// channel to the manager, through which to send items received via WS
+	/// Channel to the manager, through which to send items received via WS.
 	handler: mpsc::UnboundedSender<PubSubItem>,
-	// notify manager of an error causing this task to halt
+	/// Notifies the manager of an error causing this task to halt.
 	error: oneshot::Sender<()>,
 
-	// channel of inbound requests to dispatch
+	/// Channel of inbound requests to dispatch.
 	to_dispatch: mpsc::UnboundedReceiver<Box<RawValue>>,
-	// notification from manager of intentional shutdown
+	/// Notification from manager of intentional shutdown.
 	shutdown: oneshot::Receiver<()>,
 }
 

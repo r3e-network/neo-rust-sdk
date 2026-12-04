@@ -104,9 +104,13 @@ impl FromStr for NeoClient {
 /// ```
 #[derive(Clone, Debug, Getters)]
 pub struct RpcClient<P> {
+	/// The underlying JSON-RPC provider used to send requests.
 	provider: P,
+	/// The default polling interval for event filters and pending transactions.
 	interval: Option<Duration>,
+	/// The default sender address used when building transactions.
 	from: Option<Address>,
+	/// Cached node version used to avoid redundant `getversion` calls.
 	_node_client: Arc<Mutex<Option<NeoVersion>>>,
 }
 
@@ -144,7 +148,20 @@ impl<P: JsonRpcProvider> RpcClient<P> {
 		self
 	}
 
-	/// Make an RPC request via the internal connection, and return the result.
+	/// Makes an RPC request via the internal connection, and return the result.
+	///
+	/// # Arguments
+	///
+	/// * `method` - The JSON-RPC method name to call
+	/// * `params` - The parameters to send with the request
+	///
+	/// # Returns
+	///
+	/// The deserialized result of type `R` from the node.
+	///
+	/// # Errors
+	///
+	/// Returns a [`ProviderError`] if the request fails or the response cannot be deserialized.
 	pub async fn request<T, R>(&self, method: &str, params: T) -> Result<R, ProviderError>
 	where
 		T: Debug + Serialize + Send + Sync,

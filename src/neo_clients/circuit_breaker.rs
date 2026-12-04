@@ -121,13 +121,21 @@ impl Default for CircuitBreakerConfig {
 /// Circuit breaker statistics
 #[derive(Debug, Default)]
 pub struct CircuitBreakerStats {
+	/// Total number of requests seen by the breaker
 	pub total_requests: u64,
+	/// Number of requests that completed successfully
 	pub successful_requests: u64,
+	/// Number of requests that failed
 	pub failed_requests: u64,
+	/// Number of requests rejected due to an open circuit
 	pub rejected_requests: u64,
+	/// Number of state transitions performed
 	pub state_transitions: u64,
+	/// Current state of the circuit
 	pub current_state: CircuitState,
+	/// Timestamp of the most recent failure
 	pub last_failure_time: Option<Instant>,
+	/// Timestamp of the most recent success
 	pub last_success_time: Option<Instant>,
 }
 

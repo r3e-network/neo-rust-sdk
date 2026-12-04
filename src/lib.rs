@@ -456,7 +456,7 @@
 //! For detailed information, consult the documentation of each module.
 
 // Production-ready Neo N3 SDK - warnings are treated as errors in CI
-#![allow(elided_lifetimes_in_paths, missing_docs, missing_debug_implementations)]
+#![allow(elided_lifetimes_in_paths, missing_debug_implementations)]
 #![warn(unreachable_pub)]
 #![doc(test(no_crate_inject, attr(deny(rust_2018_idioms), allow(dead_code, unused_variables))))]
 

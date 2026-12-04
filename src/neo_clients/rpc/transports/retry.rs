@@ -59,7 +59,9 @@ where
 	T: JsonRpcProvider,
 	T::Error: Sync + Send + 'static + Debug,
 {
+	/// The inner provider.
 	inner: T,
+	/// Number of currently enqueued requests.
 	requests_enqueued: AtomicU32,
 	/// The policy to use to determine whether to retry a request due to rate limiting
 	policy: Box<dyn RetryPolicy<T::Error>>,

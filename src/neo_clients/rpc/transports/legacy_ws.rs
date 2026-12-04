@@ -142,7 +142,9 @@ enum Instruction {
 /// ```
 #[derive(Clone)]
 pub struct Ws {
+	/// Shared, monotonically increasing JSON-RPC request id counter.
 	id: Arc<AtomicU64>,
+	/// Channel used to send instructions to the `WsServer`.
 	instructions: mpsc::UnboundedSender<Instruction>,
 }
 

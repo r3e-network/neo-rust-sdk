@@ -38,19 +38,21 @@ pub(super) const DEFAULT_RECONNECTS: usize = 5;
 /// subscription id allows the subscription to behave consistently across
 /// reconnections
 struct SubscriptionManager {
-	// Active subs indexed by request id
+	/// Active subs indexed by request id.
 	subs: BTreeMap<u64, ActiveSub>,
-	// Maps active server-side IDs to local subscription IDs
+	/// Maps active server-side IDs to local subscription IDs.
 	aliases: HashMap<U256, u64>,
-	// Used to share notification channels with the WsClient(s)
+	/// Used to share notification channels with the WsClient(s).
 	channel_map: SharedChannelMap,
 }
 
 impl SubscriptionManager {
+	/// Creates a new `SubscriptionManager`.
 	fn new(channel_map: SharedChannelMap) -> Self {
 		Self { subs: Default::default(), aliases: Default::default(), channel_map }
 	}
 
+	/// Clears all server-side IDs.
 	fn reset_server_ids(&mut self) {
 		self.aliases.clear();
 		for sub in self.subs.values_mut() {
@@ -58,10 +60,12 @@ impl SubscriptionManager {
 		}
 	}
 
+	/// Returns the number of active subscriptions.
 	fn count(&self) -> usize {
 		self.subs.len()
 	}
 
+	/// Adds an alias mapping a server ID to a local request ID.
 	fn add_alias(&mut self, sub: U256, id: u64) {
 		if let Some(entry) = self.subs.get_mut(&id) {
 			entry.current_server_id = Some(sub);
@@ -69,6 +73,7 @@ impl SubscriptionManager {
 		self.aliases.insert(sub, id);
 	}
 
+	/// Removes an alias mapping for a server ID.
 	fn remove_alias(&mut self, server_id: U256) {
 		if let Some(id) = self.aliases.get(&server_id)
 			&& let Some(sub) = self.subs.get_mut(id)
@@ -78,6 +83,7 @@ impl SubscriptionManager {
 		self.aliases.remove(&server_id);
 	}
 
+	/// Ends a subscription, returning an unsubscribe request if needed.
 	#[tracing::instrument(skip(self))]
 	fn end_subscription(&mut self, id: u64) -> Option<Box<RawValue>> {
 		// Ensure any channel created during subscription establishment is cleaned up, even if
@@ -112,6 +118,7 @@ impl SubscriptionManager {
 		None
 	}
 
+	/// Handles an incoming notification.
 	#[tracing::instrument(skip_all, fields(server_id = ? notification.subscription))]
 	fn handle_notification(&mut self, notification: Notification) {
 		let server_id = notification.subscription;
@@ -146,6 +153,7 @@ impl SubscriptionManager {
 		}
 	}
 
+	/// Handles a successful response, rewriting subscription IDs if needed.
 	fn req_success(&mut self, id: u64, result: Box<RawValue>) -> Box<RawValue> {
 		if let Ok(server_id) = serde_json::from_str::<SubId>(result.get()) {
 			tracing::debug!(id, server_id = %server_id.0, "Registering new sub alias");
@@ -169,14 +177,17 @@ impl SubscriptionManager {
 		}
 	}
 
+	/// Returns true if a subscription with the given ID exists.
 	fn has(&self, id: u64) -> bool {
 		self.subs.contains_key(&id)
 	}
 
+	/// Returns an iterator over all active subscriptions.
 	fn to_reissue(&self) -> impl Iterator<Item = (&u64, &ActiveSub)> {
 		self.subs.iter()
 	}
 
+	/// Services a subscription request.
 	fn service_subscription_request(
 		&mut self,
 		id: u64,
@@ -311,38 +322,42 @@ mod tests {
 /// been dropped (because all instruction channel `UnboundedSender` instances
 /// will have dropped).
 pub(super) struct RequestManager {
-	// Next JSON-RPC Request ID
+	/// Next JSON-RPC Request ID.
 	id: AtomicU64,
-	// How many times we should reconnect the backend before erroring
+	/// How many times we should reconnect the backend before erroring.
 	reconnects: usize,
-	// Subscription manager
+	/// Subscription manager.
 	subs: SubscriptionManager,
-	// Requests for which a response has not been receivedc
+	/// Requests for which a response has not been received.
 	reqs: BTreeMap<u64, InFlight>,
-	// Control of the active WS backend
+	/// Control of the active WS backend.
 	backend: BackendDriver,
-	// The URL and optional auth info for the connection
+	/// The URL and optional auth info for the connection.
 	conn: ConnectionDetails,
 	#[cfg(not(target_arch = "wasm32"))]
-	// An Option wrapping a tungstenite WebsocketConfig. If None, the default config is used.
+	/// An Option wrapping a tungstenite WebsocketConfig. If None, the default config is used.
 	config: Option<WebSocketConfig>,
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Optional request timeout.
 	request_timeout: Option<core::time::Duration>,
-	// Instructions from the user-facing providers
+	/// Instructions from the user-facing providers.
 	instructions: mpsc::UnboundedReceiver<Instruction>,
 }
 
 impl RequestManager {
+	/// Returns the next request ID.
 	fn next_id(&mut self) -> u64 {
 		self.id.fetch_add(1, Ordering::Relaxed)
 	}
 
+	/// Connects to the backend with default reconnect settings.
 	pub(super) async fn connect(
 		conn: ConnectionDetails,
 	) -> Result<(Self, WsClient), WsClientError> {
 		Self::connect_with_reconnects(conn, DEFAULT_RECONNECTS).await
 	}
 
+	/// Internal helper for establishing a backend connection.
 	async fn connect_internal(
 		conn: ConnectionDetails,
 	) -> Result<
@@ -361,6 +376,7 @@ impl RequestManager {
 	}
 
 	#[cfg(target_arch = "wasm32")]
+	/// Connects with a specified number of reconnects (wasm).
 	pub(super) async fn connect_with_reconnects(
 		conn: ConnectionDetails,
 		reconnects: usize,
@@ -383,6 +399,7 @@ impl RequestManager {
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Connects with a specified number of reconnects.
 	pub(super) async fn connect_with_reconnects(
 		conn: ConnectionDetails,
 		reconnects: usize,
@@ -407,6 +424,7 @@ impl RequestManager {
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Connects with a custom websocket config and default reconnects.
 	pub(super) async fn connect_with_config(
 		conn: ConnectionDetails,
 		config: WebSocketConfig,
@@ -415,6 +433,7 @@ impl RequestManager {
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Connects with a custom websocket config and specified reconnects.
 	pub(super) async fn connect_with_config_and_reconnects(
 		conn: ConnectionDetails,
 		config: WebSocketConfig,
@@ -440,11 +459,13 @@ impl RequestManager {
 	}
 
 	#[cfg(target_arch = "wasm32")]
+	/// Reconnects the backend (wasm).
 	async fn reconnect_backend(&mut self) -> Result<(WsBackend, BackendDriver), WsClientError> {
 		WsBackend::connect(self.conn.clone()).await
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Reconnects the backend.
 	async fn reconnect_backend(&mut self) -> Result<(WsBackend, BackendDriver), WsClientError> {
 		if let Some(config) = self.config {
 			WsBackend::connect_with_config(self.conn.clone(), config, false).await
@@ -453,6 +474,7 @@ impl RequestManager {
 		}
 	}
 
+	/// Reconnects the backend and reissues subscriptions and pending requests.
 	async fn reconnect(&mut self) -> Result<(), WsClientError> {
 		if self.reconnects == 0 {
 			return Err(WsClientError::TooManyReconnects);
@@ -514,6 +536,7 @@ impl RequestManager {
 		Ok(())
 	}
 
+	/// Handles a successful response.
 	#[tracing::instrument(skip(self, result))]
 	fn req_success(&mut self, id: u64, result: Box<RawValue>) {
 		// pending fut is missing, this is fine
@@ -529,6 +552,7 @@ impl RequestManager {
 		}
 	}
 
+	/// Handles a failed response.
 	fn req_fail(&mut self, id: u64, error: JsonRpcError) {
 		// pending fut is missing, this is fine
 		if let Some(req) = self.reqs.remove(&id) {
@@ -540,6 +564,7 @@ impl RequestManager {
 		}
 	}
 
+	/// Handles a pubsub item.
 	fn handle(&mut self, item: PubSubItem) {
 		match item {
 			PubSubItem::Success { id, result } => self.req_success(id, result),
@@ -548,6 +573,7 @@ impl RequestManager {
 		}
 	}
 
+	/// Services a request.
 	#[tracing::instrument(skip(self, params, sender))]
 	fn service_request(
 		&mut self,
@@ -583,11 +609,13 @@ impl RequestManager {
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Returns the next request deadline.
 	fn next_request_deadline(&self) -> Option<std::time::Instant> {
 		self.reqs.values().filter_map(|req| req.deadline).min()
 	}
 
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Expires timed-out requests.
 	fn expire_timed_out_requests(&mut self) {
 		let Some(timeout) = self.request_timeout else {
 			return;
@@ -595,7 +623,7 @@ impl RequestManager {
 
 		let now = std::time::Instant::now();
 		let mut expired_ids = Vec::new();
-		for (id, req) in self.reqs.iter() {
+		for (id, req) = self.reqs.iter() {
 			if req.deadline.is_some_and(|d| d <= now) {
 				expired_ids.push(*id);
 			}
@@ -618,6 +646,7 @@ impl RequestManager {
 		}
 	}
 
+	/// Services an instruction.
 	fn service_instruction(&mut self, instruction: Instruction) -> Result<(), WsClientError> {
 		match instruction {
 			Instruction::Request { method, params, sender } => {
@@ -636,6 +665,7 @@ impl RequestManager {
 		Ok(())
 	}
 
+	/// Spawns the request manager event loop.
 	pub(super) fn spawn(mut self) {
 		let fut = async move {
 			let result = loop {

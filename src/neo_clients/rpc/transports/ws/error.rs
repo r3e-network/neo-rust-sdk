@@ -40,10 +40,12 @@ pub enum WsClientError {
 }
 
 impl RpcError for WsClientError {
+	/// Returns the underlying JSON-RPC error, if this is a `JsonRpcError`.
 	fn as_error_response(&self) -> Option<&JsonRpcError> {
 		if let WsClientError::JsonRpcError(err) = self { Some(err) } else { None }
 	}
 
+	/// Returns the underlying serde error, if this is a `JsonError`.
 	fn as_serde_error(&self) -> Option<&serde_json::Error> {
 		match self {
 			WsClientError::JsonError(err) => Some(err),

@@ -184,14 +184,20 @@ mod imp {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Ipc {
+	/// Shared request id counter.
 	id: Arc<AtomicU64>,
+	/// Channel to send transport messages to the IPC server thread.
 	request_tx: mpsc::UnboundedSender<TransportMessage>,
 }
 
+/// Internal transport message sent to the IPC server thread.
 #[derive(Debug)]
 enum TransportMessage {
+	/// A JSON-RPC request awaiting a response.
 	Request { id: u64, request: Box<[u8]>, sender: Pending },
+	/// A subscription request.
 	Subscribe { id: U256, sink: Subscription },
+	/// A request to cancel a subscription.
 	Unsubscribe { id: U256 },
 }
 
@@ -212,6 +218,7 @@ impl Ipc {
 		Ok(Self { id, request_tx })
 	}
 
+	/// Sends a transport message to the IPC server thread.
 	fn send(&self, msg: TransportMessage) -> Result<(), IpcError> {
 		self.request_tx
 			.unbounded_send(msg)

@@ -1,5 +1,4 @@
 #![allow(clippy::type_complexity)]
-#![allow(missing_docs)]
 #![deny(unsafe_code)]
 
 //! # Neo Clients
@@ -139,6 +138,15 @@ fn default_http_provider_client() -> RpcClient<Http> {
 	rpc_client_from_parsed_url(url)
 }
 
+/// Create an RPC client from an endpoint URL string.
+///
+/// Parses `endpoint` as a URL and returns an [`RpcClient`] backed by an HTTP provider.
+///
+/// # Arguments
+/// * `endpoint` - The node endpoint URL (e.g. `http://localhost:10332/`).
+///
+/// # Returns
+/// An [`RpcClient<Http>`] on success, or a [`ProviderError::ParseError`] if the URL is invalid.
 pub fn try_http_provider_from_endpoint(endpoint: &str) -> Result<RpcClient<Http>, ProviderError> {
 	let url = url::Url::parse(endpoint).map_err(|e| {
 		ProviderError::ParseError(format!("Failed to parse endpoint URL '{}': {}", endpoint, e))
@@ -146,12 +154,18 @@ pub fn try_http_provider_from_endpoint(endpoint: &str) -> Result<RpcClient<Http>
 	Ok(rpc_client_from_parsed_url(url))
 }
 
+/// Create an RPC client from the `ENDPOINT` environment variable, falling back to the default seed.
+///
+/// # Returns
+/// An [`RpcClient<Http>`] built from `ENDPOINT` (or `NeoConstants::SEED_1` if unset), or a
+/// [`ProviderError`] if the URL is invalid.
 pub fn try_http_provider_from_env() -> Result<RpcClient<Http>, ProviderError> {
 	let endpoint = std::env::var("ENDPOINT").unwrap_or_else(|_| NeoConstants::SEED_1.to_string());
 	try_http_provider_from_endpoint(&endpoint)
 }
 
 lazy_static! {
+	/// Lazily-initialized default HTTP RPC client built from `ENDPOINT` (or the default seed).
 	pub static ref HTTP_PROVIDER: RpcClient<Http> =
 		try_http_provider_from_env().unwrap_or_else(|err| {
 			tracing::warn!(
@@ -187,12 +201,15 @@ mod test_provider {
 	const TESTNET_ENDPOINTS: &[&str] =
 		&["https://testnet1.neo.coz.io:443", "https://testnet2.neo.coz.io:443"];
 
+	/// Lazy mainnet [`TestProvider`] that rotates through the public mainnet seeds.
 	pub static MAINNET: Lazy<TestProvider> =
 		Lazy::new(|| TestProvider::new(MAINNET_ENDPOINTS, "mainnet"));
 
+	/// Lazy testnet [`TestProvider`] that rotates through the public testnet endpoints.
 	pub static TESTNET: Lazy<TestProvider> =
 		Lazy::new(|| TestProvider::new(TESTNET_ENDPOINTS, "testnet"));
 
+	/// Deprecated test provider that rotates through a list of public endpoints.
 	#[derive(Debug)]
 	pub struct TestProvider {
 		network: String,
@@ -200,10 +217,12 @@ mod test_provider {
 	}
 
 	impl TestProvider {
+		/// Create a new `TestProvider` from a static endpoint list and a network name.
 		pub fn new(endpoints: &'static [&'static str], network: impl Into<String>) -> Self {
 			Self { endpoints: endpoints.iter().cycle().into(), network: network.into() }
 		}
 
+		/// Return the next endpoint URL, rotating through the configured list.
 		pub fn url(&self) -> String {
 			let Self { network, endpoints } = self;
 			let endpoint = endpoints.lock().unwrap_or_else(|e| e.into_inner()).next().copied();
@@ -219,6 +238,7 @@ mod test_provider {
 			}
 		}
 
+		/// Build an HTTP [`RpcClient<Http>`] from the next rotated endpoint.
 		pub fn provider(&self) -> RpcClient<Http> {
 			let url_str = self.url();
 			try_http_provider_from_endpoint(&url_str).unwrap_or_else(|err| {
@@ -231,6 +251,7 @@ mod test_provider {
 			})
 		}
 
+		/// Connect a WebSocket [`RpcClient<Ws>`] using the next rotated endpoint (upgrading the scheme).
 		#[cfg(feature = "ws")]
 		pub async fn ws(&self) -> Result<RpcClient<Ws>, ProviderError> {
 			let url_str = self.url();

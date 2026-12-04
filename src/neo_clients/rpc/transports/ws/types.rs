@@ -1,3 +1,5 @@
+//! Types shared across the WebSocket client and backend.
+
 use std::fmt;
 
 use futures_channel::{mpsc, oneshot};
@@ -25,14 +27,19 @@ impl SubId {
 
 #[derive(Deserialize, Debug, Clone)]
 pub(super) struct Notification {
+	/// The subscription ID this notification is for.
 	pub(super) subscription: U256,
+	/// The notification payload.
 	pub(super) result: Box<RawValue>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) enum PubSubItem {
+	/// A successful request response.
 	Success { id: u64, result: Box<RawValue> },
+	/// An error response for a request.
 	Error { id: u64, error: JsonRpcError },
+	/// An incoming subscription notification.
 	Notification { params: Notification },
 }
 
@@ -174,19 +181,24 @@ impl std::fmt::Display for PubSubItem {
 	}
 }
 
+/// Connection details for establishing a WebSocket connection.
 #[derive(Debug, Clone)]
 pub struct ConnectionDetails {
+	/// The WebSocket URL.
 	pub url: String,
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Optional authorization header.
 	pub auth: Option<Authorization>,
 }
 
 impl ConnectionDetails {
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Creates a new `ConnectionDetails`.
 	pub fn new(url: impl AsRef<str>, auth: Option<Authorization>) -> Self {
 		Self { url: url.as_ref().to_string(), auth }
 	}
 	#[cfg(target_arch = "wasm32")]
+	/// Creates a new `ConnectionDetails`.
 	pub fn new(url: impl AsRef<str>) -> Self {
 		Self { url: url.as_ref().to_string() }
 	}
@@ -206,12 +218,17 @@ where
 	}
 }
 
+/// A request that has been dispatched but for which a response has not yet been received.
 #[derive(Debug)]
 pub(super) struct InFlight {
+	/// The RPC method name.
 	pub method: String,
+	/// The RPC method parameters.
 	pub params: Box<RawValue>,
+	/// Channel through which the response will be sent.
 	pub channel: oneshot::Sender<Response>,
 	#[cfg(not(target_arch = "wasm32"))]
+	/// Optional request deadline.
 	pub deadline: Option<std::time::Instant>,
 }
 
@@ -225,10 +242,14 @@ impl InFlight {
 	}
 }
 
+/// An active subscription.
 #[derive(Debug)]
 pub(super) struct ActiveSub {
+	/// The subscription parameters.
 	pub params: Box<RawValue>,
+	/// Channel through which notifications are sent.
 	pub channel: mpsc::UnboundedSender<Box<RawValue>>,
+	/// The current server-side subscription ID, if established.
 	pub current_server_id: Option<U256>,
 }
 

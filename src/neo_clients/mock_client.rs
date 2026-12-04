@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, str::FromStr};
 
 lazy_static! {
+	/// Predefined test account derived from a fixed private key for use in mocks.
 	pub static ref ACCOUNT1: Account = Account::from_key_pair(
 		KeyPair::from_private_key(
 			&hex::decode("e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3")
@@ -21,6 +22,7 @@ lazy_static! {
 		None
 	)
 	.expect("Failed to create ACCOUNT1");
+	/// Predefined test account derived from a fixed private key for use in mocks.
 	pub static ref ACCOUNT2: Account = Account::from_key_pair(
 		KeyPair::from_private_key(
 			&hex::decode("b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9")
@@ -33,6 +35,10 @@ lazy_static! {
 	.expect("Failed to create ACCOUNT2");
 }
 
+/// In-memory mock RPC client for tests.
+///
+/// Wraps a [`MockProvider`] and exposes helpers to push scripted responses and
+/// build an [`RpcClient`] backed by them.
 pub struct MockClient {
 	provider: MockProvider,
 }
@@ -65,10 +71,12 @@ pub fn node_version_json() -> Value {
 }
 
 impl MockClient {
+	/// Create a new empty `MockClient` backed by a fresh [`MockProvider`].
 	pub async fn new() -> Self {
 		Self { provider: MockProvider::new() }
 	}
 
+	/// Queue a scripted result for `method_name` matching the given `params`.
 	pub async fn mock_response(
 		&mut self,
 		method_name: &str,
@@ -78,6 +86,7 @@ impl MockClient {
 		self.provider.push_result_with_params(method_name.to_string(), params, result);
 	}
 
+	/// Queue a scripted JSON-RPC error to be returned by the mock provider.
 	pub async fn mock_response_error(&mut self, error: serde_json::Value) {
 		let json_error: crate::neo_clients::JsonRpcError =
 			serde_json::from_value(error).unwrap_or(crate::neo_clients::JsonRpcError {
@@ -88,6 +97,7 @@ impl MockClient {
 		self.provider.push_error_any(json_error);
 	}
 
+	/// Queue a scripted result for `method_name` that ignores request parameters.
 	pub async fn mock_response_ignore_param(
 		&mut self,
 		method_name: &str,
@@ -97,6 +107,7 @@ impl MockClient {
 		self
 	}
 
+	/// Queue a response loaded from a fixture file, matching the given `params`.
 	pub async fn mock_response_with_file(
 		&mut self,
 		method_name: &str,
@@ -119,6 +130,7 @@ impl MockClient {
 		self
 	}
 
+	/// Queue a fixture-file response for `method_name` that ignores request parameters.
 	pub async fn mock_response_with_file_ignore_param(
 		&mut self,
 		method_name: &str,
@@ -136,6 +148,7 @@ impl MockClient {
 		self
 	}
 
+	/// Queue an `invokefunction` fixture for `balanceOf` on `account`.
 	pub async fn mock_response_for_balance_of(
 		&mut self,
 		contract_hash: &str,
@@ -163,6 +176,7 @@ impl MockClient {
 		self
 	}
 
+	/// Queue the default set of responses used by the SDK's integration tests.
 	pub async fn mock_default_responses(&mut self) -> &mut Self {
 		self.mock_response_with_file_ignore_param(
 			"invokescript",
@@ -197,6 +211,7 @@ impl MockClient {
 		self
 	}
 
+	/// Queue an `invokescript` response returning `result`.
 	pub async fn mock_invoke_script(&mut self, result: InvocationResult) -> &mut Self {
 		self.mock_response_ignore_param("invokescript", serde_json::to_value(result).unwrap())
 			.await;
@@ -209,6 +224,7 @@ impl MockClient {
 	// 	self
 	// }
 
+	/// Queue a `getblockcount` response for the given `block_count`.
 	pub async fn mock_get_block_count(&mut self, block_count: u32) -> &mut Self {
 		let response = load_jsonrpc_response(&format!("getblockcount_{}.json", block_count)).await;
 		match response {
@@ -224,35 +240,41 @@ impl MockClient {
 	// 	self
 	// }
 
+	/// Queue a `sendrawtransaction` fixture response.
 	pub async fn mock_send_raw_transaction(&mut self, _result: RawTransaction) -> &mut Self {
 		self.mock_response_with_file_ignore_param("sendrawtransaction", "sendrawtransaction.json")
 			.await;
 		self
 	}
 
+	/// Queue a `getversion` response returning `result`.
 	pub async fn mock_get_version(&mut self, result: NeoVersion) -> &mut Self {
 		self.mock_response_ignore_param("getversion", serde_json::to_value(result).unwrap())
 			.await;
 		self
 	}
 
+	/// Queue an `invokefunction` response returning `result`.
 	pub async fn mock_invoke_function(&mut self, result: InvocationResult) -> &mut Self {
 		self.mock_response_ignore_param("invokefunction", serde_json::to_value(result).unwrap())
 			.await;
 		self
 	}
 
+	/// Queue a `getapplicationlog` response returning `result`.
 	pub async fn mock_get_application_log(&mut self, result: Option<ApplicationLog>) -> &mut Self {
 		self.mock_response_ignore_param("getapplicationlog", serde_json::to_value(result).unwrap())
 			.await;
 		self
 	}
 
+	/// No-op mount step retained for API compatibility with file-based mock providers.
 	pub async fn mount_mocks(&mut self) -> &mut Self {
 		// In-memory provider does not require an explicit "mount" step.
 		self
 	}
 
+	/// Build an [`RpcClient`] backed by this mock's provider.
 	pub fn into_client(&self) -> RpcClient<MockProvider> {
 		RpcClient::new(self.provider.clone())
 	}

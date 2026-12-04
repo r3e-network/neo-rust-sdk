@@ -1,5 +1,3 @@
-#![allow(missing_docs)]
-
 use std::fmt::{self, Debug};
 
 use async_trait::async_trait;
@@ -25,9 +23,9 @@ mod error;
 mod types;
 #[derive(Clone)]
 pub struct WsClient {
-	// Used to send instructions to the `RequestManager`
+	/// Used to send instructions to the `RequestManager`
 	instructions: mpsc::UnboundedSender<Instruction>,
-	// Used to receive sub notifications channels with the backend
+	/// Used to receive sub notifications channels with the backend
 	channel_map: SharedChannelMap,
 }
 
