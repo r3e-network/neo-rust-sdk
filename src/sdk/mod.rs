@@ -57,8 +57,8 @@
 //! use neo3::neo_error::unified::NeoErrorKind;
 //!
 //! # #[tokio::main]
-//! # async fn main() {
-//! let neo = Neo::testnet().await.unwrap();
+//! # async fn main() -> Result<(), NeoError> {
+//! let neo = Neo::testnet().await?;
 //! if let Err(err) = neo.get_block_height().await {
 //!     if err.is_retryable() {
 //!         tracing::warn!(kind = ?err.kind(), "transient failure; retrying");
@@ -71,6 +71,7 @@
 //!         _ => {}
 //!     }
 //! }
+//! # Ok(())
 //! # }
 //! ```
 //!
@@ -693,14 +694,16 @@ pub async fn build_and_send_transfer(
 	// adjustment, preserving the builder's existing fee behaviour.
 	let adjustment = resolve_fee_adjustment(client, &script, &signers, &effective_fee_policy).await;
 
-	let mut tb = TransactionBuilder::with_client(client);
-	tb.extend_script(script);
-	tb.set_signers(signers)
+	let tb = TransactionBuilder::with_client(client);
+	let tb = tb.extend_script(script);
+	let tb = tb
+		.set_signers(signers)
 		.map_err(|e| NeoError::transaction("Failed to set signers", e))?;
-	tb.valid_until_block(current_height + 5760)
+	let tb = tb
+		.valid_until_block(current_height + 5760)
 		.map_err(|e| NeoError::transaction("Invalid valid-until-block", e))?;
-	tb.set_additional_system_fee(adjustment.additional_system_fee);
-	tb.set_additional_network_fee(adjustment.additional_network_fee);
+	let tb = tb.set_additional_system_fee(adjustment.additional_system_fee);
+	let tb = tb.set_additional_network_fee(adjustment.additional_network_fee);
 
 	let mut tx = tb
 		.sign()
@@ -1227,11 +1230,13 @@ impl Neo {
 		)
 		.await?;
 
-		let mut tb = TransactionBuilder::with_client(self.client.as_ref());
-		tb.extend_script(sb.to_bytes());
-		tb.set_signers(vec![signer.into()])
+		let tb = TransactionBuilder::with_client(self.client.as_ref());
+		let tb = tb.extend_script(sb.to_bytes());
+		let tb = tb
+			.set_signers(vec![signer.into()])
 			.map_err(|e| NeoError::transaction("Failed to set signer", e))?;
-		tb.valid_until_block(current_height + 2400)
+		let tb = tb
+			.valid_until_block(current_height + 2400)
 			.map_err(|e| NeoError::transaction("Invalid valid-until-block", e))?;
 
 		let mut tx = tb
@@ -1397,14 +1402,16 @@ impl Neo {
 		let adjustment =
 			resolve_fee_adjustment(self.client.as_ref(), &script, &signers, &self.fee_policy).await;
 
-		let mut tb = TransactionBuilder::with_client(self.client.as_ref());
-		tb.extend_script(script);
-		tb.set_signers(signers)
+		let tb = TransactionBuilder::with_client(self.client.as_ref());
+		let tb = tb.extend_script(script);
+		let tb = tb
+			.set_signers(signers)
 			.map_err(|e| NeoError::transaction("Failed to set signer", e))?;
-		tb.valid_until_block(current_height + 2400)
+		let tb = tb
+			.valid_until_block(current_height + 2400)
 			.map_err(|e| NeoError::transaction("Invalid valid-until-block", e))?;
-		tb.set_additional_system_fee(adjustment.additional_system_fee);
-		tb.set_additional_network_fee(adjustment.additional_network_fee);
+		let tb = tb.set_additional_system_fee(adjustment.additional_system_fee);
+		let tb = tb.set_additional_network_fee(adjustment.additional_network_fee);
 
 		let mut tx = tb
 			.sign()

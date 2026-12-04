@@ -534,8 +534,8 @@ impl<P: JsonRpcProvider> APITrait for RpcClient<P> {
 			.push_data(nef_bytes)
 			.sys_call(InteropService::SystemContractCall);
 
-		let mut builder = TransactionBuilder::new();
-		builder.extend_script(script_builder.to_bytes());
+		let builder = TransactionBuilder::new();
+		let builder = builder.extend_script(script_builder.to_bytes());
 
 		// Add signers to the transaction
 		// Note: Signers will be added when the transaction is built
@@ -565,8 +565,8 @@ impl<P: JsonRpcProvider> APITrait for RpcClient<P> {
 			.push_data(contract_hash.to_le_vec())
 			.sys_call(InteropService::SystemContractCall);
 
-		let mut builder = TransactionBuilder::new();
-		builder.extend_script(script_builder.to_bytes());
+		let builder = TransactionBuilder::new();
+		let builder = builder.extend_script(script_builder.to_bytes());
 
 		// Add signers to the transaction
 		// Note: Signers will be added when the transaction is built
@@ -589,8 +589,8 @@ impl<P: JsonRpcProvider> APITrait for RpcClient<P> {
 				ProviderError::ParseError(format!("Failed to create contract call: {}", e))
 			})?;
 
-		let mut builder = TransactionBuilder::new();
-		builder.extend_script(script_builder.to_bytes());
+		let builder = TransactionBuilder::new();
+		let builder = builder.extend_script(script_builder.to_bytes());
 
 		// Add signers to the transaction
 		// Note: Signers will be added when the transaction is built

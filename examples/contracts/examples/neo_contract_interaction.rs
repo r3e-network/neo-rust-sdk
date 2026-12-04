@@ -294,15 +294,15 @@ async fn demonstrate_transaction_building(
 	)?;
 
 	// Build transaction
-	let mut tx_builder = neo3::neo_builder::TransactionBuilder::with_client(client);
+	let tx_builder = neo3::neo_builder::TransactionBuilder::with_client(client);
 	let current_height = client.get_block_count().await?;
 
-	tx_builder.set_script(Some(script_builder.to_bytes()));
-	tx_builder.valid_until_block(current_height + 1000)?;
+	let tx_builder = tx_builder.set_script(Some(script_builder.to_bytes()));
+	let tx_builder = tx_builder.valid_until_block(current_height + 1000)?;
 
 	let sender_script_hash = neo3::neo_types::ScriptHash::from_address(sender)?;
 	let signer = neo3::neo_builder::AccountSigner::called_by_entry_hash160(sender_script_hash)?;
-	tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
+	let _tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
 
 	// Calculate fees
 	let base_fee = 0.001; // Network fee

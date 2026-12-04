@@ -311,7 +311,7 @@ impl HttpProvider {
 	/// let provider = HttpProvider::new("http://localhost:10332")?;
 	///
 	/// // Using a Url
-	/// let url = Url::parse("http://localhost:10332").unwrap();
+	/// let url = Url::parse("http://localhost:10332")?;
 	/// let provider = HttpProvider::new(url)?;
 	/// # Ok::<(), Box<dyn std::error::Error>>(())
 	/// ```
@@ -338,7 +338,7 @@ impl HttpProvider {
 	/// use neo3::neo_clients::{HttpProvider, Authorization};
 	/// use url::Url;
 	///
-	/// let url = Url::parse("http://localhost:10332").unwrap();
+	/// let url = Url::parse("http://localhost:10332")?;
 	/// let provider = HttpProvider::new_with_auth(url, Authorization::basic("admin", "good_password"))?;
 	/// # Ok::<(), Box<dyn std::error::Error>>(())
 	/// ```
@@ -365,9 +365,10 @@ impl HttpProvider {
 	/// use neo3::neo_clients::HttpProvider;
 	/// use url::Url;
 	///
-	/// let url = Url::parse("http://localhost:10332").unwrap();
-	/// let client = reqwest::Client::builder().build().unwrap();
+	/// let url = Url::parse("http://localhost:10332")?;
+	/// let client = reqwest::Client::builder().build()?;
 	/// let provider = HttpProvider::new_with_client(url, client);
+	/// # Ok::<(), Box<dyn std::error::Error>>(())
 	/// ```
 	pub fn new_with_client(url: impl Into<Url>, client: reqwest::Client) -> Self {
 		Self { id: Arc::new(AtomicU64::new(1)), client, url: url.into() }

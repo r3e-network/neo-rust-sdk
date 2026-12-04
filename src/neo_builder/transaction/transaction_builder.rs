@@ -25,16 +25,17 @@
 /// use neo3::neo_clients::{HttpProvider, RpcClient};
 ///
 /// #[tokio::main]
-/// async fn main() {
-///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 ///     let client = RpcClient::new(provider);
-///     let mut tx_builder = TransactionBuilder::with_client(&client);
-///     tx_builder.version(0);
-///     tx_builder.nonce(1).unwrap();
-///     tx_builder.valid_until_block(100).unwrap();
-///     tx_builder.extend_script(vec![0x01, 0x02, 0x03]);
+///     let tx_builder = TransactionBuilder::with_client(&client);
+///     let tx_builder = tx_builder.version(0);
+///     let tx_builder = tx_builder.nonce(1)?;
+///     let tx_builder = tx_builder.valid_until_block(100)?;
+///     let tx_builder = tx_builder.extend_script(vec![0x01, 0x02, 0x03]);
 ///
-///     let unsigned_tx = tx_builder.get_unsigned_tx().await.unwrap();
+///     let unsigned_tx = tx_builder.get_unsigned_tx().await?;
+///     Ok(())
 /// }
 /// ```
 ///
@@ -86,22 +87,21 @@ use crate::neo_clients::public_key_to_script_hash;
 // Import Account from neo_protocol
 use crate::neo_protocol::Account;
 
-#[derive(Getters, Setters, MutGetters, CopyGetters)]
+#[derive(Getters, CopyGetters)]
 pub struct TransactionBuilder<'a, P: JsonRpcProvider + 'static> {
 	pub(crate) client: Option<&'a RpcClient<P>>,
 	version: u8,
 	nonce: u32,
 	valid_until_block: Option<u32>,
-	// setter and getter
 	#[getset(get = "pub")]
 	pub(crate) signers: Vec<Signer>,
-	#[getset(get = "pub", set = "pub")]
+	#[getset(get = "pub")]
 	additional_network_fee: u64,
-	#[getset(get = "pub", set = "pub")]
+	#[getset(get = "pub")]
 	additional_system_fee: u64,
 	#[getset(get = "pub")]
 	attributes: Vec<TransactionAttribute>,
-	#[getset(get = "pub", set = "pub")]
+	#[getset(get = "pub")]
 	script: Option<Bytes>,
 	fee_consumer: Option<Box<dyn Fn(i64, i64) + Send + Sync>>,
 	fee_error: Option<TransactionError>,
@@ -188,6 +188,53 @@ impl<'a, P: JsonRpcProvider + 'static> Default for TransactionBuilder<'a, P> {
 	}
 }
 
+impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
+	/// Sets the script for the transaction.
+	///
+	/// # Arguments
+	///
+	/// * `script` - The script bytes.
+	///
+	/// # Returns
+	///
+	/// The `TransactionBuilder` for method chaining.
+	#[must_use]
+	pub fn set_script(mut self, script: Option<Bytes>) -> Self {
+		self.script = script;
+		self
+	}
+
+	/// Sets the additional network fee.
+	///
+	/// # Arguments
+	///
+	/// * `fee` - The additional network fee in GAS.
+	///
+	/// # Returns
+	///
+	/// The `TransactionBuilder` for method chaining.
+	#[must_use]
+	pub fn set_additional_network_fee(mut self, fee: u64) -> Self {
+		self.additional_network_fee = fee;
+		self
+	}
+
+	/// Sets the additional system fee.
+	///
+	/// # Arguments
+	///
+	/// * `fee` - The additional system fee in GAS.
+	///
+	/// # Returns
+	///
+	/// The `TransactionBuilder` for method chaining.
+	#[must_use]
+	pub fn set_additional_system_fee(mut self, fee: u64) -> Self {
+		self.additional_system_fee = fee;
+		self
+	}
+}
+
 pub static GAS_TOKEN_HASH: Lazy<ScriptHash> = Lazy::new(|| {
 	// Compile-time validated hex string (avoids runtime parsing and panics).
 	ScriptHash::from(hex!("d2a4cff31913016155e38e474a2c06d08be276cf"))
@@ -248,10 +295,14 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_builder::TransactionBuilder;
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
+	/// # Ok(())
+	/// # }
 	/// ```
+	#[must_use]
 	pub fn with_client(client: &'a RpcClient<P>) -> Self {
 		Self {
 			client: Some(client),
@@ -274,7 +325,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// By default, the SDK refuses to build a transaction if `invokescript` returns a fault state.
 	/// This method overrides that behavior for this builder instance.
-	pub fn allow_transmission_on_fault(&mut self) -> &mut Self {
+	#[must_use]
+	pub fn allow_transmission_on_fault(mut self) -> Self {
 		self.allows_transmission_on_fault = Some(true);
 		self
 	}
@@ -282,7 +334,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// Forces the builder to reject `FAULT` results from script invocation.
 	///
 	/// This overrides any global `NEOCONFIG` setting for this builder instance.
-	pub fn disallow_transmission_on_fault(&mut self) -> &mut Self {
+	#[must_use]
+	pub fn disallow_transmission_on_fault(mut self) -> Self {
 		self.allows_transmission_on_fault = Some(false);
 		self
 	}
@@ -300,13 +353,14 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A mutable reference to the `TransactionBuilder` for method chaining.
+	/// The `TransactionBuilder` for method chaining.
+	#[must_use]
 	pub fn add_multi_sig_signature(
-		&mut self,
+		mut self,
 		signer_hash: &H160,
 		public_key: Secp256r1PublicKey,
 		signature: Secp256r1Signature,
-	) -> &mut Self {
+	) -> Self {
 		self.multi_sig_signatures
 			.entry(*signer_hash)
 			.or_default()
@@ -323,12 +377,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A mutable reference to the `TransactionBuilder` for method chaining.
+	/// The `TransactionBuilder` for method chaining.
+	#[must_use]
 	pub fn set_multi_sig_signatures(
-		&mut self,
+		mut self,
 		signer_hash: &H160,
 		signatures: Vec<(Secp256r1PublicKey, Secp256r1Signature)>,
-	) -> &mut Self {
+	) -> Self {
 		self.multi_sig_signatures.insert(*signer_hash, signatures);
 		self
 	}
@@ -341,20 +396,24 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A mutable reference to the `TransactionBuilder` for method chaining.
+	/// The `TransactionBuilder` for method chaining.
 	///
 	/// # Examples
 	///
-	/// ```rust
+	/// ```rust,no_run
 	/// use neo3::neo_builder::TransactionBuilder;
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
-	/// let mut tx_builder = TransactionBuilder::with_client(&client);
-	/// tx_builder.version(0);
+	/// let tx_builder = TransactionBuilder::with_client(&client);
+	/// let tx_builder = tx_builder.version(0);
+	/// # Ok(())
+	/// # }
 	/// ```
-	pub fn version(&mut self, version: u8) -> &mut Self {
+	#[must_use]
+	pub fn version(mut self, version: u8) -> Self {
 		self.version = version;
 		self
 	}
@@ -369,21 +428,25 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing a mutable reference to the `TransactionBuilder` for method chaining,
+	/// A `Result` containing the `TransactionBuilder` for method chaining,
 	/// or a `TransactionError` if the nonce is invalid.
 	///
 	/// # Examples
 	///
-	/// ```rust
+	/// ```rust,no_run
 	/// use neo3::neo_builder::TransactionBuilder;
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
-	/// let mut tx_builder = TransactionBuilder::with_client(&client);
-	/// tx_builder.nonce(1234567890).unwrap();
+	/// let tx_builder = TransactionBuilder::with_client(&client);
+	/// let tx_builder = tx_builder.nonce(1234567890)?;
+	/// # Ok(())
+	/// # }
 	/// ```
-	pub fn nonce(&mut self, nonce: u32) -> Result<&mut Self, TransactionError> {
+	#[must_use]
+	pub fn nonce(mut self, nonce: u32) -> Result<Self, TransactionError> {
 		// u32 can't exceed u32::MAX, so this check is redundant
 		// Keeping the function signature for API compatibility
 		self.nonce = nonce;
@@ -401,7 +464,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing a mutable reference to the `TransactionBuilder` for method chaining,
+	/// A `Result` containing the `TransactionBuilder` for method chaining,
 	/// or a `TransactionError` if the block height is invalid.
 	///
 	/// # Examples
@@ -413,18 +476,19 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     let current_height = client.get_block_count().await?;
 	///     
-	///     let mut tx_builder = TransactionBuilder::with_client(&client);
-	///     tx_builder.valid_until_block(current_height + 5760)?; // Valid for ~1 day
+	///     let tx_builder = TransactionBuilder::with_client(&client);
+	///     let tx_builder = tx_builder.valid_until_block(current_height + 5760)?; // Valid for ~1 day
 	///     
 	///     Ok(())
 	/// }
 	/// ```
-	pub fn valid_until_block(&mut self, block: u32) -> Result<&mut Self, TransactionError> {
+	#[must_use]
+	pub fn valid_until_block(mut self, block: u32) -> Result<Self, TransactionError> {
 		if block == 0 {
 			return Err(TransactionError::InvalidBlock);
 		}
@@ -439,11 +503,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	// 	self
 	// }
 
-	pub fn first_signer(&mut self, sender: &Account) -> Result<&mut Self, TransactionError> {
+	#[must_use]
+	pub fn first_signer(self, sender: &Account) -> Result<Self, TransactionError> {
 		self.first_signer_by_hash(&sender.get_script_hash())
 	}
 
-	pub fn first_signer_by_hash(&mut self, sender: &H160) -> Result<&mut Self, TransactionError> {
+	#[must_use]
+	pub fn first_signer_by_hash(mut self, sender: &H160) -> Result<Self, TransactionError> {
 		if self.signers.iter().any(|s| s.get_scope() == WitnessScope::NONE) {
 			return Err(TransactionError::ScriptFormat("This transaction contains a signer with fee-only witness scope that will cover the fees. Hence, the order of the signers does not affect the payment of the fees.".to_string()));
 		}
@@ -459,7 +525,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		}
 	}
 
-	pub fn extend_script(&mut self, script: Vec<u8>) -> &mut Self {
+	#[must_use]
+	pub fn extend_script(mut self, script: Vec<u8>) -> Self {
 		if let Some(ref mut existing_script) = self.script {
 			existing_script.extend(script);
 		} else {
@@ -500,11 +567,11 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
-	///     let mut tx_builder = TransactionBuilder::with_client(&client);
-	///     tx_builder.version(0)
+	///     let tx_builder = TransactionBuilder::with_client(&client);
+	///     let tx_builder = tx_builder.version(0)
 	///               .nonce(1234567890)?
 	///               .valid_until_block(100)?;
 	///     
@@ -513,7 +580,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///     Ok(())
 	/// }
 	/// ```
-	pub async fn build(&mut self) -> Result<Transaction<'_, P>, TransactionError> {
+	pub async fn build(self) -> Result<Transaction<'a, P>, TransactionError> {
 		self.get_unsigned_tx().await
 	}
 
@@ -541,9 +608,12 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_builder::TransactionBuilder;
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
 	/// let mut tx_builder = TransactionBuilder::with_client(&client);
+	/// # Ok(())
+	/// # }
 	///
 	/// // Validate before building
 	/// match tx_builder.validate() {
@@ -598,9 +668,12 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_builder::TransactionBuilder;
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
+	/// # Ok(())
+	/// # }
 	///
 	/// if tx_builder.is_ready() {
 	///     println!("Ready to build transaction");
@@ -610,7 +683,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		self.validate().is_ok()
 	}
 
-	pub async fn get_unsigned_tx(&mut self) -> Result<Transaction<'_, P>, TransactionError> {
+	pub async fn get_unsigned_tx(mut self) -> Result<Transaction<'a, P>, TransactionError> {
 		// Perform pre-flight validation (checks signers, script, client, etc.)
 		self.validate()?;
 
@@ -1051,7 +1124,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     // Create an account for signing
@@ -1077,14 +1150,14 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///     let script = script_builder.to_bytes();
 	///     
 	///     // Create and configure the transaction
-	///     let mut tx_builder = TransactionBuilder::with_client(&client);
-	///     tx_builder.extend_script(script);
+	///     let tx_builder = TransactionBuilder::with_client(&client);
+	///     let tx_builder = tx_builder.extend_script(script);
 	///     let account_signer = AccountSigner::called_by_entry(&account)?;
-	///     tx_builder.set_signers(vec![account_signer.into()])?;
-	///     tx_builder.valid_until_block(client.get_block_count().await? + 5760)?; // Valid for ~1 day
+	///     let tx_builder = tx_builder.set_signers(vec![account_signer.into()])?;
+	///     let tx_builder = tx_builder.valid_until_block(client.get_block_count().await? + 5760)?; // Valid for ~1 day
 	///
 	///     // Sign the transaction
-	///     let mut signed_tx = tx_builder.sign().await?;
+	///     let signed_tx = tx_builder.sign().await?;
 	///     
 	///     // Send the transaction to the network
 	///     let tx_response = signed_tx.send_tx().await?;
@@ -1093,7 +1166,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///     Ok(())
 	/// }
 	/// ```
-	pub async fn sign(&mut self) -> Result<Transaction<'_, P>, BuilderError> {
+	pub async fn sign(self) -> Result<Transaction<'a, P>, BuilderError> {
 		// Collect multi-sig signatures upfront to avoid borrow conflicts
 		let multi_sig_signatures_snapshot = self.multi_sig_signatures.clone();
 
@@ -1174,25 +1247,29 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing a mutable reference to the `TransactionBuilder` for method chaining,
+	/// A `Result` containing the `TransactionBuilder` for method chaining,
 	/// or a `TransactionError` if there are duplicate signers or if adding the signers would
 	/// exceed the maximum allowed number of attributes.
 	///
 	/// # Examples
 	///
-	/// ```rust
+	/// ```rust,no_run
 	/// use neo3::neo_builder::{TransactionBuilder, Signer, AccountSigner};
 	/// use neo3::neo_protocol::{Account, AccountTrait};
 	///
-	/// let account = Account::create().unwrap();
-	/// let account_signer = AccountSigner::called_by_entry(&account).unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let account = Account::create()?;
+	/// let account_signer = AccountSigner::called_by_entry(&account)?;
 	/// let signer: Signer = account_signer.into();
 	///
 	/// # use neo3::neo_clients::HttpProvider;
-	/// let mut tx_builder: TransactionBuilder<'_, HttpProvider> = TransactionBuilder::default();
-	/// tx_builder.set_signers(vec![signer]).unwrap();
+	/// let tx_builder: TransactionBuilder<'_, HttpProvider> = TransactionBuilder::default();
+	/// let tx_builder = tx_builder.set_signers(vec![signer])?;
+	/// # Ok(())
+	/// # }
 	/// ```
-	pub fn set_signers(&mut self, signers: Vec<Signer>) -> Result<&mut Self, TransactionError> {
+	#[must_use]
+	pub fn set_signers(mut self, signers: Vec<Signer>) -> Result<Self, TransactionError> {
 		if self.contains_duplicate_signers(&signers) {
 			return Err(TransactionError::TransactionConfiguration(
 				"Cannot add multiple signers concerning the same account.".to_string(),
@@ -1217,19 +1294,20 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing a mutable reference to the `TransactionBuilder` for method chaining,
+	/// A `Result` containing the `TransactionBuilder` for method chaining,
 	/// or a `TransactionError` if adding the attributes would exceed the maximum allowed number
 	/// of attributes or if an attribute of the same type already exists.
 	///
 	/// # Examples
 	///
-	/// ```rust
+	/// ```rust,no_run
 	/// use neo3::neo_builder::{TransactionBuilder, TransactionAttribute};
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
+	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	/// let client = RpcClient::new(provider);
-	/// let mut tx_builder = TransactionBuilder::with_client(&client);
+	/// let tx_builder = TransactionBuilder::with_client(&client);
 	///
 	/// // Add a high-priority attribute
 	/// let high_priority_attr = TransactionAttribute::HighPriority;
@@ -1237,12 +1315,15 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// // Add a not-valid-before attribute
 	/// let not_valid_before_attr = TransactionAttribute::not_valid_before(1000);
 	///
-	/// tx_builder.add_attributes(vec![high_priority_attr, not_valid_before_attr]).unwrap();
+	/// let tx_builder = tx_builder.add_attributes(vec![high_priority_attr, not_valid_before_attr])?;
+	/// # Ok(())
+	/// # }
 	/// ```
+	#[must_use]
 	pub fn add_attributes(
-		&mut self,
+		mut self,
 		attributes: Vec<TransactionAttribute>,
-	) -> Result<&mut Self, TransactionError> {
+	) -> Result<Self, TransactionError> {
 		self.check_and_throw_if_max_attributes_exceeded(
 			self.signers.len(),
 			self.attributes.len() + attributes.len(),
@@ -1425,7 +1506,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing a mutable reference to the `TransactionBuilder` for method chaining,
+	/// A `Result` containing the `TransactionBuilder` for method chaining,
 	/// or a `TransactionError` if a fee error handler is already set.
 	///
 	/// # Examples
@@ -1436,13 +1517,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
-	///     let mut tx_builder = TransactionBuilder::with_client(&client);
+	///     let tx_builder = TransactionBuilder::with_client(&client);
 	///     
 	///     // Add a callback for insufficient funds
-	///     tx_builder.do_if_sender_cannot_cover_fees(|required_fee, balance| {
+	///     let tx_builder = tx_builder.do_if_sender_cannot_cover_fees(|required_fee, balance| {
 	///         println!("Insufficient funds: Required {} GAS, but only have {} GAS",
 	///             required_fee as f64 / 100_000_000.0,
 	///             balance as f64 / 100_000_000.0);
@@ -1451,10 +1532,11 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///     Ok(())
 	/// }
 	/// ```
+	#[must_use]
 	pub fn do_if_sender_cannot_cover_fees<F>(
-		&mut self,
+		mut self,
 		consumer: F,
-	) -> Result<&mut Self, TransactionError>
+	) -> Result<Self, TransactionError>
 	where
 		F: FnMut(i64, i64) + Send + Sync + 'static,
 	{
@@ -1478,9 +1560,9 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// - Parameter error: The error to throw
 	/// - Returns: This transaction builder (self)
 	pub fn throw_if_sender_cannot_cover_fees(
-		&mut self,
+		mut self,
 		error: TransactionError,
-	) -> Result<&mut Self, TransactionError> {
+	) -> Result<Self, TransactionError> {
 		if self.fee_consumer.is_some() {
 			return Err(TransactionError::IllegalState(
                 "Cannot handle a supplier for this case, since a consumer will be executed if the sender cannot cover the fees.".to_string(),
@@ -1627,7 +1709,7 @@ mod multisig_tests {
 
 		#[test]
 		fn test_add_multi_sig_signature_and_set_multi_sig_signatures() {
-			let mut builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
+			let builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
 				TransactionBuilder::new();
 
 			let key_pair = KeyPair::generate().unwrap();
@@ -1637,18 +1719,18 @@ mod multisig_tests {
 			let signer_hash = H160::random();
 
 			// Test add_multi_sig_signature
-			builder.add_multi_sig_signature(&signer_hash, key_pair.public_key_ref(), signature.clone());
+			let builder = builder.add_multi_sig_signature(&signer_hash, key_pair.public_key_ref(), signature.clone());
 			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
 
 			// Add another signature
 			let key_pair2 = KeyPair::generate().unwrap();
 			let signature2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
-			builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key_ref(), signature2);
+			let builder = builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key_ref(), signature2);
 			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 2);
 
 			// Test set_multi_sig_signatures (should replace)
 			let new_signatures = vec![(key_pair.public_key_ref(), signature)];
-			builder.set_multi_sig_signatures(&signer_hash, new_signatures);
+			let builder = builder.set_multi_sig_signatures(&signer_hash, new_signatures);
 			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
 		}
-}
+	}

@@ -323,9 +323,8 @@ mod tests {
 		let sponsor = sponsor();
 		let signers = build_sponsored_signers(&sender, &sponsor).expect("sponsored signers");
 
-		let mut builder = TransactionBuilder::with_client(&client);
-		builder.set_script(Some(vec![0x11])); // PUSH1
-		builder
+		let builder = TransactionBuilder::with_client(&client).set_script(Some(vec![0x11])); // PUSH1
+		let builder = builder
 			.set_signers(signers)
 			.expect("signers")
 			.valid_until_block(1000)
@@ -360,9 +359,8 @@ mod tests {
 
 		let signers =
 			build_sponsored_signers(&sender, &sponsor_address_only).expect("sponsored signers");
-		let mut builder = TransactionBuilder::with_client(&client);
-		builder.set_script(Some(vec![0x11]));
-		builder
+		let builder = TransactionBuilder::with_client(&client).set_script(Some(vec![0x11]));
+		let builder = builder
 			.set_signers(signers)
 			.expect("signers")
 			.valid_until_block(1000)

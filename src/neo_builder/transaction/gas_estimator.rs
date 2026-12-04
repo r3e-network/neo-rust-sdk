@@ -296,8 +296,7 @@ mod tests {
 			Arc::new(guard.into_client())
 		};
 
-		let mut builder = TransactionBuilder::with_client(&client);
-		builder.set_script(Some(vec![]));
+		let builder = TransactionBuilder::with_client(&client).set_script(Some(vec![]));
 
 		// Should error because script is empty
 		let result = builder.estimate_gas_realtime().await;
@@ -324,8 +323,7 @@ mod tests {
 			Arc::new(guard.into_client())
 		};
 
-		let mut builder = TransactionBuilder::with_client(&client);
-		builder.set_script(Some(vec![1, 2, 3]));
+		let builder = TransactionBuilder::with_client(&client).set_script(Some(vec![1, 2, 3]));
 
 		// Should succeed with mock returning gas_consumed: "30"
 		let result = builder.estimate_gas_realtime().await;

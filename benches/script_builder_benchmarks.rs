@@ -100,17 +100,17 @@ fn bench_transaction_assembly(c: &mut Criterion) {
 		b.iter_batched(
 			|| (),
 			|_| {
-				let mut builder: TransactionBuilder<HttpProvider> = TransactionBuilder::new();
-				builder.set_script(Some(vec![0x00, 0x01, 0x02]));
+				let builder: TransactionBuilder<HttpProvider> = TransactionBuilder::new();
+				let builder = builder.set_script(Some(vec![0x00, 0x01, 0x02]));
 				let signer: Signer =
 					AccountSigner::called_by_entry_hash160(account.get_script_hash())
 						.unwrap()
 						.into();
-				let _ = builder.set_signers(vec![signer]);
-				builder.nonce(12345).unwrap();
-				builder.set_additional_system_fee(1_000_000);
-				builder.set_additional_network_fee(500_000);
-				builder.valid_until_block(1_000_000).unwrap();
+				let builder = builder.set_signers(vec![signer]).unwrap();
+				let builder = builder.nonce(12345).unwrap();
+				let builder = builder.set_additional_system_fee(1_000_000);
+				let builder = builder.set_additional_network_fee(500_000);
+				let builder = builder.valid_until_block(1_000_000).unwrap();
 				std::hint::black_box(builder);
 			},
 			criterion::BatchSize::SmallInput,

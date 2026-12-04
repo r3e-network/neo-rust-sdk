@@ -1,5 +1,3 @@
-#![allow(missing_docs)]
-
 use std::collections::HashMap;
 
 use crate::{ScryptParamsDef, neo_wallets::NEP6Account};

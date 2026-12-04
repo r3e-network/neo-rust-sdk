@@ -958,7 +958,7 @@ impl Wallet {
 	/// A `Result` containing the signed transaction or a `WalletError`
 	pub async fn sign_transaction<'a, P>(
 		&self,
-		tx_builder: &'a mut TransactionBuilder<'a, P>,
+		tx_builder: TransactionBuilder<'a, P>,
 		account_address: &str,
 		password: &str,
 	) -> Result<Transaction<'a, P>, WalletError>

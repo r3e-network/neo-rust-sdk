@@ -277,8 +277,7 @@ mod tests {
 			Arc::new(mock_provider.into_client())
 		};
 
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(script));
+		let tb = TransactionBuilder::with_client(&client).set_script(Some(script));
 		let response = tb.call_invoke_script().await.unwrap();
 		// println!("Response: {:?}", response); // Add this line for debugging
 
@@ -314,7 +313,7 @@ mod tests {
 			Arc::new(mock_provider.into_client())
 		};
 
-		let mut tb = TransactionBuilder::with_client(&client);
+		let tb = TransactionBuilder::with_client(&client);
 		let result = tb.call_invoke_script().await;
 
 		assert_eq!(result.unwrap_err(), TransactionError::NoScript);
@@ -432,7 +431,7 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
+		let tb = TransactionBuilder::with_client(&client);
 		let script = ScriptBuilder::new()
 			.contract_call(
 				&H160::from_str(TestConstants::NEO_TOKEN_HASH).unwrap(),
@@ -449,7 +448,8 @@ mod tests {
 			)
 			.unwrap()
 			.to_bytes();
-		tb.set_script(Some(script.clone()))
+		let tb = tb
+			.set_script(Some(script.clone()))
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
 			.unwrap();
 
@@ -475,24 +475,26 @@ mod tests {
 	#[tokio::test]
 	async fn test_fail_building_transaction_with_incorrect_nonce() {
 		let client = CLIENT.get_or_init(|| async { MockClient::new().await.into_client() }).await;
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.valid_until_block(1)
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.valid_until_block(1)
 			.unwrap()
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		// Test with 0, which should be valid
-		assert!(tb.nonce(0).is_ok());
+		assert!(tb.clone().nonce(0).is_ok());
 
 		// Test with u32::MAX, which should be valid
-		assert!(tb.nonce(u32::MAX).is_ok());
+		assert!(tb.clone().nonce(u32::MAX).is_ok());
 
 		// Test overflow condition
-		tb.nonce(u32::MAX).unwrap();
-		assert!(tb.nonce(u32::MAX).is_ok());
+		let tb = tb.nonce(u32::MAX).unwrap();
+		assert!(tb.clone().nonce(u32::MAX).is_ok());
 
 		// Reset nonce for next test
-		tb.nonce(0).unwrap();
+		let tb = tb.nonce(0).unwrap();
 
 		// Test with -1 cast to u32, which is actually u32::MAX
 		assert!(tb.nonce((-1i32) as u32).is_ok());
@@ -501,9 +503,11 @@ mod tests {
 	#[tokio::test]
 	async fn test_fail_building_transaction_with_invalid_block_number() {
 		let client = CLIENT.get_or_init(|| async { MockClient::new().await.into_client() }).await;
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		assert!(tb.valid_until_block(-1i32 as u32).is_ok());
 		// assert!(tb.valid_until_block(2u32.pow(32)).is_err());
@@ -512,15 +516,19 @@ mod tests {
 	#[tokio::test]
 	async fn test_override_signer() {
 		let client = CLIENT.get_or_init(|| async { MockClient::new().await.into_client() }).await;
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::global(ACCOUNT1.deref()).unwrap().into()]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![AccountSigner::global(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 		assert_eq!(
 			tb.signers()[0],
 			Signer::AccountSigner(AccountSigner::global(ACCOUNT1.deref()).unwrap())
 		);
 
-		tb.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT2.deref()).unwrap().into()]);
+		let tb = tb
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT2.deref()).unwrap().into()])
+			.unwrap();
 		assert_eq!(
 			tb.signers(),
 			&[AccountSigner::called_by_entry(ACCOUNT2.deref()).unwrap().into()]
@@ -560,13 +568,14 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
+		let tb = TransactionBuilder::with_client(&client);
 		let multi_sig_account = Account::multi_sig_from_public_keys(
 			&mut [ACCOUNT2.get_public_key().unwrap(), ACCOUNT1.get_public_key().unwrap()],
 			1,
 		)
 		.unwrap();
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::HighPriority])
 			.unwrap()
 			.set_signers(vec![AccountSigner::none(&multi_sig_account).unwrap().into()])
@@ -611,8 +620,9 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::HighPriority])
 			.unwrap()
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
@@ -639,11 +649,13 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::HighPriority])
 			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT2.deref()).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(ACCOUNT2.deref()).unwrap().into()])
+			.unwrap();
 
 		assert_eq!(tb.get_unsigned_tx().await, Err(TransactionError::IllegalState("This transaction does not have a committee member as signer. Only committee members can send transactions with high priority.".to_string())));
 	}
@@ -674,9 +686,11 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::HighPriority]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.add_attributes(vec![TransactionAttribute::HighPriority])
+			.unwrap();
 
 		assert_eq!(
 			tb.add_attributes(vec![TransactionAttribute::HighPriority]),
@@ -713,11 +727,13 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::not_valid_before(200)])
 			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		let tx = tb.get_unsigned_tx().await.unwrap();
 		let attribute = tx.attributes().get(0).unwrap();
@@ -754,9 +770,11 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::not_valid_before(200)]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.add_attributes(vec![TransactionAttribute::not_valid_before(200)])
+			.unwrap();
 
 		assert_eq!(
 			tb.add_attributes(vec![TransactionAttribute::not_valid_before(200)]),
@@ -793,13 +811,15 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
 				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
 			))])
 			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		let tx = tb.get_unsigned_tx().await.unwrap();
 		assert_eq!(tx.attributes().len(), 1);
@@ -841,8 +861,9 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
 				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321c",
 			))])
@@ -851,7 +872,8 @@ mod tests {
 				"0x8529cf7301d13cc13d85913b8367700080a6e96db045687b8db720e91e80321d",
 			))])
 			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		let tx = tb.get_unsigned_tx().await.unwrap();
 		assert_eq!(tx.attributes().len(), 2);
@@ -885,8 +907,9 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.add_attributes(vec![TransactionAttribute::Conflicts(conflicts_hash(
 				"fe26f525c17b58f63a4d106fba973ec34cc99bfe2501c9f672cc145b483e398b",
 			))])
@@ -921,7 +944,7 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
+		let tb = TransactionBuilder::with_client(&client);
 		assert_eq!(
 			tb.add_attributes(attrs),
 			Err(TransactionError::TransactionConfiguration(format!(
@@ -938,13 +961,14 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_signers(vec![
-			AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
-			AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
-			AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
-		])
-		.unwrap();
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_signers(vec![
+				AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
+				AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
+				AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
+			])
+			.unwrap();
 		let attrs: Vec<TransactionAttribute> = (0..=NeoConstants::MAX_TRANSACTION_ATTRIBUTES - 3)
 			.map(|_| TransactionAttribute::HighPriority)
 			.collect();
@@ -964,8 +988,10 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.add_attributes(vec![TransactionAttribute::HighPriority]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.add_attributes(vec![TransactionAttribute::HighPriority])
+			.unwrap();
 
 		let signers: Vec<Signer> = (0..NeoConstants::MAX_TRANSACTION_ATTRIBUTES)
 			.map(|_| AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into())
@@ -1008,10 +1034,12 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
+		let tb = TransactionBuilder::with_client(&client);
 		let block_count = 1000;
-		tb.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()]);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap();
 
 		let tx = tb.get_unsigned_tx().await.unwrap();
 		assert_eq!(
@@ -1051,8 +1079,9 @@ mod tests {
 		};
 
 		let script = vec![1, 2, 3];
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(script.clone()))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(script.clone()))
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
 			.unwrap()
 			.valid_until_block(1000)
@@ -1091,8 +1120,9 @@ mod tests {
 		};
 		let account_without_keypair =
 			Account::from_address(ACCOUNT1.get_address().as_str()).unwrap();
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account_without_keypair).unwrap().into()])
 			.unwrap()
 			.valid_until_block(1000)
@@ -1143,9 +1173,11 @@ mod tests {
 			1,
 		)
 		.unwrap();
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::none(&multi_sig_account).unwrap().into()]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![AccountSigner::none(&multi_sig_account).unwrap().into()])
+			.unwrap();
 
 		let result = tb.sign().await;
 		assert!(result.is_err());
@@ -1176,14 +1208,17 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3])).set_signers(vec![
-			ContractSigner::called_by_entry(
-				ACCOUNT1.address_or_scripthash().script_hash(),
-				&*vec![],
-			)
-			.into(),
-		]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![
+				ContractSigner::called_by_entry(
+					ACCOUNT1.address_or_scripthash().script_hash(),
+					&*vec![],
+				)
+				.into(),
+			])
+			.unwrap();
 
 		let result = tb.sign().await;
 		assert!(result.is_err());
@@ -1230,9 +1265,11 @@ mod tests {
 			&ACCOUNT1.clone().verification_script().clone().unwrap(),
 		)
 		.unwrap();
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::none(&account_without_keypair).unwrap().into()]);
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![AccountSigner::none(&account_without_keypair).unwrap().into()])
+			.unwrap();
 
 		let result = tb.sign().await;
 		assert!(result.is_err());
@@ -1266,8 +1303,9 @@ mod tests {
 			let mock_provider = mock_provider.lock().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![
 				AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
 			])
@@ -1319,8 +1357,9 @@ mod tests {
 			.push_data("iamgroot".as_bytes().to_vec())
 			.push_integer(BigInt::from(2))
 			.to_bytes();
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![
 				ContractSigner::global(contract_hash, &params).into(),
 				AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into(),
@@ -1378,8 +1417,9 @@ mod tests {
 
 		let binding = ACCOUNT1.verification_script().clone().unwrap();
 		let expected_verification_script = binding.script();
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(script.clone()))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(script.clone()))
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
 			.unwrap()
 			.valid_until_block(100)
@@ -1429,11 +1469,11 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(script1.clone()));
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb.set_script(Some(script1.clone()));
 		assert_eq!(tb.script().clone().unwrap(), script1);
 
-		tb.extend_script(script2.clone());
+		let tb = tb.extend_script(script2.clone());
 		assert_eq!(tb.script().clone().unwrap(), [script1, script2].concat());
 	}
 
@@ -1505,10 +1545,11 @@ mod tests {
 		let account =
 			Account::from_verification_script(&VerificationScript::from(vec![1, 2, 3])).unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(client.as_ref());
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(client.as_ref());
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::none(&account).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
+			.unwrap();
 
 		assert!(tx_builder.sign().await.is_err());
 	}
@@ -1565,8 +1606,8 @@ mod tests {
 		let tested = Arc::new(std::sync::atomic::AtomicBool::new(false));
 		let tested_clone = tested.clone();
 
-		let mut tx_builder = TransactionBuilder::with_client(client.as_ref());
-		let _ = tx_builder
+		let tx_builder = TransactionBuilder::with_client(client.as_ref());
+		let tx_builder = tx_builder
 			.set_script(Some(script))
 			.set_signers(vec![AccountSigner::called_by_entry(&ACCOUNT1).unwrap().into()])
 			.unwrap()
@@ -1576,7 +1617,8 @@ mod tests {
 				assert_eq!(fee, 1230610 + 9999510);
 				assert_eq!(balance, 1000000);
 				tested_clone.store(true, std::sync::atomic::Ordering::SeqCst);
-			}));
+			}))
+			.unwrap();
 
 		let _ = tx_builder.get_unsigned_tx().await.unwrap();
 		assert!(tested.load(std::sync::atomic::Ordering::SeqCst));
@@ -1590,9 +1632,10 @@ mod tests {
 			mock_provider.mock_default_responses().await.mount_mocks().await;
 			Arc::new(mock_provider.into_client())
 		};
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
-			.throw_if_sender_cannot_cover_fees(TransactionError::IllegalState(Default::default()));
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
+			.throw_if_sender_cannot_cover_fees(TransactionError::IllegalState(Default::default()))
+			.unwrap();
 
 		let result = tx_builder.do_if_sender_cannot_cover_fees(Box::new(|_, _| {}));
 
@@ -1653,8 +1696,8 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		let _ = tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(script))
 			.valid_until_block(2000000)
 			.unwrap()
@@ -1662,7 +1705,8 @@ mod tests {
 			.unwrap()
 			.throw_if_sender_cannot_cover_fees(TransactionError::IllegalState(
 				"test throwIfSenderCannotCoverFees".to_string(),
-			));
+			))
+			.unwrap();
 
 		let result = tx_builder.get_unsigned_tx().await;
 
@@ -1673,8 +1717,10 @@ mod tests {
 	#[tokio::test]
 	async fn test_throw_if_sender_cannot_cover_fees_already_specified_a_consumer() {
 		let client = CLIENT.get_or_init(|| async { MockClient::new().await.into_client() }).await;
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		let _ = tx_builder.do_if_sender_cannot_cover_fees(Box::new(|_, _| {}));
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
+			.do_if_sender_cannot_cover_fees(Box::new(|_, _| {}))
+			.unwrap();
 
 		let result =
 			tx_builder.throw_if_sender_cannot_cover_fees(TransactionError::InsufficientFunds);
@@ -1713,10 +1759,11 @@ mod tests {
 		let account1 =
 			Account::from_wif("L1WMhxazScMhUrdv34JqQb1HFSQmWeN2Kpc1R9JGKwL7CDNP21uR").unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(hex::decode("0c00120c1493ad1572").unwrap()))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 
 		let result = tx_builder.get_unsigned_tx().await;
 
@@ -1751,10 +1798,11 @@ mod tests {
 		let account1 =
 			Account::from_wif("L1WMhxazScMhUrdv34JqQb1HFSQmWeN2Kpc1R9JGKwL7CDNP21uR").unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(hex::decode("0c0e4f7261636c65436f6e7472616374411af77b67").unwrap()))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 
 		let result = tx_builder.get_unsigned_tx().await;
 		assert!(result.is_err());
@@ -1796,10 +1844,11 @@ mod tests {
 		let account1 =
 			Account::from_wif("L1WMhxazScMhUrdv34JqQb1HFSQmWeN2Kpc1R9JGKwL7CDNP21uR").unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 
 		let tx = match tx_builder.get_unsigned_tx().await {
 			Ok(tx) => tx,
@@ -1846,11 +1895,12 @@ mod tests {
 		let account1 =
 			Account::from_wif("L1WMhxazScMhUrdv34JqQb1HFSQmWeN2Kpc1R9JGKwL7CDNP21uR").unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.version(1)
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 
 		let tx = match tx_builder.get_unsigned_tx().await {
 			Ok(tx) => tx,
@@ -1889,10 +1939,11 @@ mod tests {
 
 		let account = Account::create().unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::none(&account).unwrap().into()]);
+			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
+			.unwrap();
 
 		let tx = match tx_builder.get_unsigned_tx().await {
 			Ok(tx) => tx,
@@ -1900,8 +1951,8 @@ mod tests {
 		};
 		assert_eq!(tx.net_fee, 1230610);
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
 			.unwrap()
@@ -1944,8 +1995,8 @@ mod tests {
 
 		let account = Account::create().unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
 			.expect("Failed to set signers in test - this should never fail with valid test data");
@@ -1957,8 +2008,8 @@ mod tests {
 
 		assert_eq!(tx.sys_fee, 984060);
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
 			.unwrap()
@@ -1987,16 +2038,17 @@ mod tests {
 		let s1 = AccountSigner::global(&account1.clone()).unwrap();
 		let s2 = AccountSigner::called_by_entry(&account2.clone()).unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		&tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![s1.clone().into(), s2.clone().into()]);
+			.set_signers(vec![s1.clone().into(), s2.clone().into()])
+			.unwrap();
 		assert_eq!(tx_builder.clone().signers, vec![s1.clone().into(), s2.clone().into()]);
 
-		tx_builder.first_signer(&s2.account).unwrap();
+		let tx_builder = tx_builder.first_signer(&s2.account).unwrap();
 		assert_eq!(tx_builder.clone().signers, vec![s2.clone().into(), s1.clone().into()]);
 
-		&tx_builder.first_signer(&account1).unwrap();
+		let tx_builder = tx_builder.first_signer(&account1).unwrap();
 		assert_eq!(tx_builder.clone().signers, vec![s1.clone().into(), s2.clone().into()]);
 	}
 
@@ -2011,10 +2063,11 @@ mod tests {
 		let s1 = AccountSigner::none(&account1.clone()).unwrap();
 		let s2 = AccountSigner::called_by_entry(&account2.clone()).unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![s1.clone().into(), s2.clone().into()]);
+			.set_signers(vec![s1.clone().into(), s2.clone().into()])
+			.unwrap();
 		assert_eq!(tx_builder.signers, vec![s1.clone().into(), s2.clone().into()]);
 
 		let result = tx_builder.first_signer(&account2);
@@ -2037,8 +2090,11 @@ mod tests {
 
 		let s1 = AccountSigner::global(&account1.clone()).unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder.set_script(Some(vec![1, 2, 3])).set_signers(vec![s1.clone().into()]);
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
+			.set_script(Some(vec![1, 2, 3]))
+			.set_signers(vec![s1.clone().into()])
+			.unwrap();
 		assert_eq!(tx_builder.signers[0], s1.clone().into());
 
 		let result = tx_builder.first_signer(&account2);
@@ -2097,8 +2153,8 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(script))
 			.nonce(0)
 			.unwrap()
@@ -2202,8 +2258,8 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(script))
 			.nonce(0)
 			.unwrap()
@@ -2269,8 +2325,8 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tx_builder = TransactionBuilder::with_client(client.as_ref());
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(client.as_ref());
+		let tx_builder = tx_builder
 			.set_script(Some(script))
 			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
 			.expect("Failed to set signers in test - this should never fail with valid test data");
@@ -2332,10 +2388,11 @@ mod tests {
 			.unwrap()
 			.to_bytes();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(script))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 
 		let tx = tx_builder.sign().await.unwrap();
 
@@ -2385,10 +2442,11 @@ mod tests {
 			)
 			.unwrap()
 			.to_bytes();
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(script))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()]);
+			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+			.unwrap();
 		let mut tx = tx_builder.sign().await.unwrap();
 		let _ = tx.send_tx().await.map_err(TransactionError::from).unwrap();
 		let log = tx.get_application_log(&client.as_ref()).await;
@@ -2420,12 +2478,12 @@ mod tests {
 
 		let account = Account::create().unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
-			.expect("Failed to set signers in test - this should never fail with valid test data");
-		tx_builder.allow_transmission_on_fault();
+			.expect("Failed to set signers in test - this should never fail with valid test data")
+			.allow_transmission_on_fault();
 
 		let result = tx_builder.call_invoke_script().await.unwrap();
 		assert!(result.has_state_fault());
@@ -2464,12 +2522,12 @@ mod tests {
 
 		let account = Account::create().unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
-			.expect("Failed to set signers in test - this should never fail with valid test data");
-		tx_builder.disallow_transmission_on_fault();
+			.expect("Failed to set signers in test - this should never fail with valid test data")
+			.disallow_transmission_on_fault();
 
 		let result = tx_builder.call_invoke_script().await.unwrap();
 		assert!(result.has_state_fault());
@@ -2505,18 +2563,20 @@ mod tests {
 			Arc::new(mock_provider.into_client())
 		};
 
-		let mut tb = TransactionBuilder::with_client(&client);
-		tb.set_script(Some(vec![1, 2, 3]))
+		let tb = TransactionBuilder::with_client(&client);
+		let tb = tb
+			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
 			.unwrap()
 			.valid_until_block(1000)
 			.unwrap();
-		tb.add_attributes(vec![TransactionAttribute::OracleResponse(OracleResponse::new(
-			7,
-			OracleResponseCode::Success,
-			vec![0_u8; u16::MAX as usize + 1],
-		))])
-		.unwrap();
+		let tb = tb
+			.add_attributes(vec![TransactionAttribute::OracleResponse(OracleResponse::new(
+				7,
+				OracleResponseCode::Success,
+				vec![0_u8; u16::MAX as usize + 1],
+			))])
+			.unwrap();
 
 		let result = tb.get_unsigned_tx().await;
 		assert!(matches!(result, Err(TransactionError::TransactionConfiguration(_))));
@@ -2540,8 +2600,8 @@ mod tests {
 		let account2 =
 			Account::from_wif("KysNqEuLb3wmZJ6PsxbA9Bh6ewTybEda4dEiN9X7X48dJPkLWZ5a").unwrap();
 
-		let mut tx_builder = TransactionBuilder::with_client(&client);
-		tx_builder
+		let tx_builder = TransactionBuilder::with_client(&client);
+		let tx_builder = tx_builder
 			.set_script(Some(vec![1, 2, 3]))
 			.set_signers(vec![
 				AccountSigner::called_by_entry(&account1).unwrap().into(),

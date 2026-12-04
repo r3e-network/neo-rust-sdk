@@ -41,12 +41,12 @@ pub trait FungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> {
 		amount: i64,
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<P>, ContractError> {
-		let mut builder = self
+		let builder = self
 			.transfer_from_hash160(&from.address_or_scripthash().script_hash(), to, amount, data)
 			.await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -67,8 +67,8 @@ pub trait FungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> {
 		}
 
 		let transfer_script = self.build_transfer_script(from, to, amount, data).await?;
-		let mut builder = TransactionBuilder::new();
-		builder.set_script(Some(transfer_script));
+		let builder = TransactionBuilder::new();
+		let builder = builder.set_script(Some(transfer_script));
 		Ok(builder)
 	}
 
@@ -100,12 +100,12 @@ pub trait FungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> {
 		amount: i64,
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<P>, ContractError> {
-		let mut builder = self
+		let builder = self
 			.transfer_from_hash160_to_nns(&from.get_script_hash(), to, amount, data)
 			.await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

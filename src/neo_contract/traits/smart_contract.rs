@@ -60,8 +60,8 @@ pub trait SmartContractTrait<'a>: Send + Sync {
 		params: Vec<ContractParameter>,
 	) -> Result<TransactionBuilder<Self::P>, ContractError> {
 		let script = self.build_invoke_function_script(function, params).await?;
-		let mut builder = TransactionBuilder::new();
-		builder.set_script(Some(script));
+		let builder = TransactionBuilder::new();
+		let builder = builder.set_script(Some(script));
 		Ok(builder)
 	}
 

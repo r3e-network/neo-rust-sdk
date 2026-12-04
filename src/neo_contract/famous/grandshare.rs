@@ -96,10 +96,10 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 			ContractParameter::integer(requested_amount.into()),
 		];
 
-		let mut builder = self.invoke_function(Self::SUBMIT_PROPOSAL, params).await?;
+		let builder = self.invoke_function(Self::SUBMIT_PROPOSAL, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -128,10 +128,10 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 			ContractParameter::bool(vote_type),
 		];
 
-		let mut builder = self.invoke_function(Self::VOTE, params).await?;
+		let builder = self.invoke_function(Self::VOTE, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -160,10 +160,10 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 			ContractParameter::integer(amount.into()),
 		];
 
-		let mut builder = self.invoke_function(Self::FUND_PROJECT, params).await?;
+		let builder = self.invoke_function(Self::FUND_PROJECT, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -187,10 +187,10 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![ContractParameter::integer(project_id.into())];
 
-		let mut builder = self.invoke_function(Self::CLAIM_FUNDS, params).await?;
+		let builder = self.invoke_function(Self::CLAIM_FUNDS, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

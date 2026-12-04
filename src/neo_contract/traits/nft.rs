@@ -56,10 +56,10 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 		token_id: Bytes,
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<P>, ContractError> {
-		let mut builder = self.transfer_inner(to, token_id, data).await?;
+		let builder = self.transfer_inner(to, token_id, data).await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -95,10 +95,10 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 
 		let to_hash = ScriptHash::from_address(to)
 			.map_err(|_| ContractError::InvalidAccount("Invalid address".to_string()))?;
-		let mut build = self.transfer_inner(to_hash, token_id, data).await?;
+		let build = self.transfer_inner(to_hash, token_id, data).await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		build
+		let build = build
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -178,12 +178,12 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 		token_id: Bytes,
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<P>, ContractError> {
-		let mut builder = self
+		let builder = self
 			.transfer_divisible_from_hashes(&from.get_script_hash(), to, amount, token_id, data)
 			.await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 		Ok(builder)
@@ -221,7 +221,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 		data: Option<ContractParameter>,
 	) -> Result<TransactionBuilder<P>, ContractError> {
 		let name = NNSName::new(to).map_err(|e| ContractError::InvalidNeoName(e.to_string()))?;
-		let mut builder = self
+		let builder = self
 			.transfer_divisible_from_hashes(
 				&from.get_script_hash(),
 				&self.resolve_nns_text_record(&name).await?,
@@ -232,7 +232,7 @@ pub trait NonFungibleTokenTrait<'a, P: JsonRpcProvider>: TokenTrait<'a, P> + Sen
 			.await?;
 		let signer = AccountSigner::called_by_entry(from)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 		Ok(builder)

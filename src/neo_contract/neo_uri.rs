@@ -164,7 +164,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoURI<'a, P> {
 		let amt = token.to_fractions(amount, decimals as u32)?;
 
 		// Create a new TransactionBuilder
-		let mut tx_builder = TransactionBuilder::new();
+		let tx_builder = TransactionBuilder::new();
 
 		// Build the script for the transfer
 		let script = ScriptBuilder::new()
@@ -183,10 +183,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoURI<'a, P> {
 			.to_bytes();
 
 		// Set up the TransactionBuilder
-		tx_builder.set_script(Some(script));
+		let tx_builder = tx_builder.set_script(Some(script));
 		let signer = AccountSigner::called_by_entry(sender)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		tx_builder
+		let tx_builder = tx_builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

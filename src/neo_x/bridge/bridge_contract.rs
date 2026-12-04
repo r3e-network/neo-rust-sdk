@@ -111,8 +111,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 			ContractParameter::string(destination.to_string()),
 		];
 
-		let mut builder = self.invoke_function(Self::DEPOSIT, params).await?;
-		builder
+		let builder = self.invoke_function(Self::DEPOSIT, params).await?;
+		let builder = builder
 			.set_signers(vec![
 				AccountSigner::called_by_entry(account)
 					.map_err(|e| {
@@ -165,8 +165,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXBridgeContract<'a, P> {
 			ContractParameter::string(destination.to_string()),
 		];
 
-		let mut builder = self.invoke_function(Self::WITHDRAW, params).await?;
-		builder
+		let builder = self.invoke_function(Self::WITHDRAW, params).await?;
+		let builder = builder
 			.set_signers(vec![
 				AccountSigner::called_by_entry(account)
 					.map_err(|e| {

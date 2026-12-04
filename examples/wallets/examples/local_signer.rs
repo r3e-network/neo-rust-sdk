@@ -92,14 +92,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let script = ScriptBuilder::new().contract_call(&neo_token, "symbol", &[], None)?.to_bytes();
 
 	// Build transaction
-	let mut tx_builder = TransactionBuilder::with_client(&client);
-	tx_builder
+	let tx_builder = TransactionBuilder::with_client(&client);
+	let tx_builder = tx_builder
 		.set_script(Some(script))
 		.set_signers(vec![AccountSigner::called_by_entry(&account)?.into()])?
 		.valid_until_block(client.get_block_count().await? + 100)?;
 
 	// Get unsigned transaction
-	let unsigned_tx = tx_builder.get_unsigned_tx().await?;
+	let unsigned_tx = tx_builder.clone().get_unsigned_tx().await?;
 	println!("   📝 Transaction created");
 	println!("   🆔 Nonce: {}", unsigned_tx.nonce());
 	println!("   ⏰ Valid until block: {}", unsigned_tx.valid_until_block());

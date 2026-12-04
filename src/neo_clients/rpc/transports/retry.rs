@@ -43,13 +43,14 @@ pub trait RetryPolicy<E>: Send + Sync + Debug {
 /// use std::time::Duration;
 /// use url::Url;
 ///
-/// async fn demo() {
-///     let http = HttpProvider::new(Url::parse("http://localhost:10332").unwrap()).unwrap();
+/// async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+///     let http = HttpProvider::new(Url::parse("http://localhost:10332")?)?;
 ///     let client = RetryClientBuilder::default()
 ///         .rate_limit_retries(10)
 ///         .timeout_retries(3)
 ///         .initial_backoff(Duration::from_millis(500))
 ///         .build(http, Box::new(HttpRateLimitRetryPolicy::default()));
+///     Ok(())
 /// }
 /// ```
 #[derive(Debug)]
@@ -86,11 +87,12 @@ where
 	/// use std::time::Duration;
 	/// use url::Url;
 	///
-	/// async fn demo() {
-	///     let http = HttpProvider::new(Url::parse("http://localhost:10332").unwrap()).unwrap();
+	/// async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+	///     let http = HttpProvider::new(Url::parse("http://localhost:10332")?)?;
 	///     let backoff_timeout = 3000; // in ms
 	///     let max_retries = 10;
 	///     let client = RetryClient::new(http, Box::new(HttpRateLimitRetryPolicy::default()), max_retries, backoff_timeout);
+	///     Ok(())
 	/// }
 	/// ```
 	pub fn new(

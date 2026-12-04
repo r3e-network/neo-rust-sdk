@@ -401,11 +401,11 @@ pub async fn transfer_token_with_fee(
 		})?;
 
 		// Build a proper transaction
-		let mut tx_builder = neo3::builder::TransactionBuilder::with_client(rpc_client);
+		let tx_builder = neo3::builder::TransactionBuilder::with_client(rpc_client);
 
 		// Set transaction parameters
-		tx_builder.version(0);
-		tx_builder
+		let tx_builder = tx_builder.version(0);
+		let tx_builder = tx_builder
 			.nonce((rand::random::<u32>() % 1000000) as u32)
 			.map_err(|e| CliError::Transaction(format!("Failed to set nonce: {}", e)))?;
 
@@ -414,15 +414,15 @@ pub async fn transfer_token_with_fee(
 			.get_block_count()
 			.await
 			.map_err(|e| CliError::Network(format!("Failed to get block count: {}", e)))?;
-		tx_builder.valid_until_block(block_count + 100).map_err(|e| {
+		let tx_builder = tx_builder.valid_until_block(block_count + 100).map_err(|e| {
 			CliError::Transaction(format!("Failed to set valid until block: {}", e))
 		})?;
 
 		// Set the script
-		tx_builder.set_script(Some(script));
+		let tx_builder = tx_builder.set_script(Some(script));
 
 		// Set signers
-		tx_builder
+		let tx_builder = tx_builder
 			.set_signers(signers)
 			.map_err(|e| CliError::Transaction(format!("Failed to set signers: {}", e)))?;
 

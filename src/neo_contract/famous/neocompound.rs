@@ -91,10 +91,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 		let params =
 			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
-		let mut builder = self.invoke_function(Self::DEPOSIT, params).await?;
+		let builder = self.invoke_function(Self::DEPOSIT, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -121,10 +121,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 		let params =
 			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
-		let mut builder = self.invoke_function(Self::WITHDRAW, params).await?;
+		let builder = self.invoke_function(Self::WITHDRAW, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -148,10 +148,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoCompoundContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![ContractParameter::h160(token)];
 
-		let mut builder = self.invoke_function(Self::COMPOUND, params).await?;
+		let builder = self.invoke_function(Self::COMPOUND, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

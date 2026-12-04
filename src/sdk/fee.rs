@@ -481,11 +481,15 @@ mod tests {
 		let script = vec![1u8, 2, 3];
 
 		// Base system fee without any priority adjustment.
-		let mut base_builder = TransactionBuilder::with_client(client.as_ref());
-		base_builder.extend_script(script.clone());
-		base_builder.set_signers(signers.clone()).unwrap();
-		base_builder.valid_until_block(2_000).unwrap();
-		let base_tx = base_builder.get_unsigned_tx().await.unwrap();
+		let base_tx = TransactionBuilder::with_client(client.as_ref())
+			.extend_script(script.clone())
+			.set_signers(signers.clone())
+			.unwrap()
+			.valid_until_block(2_000)
+			.unwrap()
+			.get_unsigned_tx()
+			.await
+			.unwrap();
 		let base_sys_fee = base_tx.sys_fee;
 		assert_eq!(base_sys_fee, 30);
 
@@ -499,13 +503,17 @@ mod tests {
 		.await;
 		assert_eq!(adjustment.additional_system_fee, 3);
 
-		let mut builder = TransactionBuilder::with_client(client.as_ref());
-		builder.extend_script(script);
-		builder.set_signers(signers).unwrap();
-		builder.valid_until_block(2_000).unwrap();
-		builder.set_additional_system_fee(adjustment.additional_system_fee);
-		builder.set_additional_network_fee(adjustment.additional_network_fee);
-		let tx = builder.get_unsigned_tx().await.unwrap();
+		let tx = TransactionBuilder::with_client(client.as_ref())
+			.extend_script(script)
+			.set_signers(signers)
+			.unwrap()
+			.valid_until_block(2_000)
+			.unwrap()
+			.set_additional_system_fee(adjustment.additional_system_fee)
+			.set_additional_network_fee(adjustment.additional_network_fee)
+			.get_unsigned_tx()
+			.await
+			.unwrap();
 
 		// The dynamic priority fee is layered onto the base estimate.
 		assert_eq!(tx.sys_fee, base_sys_fee + 3);

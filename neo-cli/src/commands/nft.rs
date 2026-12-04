@@ -315,16 +315,16 @@ async fn send_nft_transaction(
 		.await
 		.map_err(|e| CliError::Network(format!("Failed to get block count: {e}")))?;
 
-	let mut tx_builder: TransactionBuilder<'_, HttpProvider> =
+	let tx_builder: TransactionBuilder<'_, HttpProvider> =
 		TransactionBuilder::with_client(rpc_client);
-	tx_builder.version(0);
-	tx_builder
+	let tx_builder = tx_builder.version(0);
+	let tx_builder = tx_builder
 		.nonce(rand::random::<u32>())
 		.map_err(|e| CliError::Transaction(format!("Failed to set nonce: {e}")))?;
-	tx_builder
+	let tx_builder = tx_builder
 		.valid_until_block(block_count + 100)
 		.map_err(|e| CliError::Transaction(format!("Failed to set valid-until block: {e}")))?;
-	tx_builder
+	let tx_builder = tx_builder
 		.set_signers(signers)
 		.map_err(|e| CliError::Transaction(format!("Failed to set signers: {e}")))?;
 
@@ -332,7 +332,7 @@ async fn send_nft_transaction(
 		.contract_call(&contract_hash, method, &params, None)
 		.map_err(|e| CliError::Builder(format!("Failed to build invocation script: {e}")))?
 		.to_bytes();
-	tx_builder.set_script(Some(script));
+	let tx_builder = tx_builder.set_script(Some(script));
 
 	let mut tx = tx_builder
 		.build()

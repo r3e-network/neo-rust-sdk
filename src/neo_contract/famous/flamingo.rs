@@ -101,10 +101,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 			ContractParameter::integer(min_return.into()),
 		];
 
-		let mut builder = self.invoke_function(Self::SWAP, params).await?;
+		let builder = self.invoke_function(Self::SWAP, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -139,10 +139,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 			ContractParameter::integer(amount_b.into()),
 		];
 
-		let mut builder = self.invoke_function(Self::ADD_LIQUIDITY, params).await?;
+		let builder = self.invoke_function(Self::ADD_LIQUIDITY, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -174,10 +174,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 			ContractParameter::integer(liquidity.into()),
 		];
 
-		let mut builder = self.invoke_function(Self::REMOVE_LIQUIDITY, params).await?;
+		let builder = self.invoke_function(Self::REMOVE_LIQUIDITY, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -204,10 +204,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		let params =
 			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
-		let mut builder = self.invoke_function(Self::STAKE, params).await?;
+		let builder = self.invoke_function(Self::STAKE, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -229,10 +229,10 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![];
 
-		let mut builder = self.invoke_function(Self::CLAIM_REWARDS, params).await?;
+		let builder = self.invoke_function(Self::CLAIM_REWARDS, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

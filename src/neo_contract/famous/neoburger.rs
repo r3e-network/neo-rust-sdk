@@ -106,10 +106,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![ContractParameter::integer(amount.into())];
 
-		let mut builder = self.invoke_function(Self::WRAP, params).await?;
+		let builder = self.invoke_function(Self::WRAP, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -133,10 +133,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![ContractParameter::integer(amount.into())];
 
-		let mut builder = self.invoke_function(Self::UNWRAP, params).await?;
+		let builder = self.invoke_function(Self::UNWRAP, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 
@@ -158,10 +158,10 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
 		let params = vec![];
 
-		let mut builder = self.invoke_function(Self::CLAIM_GAS, params).await?;
+		let builder = self.invoke_function(Self::CLAIM_GAS, params).await?;
 		let signer = AccountSigner::called_by_entry(account)
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		builder
+		let builder = builder
 			.set_signers(vec![signer.into()])
 			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
 

@@ -640,10 +640,10 @@ mod tests {
 		let gas_token_hash = TestConstants::GAS_TOKEN_HASH;
 
 		// Create a new TransactionBuilder
-		let mut tx_builder = TransactionBuilder::with_client(&rpc_client);
+		let tx_builder = TransactionBuilder::with_client(&rpc_client);
 
 		// Build the transaction
-		tx_builder
+		let tx_builder = tx_builder
 			.set_script(Some(
 				ScriptBuilder::new()
 					.contract_call(

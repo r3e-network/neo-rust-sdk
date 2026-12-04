@@ -74,10 +74,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   🔑 Expected contract hash: {expected_hash}");
 
 	// 7) (Optional) Build a transaction with signer; not signed/broadcast here
-	let mut builder: neo3::neo_builder::TransactionBuilder<HttpProvider> =
+	let builder: neo3::neo_builder::TransactionBuilder<HttpProvider> =
 		neo3::neo_builder::TransactionBuilder::new();
-	builder.set_script(Some(deploy_script.clone()));
-	builder.set_signers(vec![Signer::AccountSigner(
+	let builder = builder.set_script(Some(deploy_script.clone()));
+	let builder = builder.set_signers(vec![Signer::AccountSigner(
 		neo3::neo_builder::AccountSigner::called_by_entry_hash160(deployer.get_script_hash())?,
 	)])?;
 	let block_height = match client.get_block_count().await {
@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 			0
 		},
 	};
-	builder.valid_until_block(block_height + 1000)?;
+	let _builder = builder.valid_until_block(block_height + 1000)?;
 	println!("   📝 Transaction ready for signing (valid until block {})", block_height + 1000);
 	println!("   💡 Sign and send with your own key when ready.");
 

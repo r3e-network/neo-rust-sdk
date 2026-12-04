@@ -406,7 +406,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	///     // Connect to Neo N3 TestNet
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     // Load your account from WIF or keystore
@@ -514,7 +514,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	///     // Initialize provider and client
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     // Load account and create smart contract deployment transaction
@@ -645,7 +645,7 @@ impl<'a, T: JsonRpcProvider + 'static> Transaction<'a, T> {
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	///     // Setup client connection
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     // Load account for contract interaction

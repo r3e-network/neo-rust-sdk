@@ -344,16 +344,16 @@ async fn deploy_contract(
 		.map_err(|e| CliError::Builder(e.to_string()))?;
 	let signers = vec![Signer::AccountSigner(signer)];
 
-	let mut tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
+	let tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
 		TransactionBuilder::with_client(&rpc_client);
 
 	// Set up the transaction builder with all required parameters
-	tx_builder.version(0);
-	tx_builder
+	let tx_builder = tx_builder.version(0);
+	let tx_builder = tx_builder
 		.nonce((rand::random::<u32>() % 1000000) as u32)
 		.map_err(|e| CliError::from(e))?;
-	tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
-	tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
+	let tx_builder = tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
+	let tx_builder = tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
 
 	// Add the script
 	let method = "deploy".to_string();
@@ -367,7 +367,7 @@ async fn deploy_contract(
 		.map_err(|e| CliError::Builder(e.to_string()))?
 		.to_bytes();
 
-	tx_builder.set_script(Some(script));
+	let tx_builder = tx_builder.set_script(Some(script));
 
 	// Build and sign the transaction (network fee calculated automatically via RPC client)
 	let mut tx = tx_builder
@@ -530,16 +530,16 @@ async fn update_contract(
 		.map_err(|e| CliError::Builder(e.to_string()))?;
 	let signers = vec![Signer::AccountSigner(signer)];
 
-	let mut tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
+	let tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
 		TransactionBuilder::with_client(&rpc_client);
 
 	// Set up the transaction builder with all required parameters
-	tx_builder.version(0);
-	tx_builder
+	let tx_builder = tx_builder.version(0);
+	let tx_builder = tx_builder
 		.nonce((rand::random::<u32>() % 1000000) as u32)
 		.map_err(|e| CliError::from(e))?;
-	tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
-	tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
+	let tx_builder = tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
+	let tx_builder = tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
 
 	// Add the script
 	let method = "update".to_string();
@@ -548,7 +548,7 @@ async fn update_contract(
 		.map_err(|e| CliError::Builder(e.to_string()))?
 		.to_bytes();
 
-	tx_builder.set_script(Some(script));
+	let tx_builder = tx_builder.set_script(Some(script));
 
 	// Build and sign the transaction (network fee calculated automatically via RPC client)
 	let mut tx = tx_builder
@@ -715,16 +715,16 @@ async fn invoke_contract(
 			.map_err(|e| CliError::Builder(e.to_string()))?;
 		let signers = vec![Signer::AccountSigner(signer)];
 
-		let mut tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
+		let tx_builder: TransactionBuilder<'_, neo3::neo_clients::HttpProvider> =
 			TransactionBuilder::with_client(&rpc_client);
 
 		// Set up the transaction builder with all required parameters
-		tx_builder.version(0);
-		tx_builder
+		let tx_builder = tx_builder.version(0);
+		let tx_builder = tx_builder
 			.nonce((rand::random::<u32>() % 1000000) as u32)
 			.map_err(|e| CliError::from(e))?;
-		tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
-		tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
+		let tx_builder = tx_builder.valid_until_block(valid_until_block).map_err(|e| CliError::from(e))?;
+		let tx_builder = tx_builder.set_signers(signers).map_err(|e| CliError::from(e))?;
 
 		// Add the script
 		let script = ScriptBuilder::new()
@@ -732,7 +732,7 @@ async fn invoke_contract(
 			.map_err(|e| CliError::Builder(e.to_string()))?
 			.to_bytes();
 
-		tx_builder.set_script(Some(script));
+		let tx_builder = tx_builder.set_script(Some(script));
 
 		// Build and sign the transaction (network fee calculated automatically via RPC client)
 		let mut tx = tx_builder

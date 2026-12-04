@@ -51,7 +51,7 @@
 //!
 //! async fn contract_examples() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Set up a client connection
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     // Create accounts for testing
@@ -89,7 +89,7 @@
 //!
 //! async fn deploy_contract_example() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Set up a client connection
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
+//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     // Load contract files (NEF and manifest)
