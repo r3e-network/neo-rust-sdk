@@ -32,7 +32,7 @@ pub mod unified;
 /// `Neo3Error::Crypto(_)`, etc. continue to work; the [`unified::NeoError`]
 /// type has a `From<Neo3Error>` impl for seamless interop.
 #[deprecated(
-	since = "5.1.0",
+	since = "6.0.0",
 	note = "use `neo3::prelude::NeoError` instead; `Neo3Error` will be removed in a future major release"
 )]
 #[allow(missing_docs)]
@@ -230,14 +230,14 @@ pub enum SerializationError {
 
 /// Result type alias for Neo3 operations
 #[deprecated(
-	since = "5.1.0",
+	since = "6.0.0",
 	note = "use `Result<T, neo3::prelude::NeoError>` instead"
 )]
 pub type Neo3Result<T> = Result<T, Neo3Error>;
 
 /// Legacy alias for backward compatibility
 #[deprecated(
-	since = "5.1.0",
+	since = "6.0.0",
 	note = "use `neo3::prelude::NeoError` instead; this alias refers to the legacy `Neo3Error`"
 )]
 pub type NeoError = Neo3Error;

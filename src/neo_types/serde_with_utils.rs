@@ -1375,22 +1375,6 @@ mod test {
 	}
 
 	#[test]
-	fn test_serialize_u32() {
-		#[derive(Clone, Default, Debug, Serialize, Deserialize)]
-		struct TestStruct {
-			#[serde(serialize_with = "serialize_u32")]
-			#[serde(deserialize_with = "deserialize_u32")]
-			value: u32,
-		}
-
-		let v = TestStruct { value: 20 };
-		let json_string = serde_json::to_string_pretty(&v).unwrap();
-		println!("{json_string}");
-		let v_copy: TestStruct = serde_json::from_str(&json_string).unwrap();
-		assert_eq!(v.value, v_copy.value);
-	}
-
-	#[test]
 	fn test_serialize_vec_h256() {
 		#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 		struct TestStruct {

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking**: `TransactionBuilder` now uses the consuming builder pattern (AWS SDK for Rust /
+  Go SDK convention). All 17 setters take `mut self -> Self` (or `mut self -> Result<Self, E>`
+  for fallible setters) with `#[must_use]`, replacing the old `&mut self -> &mut Self` pattern.
+  Terminal methods `build()`, `sign()`, and `get_unsigned_tx()` take `self` by value, returning
+  `Transaction<'a, P>` decoupled from the builder's borrow. `Wallet::sign_transaction` now takes
+  the builder by value. Migration: `let b = b.method();` instead of `b.method();`.
+- **Breaking**: `sdk::TxHash` is now `H256` (was `String`), matching `neo_types::TxHash`.
+- `std::sync::RwLock` replaced with `tokio::sync::RwLock` in `TestNode` async contexts.
+- `Box<dyn Fn>` in `TransactionBuilder::fee_consumer` now has `Send + Sync` bounds.
+- Domain error types (`ProviderError`, `ContractError`, `CryptoError`, `NetworkError`,
+  `SerializationError`, `TransactionError`, `WalletError`) added to prelude.
+- `Neo3Error`, `Neo3Result`, and legacy `NeoError` alias deprecated since 6.0.0.
+- Module aliases (`builder`, `providers`, `codec`, etc.) defined once in `lib.rs`, re-exported in prelude.
+- Doc examples: `.unwrap()` → `?` in `Result`-returning `fn main` (~50 conversions).
+- Removed `#![allow(missing_docs)]` from `nep6wallet.rs` and `response_transaction_signer.rs`.
+
 ## [5.0.0] - 2026-12-03
 
 ### Removed

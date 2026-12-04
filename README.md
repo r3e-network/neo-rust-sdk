@@ -15,7 +15,7 @@ A comprehensive Rust SDK for the Neo N3 blockchain platform. NeoRust provides a 
 
 ## 📊 Project Status
 
-- **Version**: 5.0.0 (Neo node v0.23.0 aligned)
+- **Version**: 6.0.0 (Neo node v0.23.0 aligned)
 - **Rust Version**: 1.100.0+ (edition 2024)
 - **Neo Version**: Neo N3 compatible (hardforks through HF_Jackalope, Policy-activated forks supported)
 - **Platform Support**: Linux verified locally; Windows and macOS are intended targets and should be validated in your CI before release
@@ -59,7 +59,7 @@ Add NeoRust to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-neo3 = "5.0.0"
+neo3 = "6.0.0"
 ```
 
 ## Basic Usage
@@ -142,7 +142,7 @@ let client = RpcClient::new(http);
 Requires the `ws` feature:
 
 ```toml
-neo3 = { version = "5.0.0", features = ["ws"] }
+neo3 = { version = "6.0.0", features = ["ws"] }
 ```
 
 ```rust
@@ -255,6 +255,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## v6.0.0 Breaking Changes
+
+v6.0.0 converts `TransactionBuilder` to the consuming builder pattern (AWS SDK for Rust / Go SDK convention) and unifies `TxHash` to the canonical `H256` type.
+
+### TransactionBuilder: consuming builder pattern
+
+All 17 setters now take `mut self -> Self` (or `mut self -> Result<Self, E>` for fallible setters) with `#[must_use]`, replacing the old `&mut self -> &mut Self` pattern. Terminal methods `build()`, `sign()`, and `get_unsigned_tx()` take `self` by value, returning `Transaction<'a, P>` decoupled from the builder's borrow.
+
+```rust
+// v5.0.0 (mutable builder)
+let mut tb = TransactionBuilder::with_client(&client);
+tb.set_script(Some(script));
+tb.set_signers(signers)?.valid_until_block(100)?;
+let tx = tb.sign().await?;
+
+// v6.0.0 (consuming builder)
+let tb = TransactionBuilder::with_client(&client);
+let tb = tb.set_script(Some(script));
+let tb = tb.set_signers(signers)?.valid_until_block(100)?;
+let tx = tb.sign().await?;
+```
+
+`Wallet::sign_transaction` now takes the builder by value.
+
+### Other breaking changes
+
+| v5.0.0 | v6.0.0 |
+|---|---|
+| `sdk::TxHash = String` | `sdk::TxHash = H256` (matches `neo_types::TxHash`) |
+| `Neo3Error` (not deprecated) | `Neo3Error` deprecated since 6.0.0; use `NeoError` |
 
 ## v5.0.0 Breaking Changes
 

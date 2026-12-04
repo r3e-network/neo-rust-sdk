@@ -125,7 +125,7 @@ impl<P: JsonRpcProvider> RpcClient<P> {
 
 	/// Returns the type of node we're connected to, while also caching the value for use
 	/// in other node-specific API calls, such as the get_block_receipts call.
-	pub async fn node_client(&self) -> Result<NeoVersion, ProviderError> {
+	pub async fn get_node_version(&self) -> Result<NeoVersion, ProviderError> {
 		let mut node_client = self._node_client.lock().await;
 
 		if let Some(ref node_client) = *node_client {
@@ -178,7 +178,7 @@ impl<P: JsonRpcProvider> APITrait for RpcClient<P> {
 	async fn network(&self) -> Result<u32, ProviderError> {
 		if NEOCONFIG.lock().map_err(|_| ProviderError::LockError)?.network.is_none() {
 			// Use the cached node version when available to avoid redundant getversion calls.
-			let version = self.node_client().await?;
+			let version = self.get_node_version().await?;
 			let protocol = version.protocol;
 			return Ok(protocol.network);
 		}

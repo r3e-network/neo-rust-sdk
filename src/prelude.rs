@@ -60,6 +60,7 @@ pub use crate::neo_error::unified::NeoError;
 
 // Domain error types — re-exported so users can match on specific failure
 // modes without reaching into internal module paths.
+pub use crate::neo_builder::BuilderError;
 pub use crate::neo_clients::ProviderError;
 pub use crate::neo_error::{
 	ContractError, CryptoError, NetworkError, SerializationError, TransactionError, WalletError,

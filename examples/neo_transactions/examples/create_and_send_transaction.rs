@@ -82,8 +82,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		.map_err(|e| format!("Failed to get block count: {e}"))?;
 
 	// Configure transaction
-	let _tx_builder = tx_builder.set_script(Some(script.clone()));
-	let _tx_builder = _tx_builder.valid_until_block(current_block + 5760)?; // Valid for ~1 day (5760 blocks ≈ 24 hours)
+	let tx_builder = tx_builder.set_script(Some(script.clone()));
+	let tx_builder = tx_builder.valid_until_block(current_block + 5760)?; // Valid for ~1 day (5760 blocks ≈ 24 hours)
 
 	println!("   Transaction configured:");
 	println!("     Valid until block: {}", current_block + 5760);
@@ -165,8 +165,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Create a simple transaction for demonstration
 	let demo_tx_builder = TransactionBuilder::with_client(&client);
-	let _demo_tx_builder = demo_tx_builder.set_script(Some(script.clone()));
-	let _demo_tx_builder = _demo_tx_builder.valid_until_block(current_block + 100)?;
+	let demo_tx_builder = demo_tx_builder.set_script(Some(script.clone()));
+	let demo_tx_builder = demo_tx_builder.valid_until_block(current_block + 100)?;
 
 	println!("   💡 Transaction signing requires:");
 	println!("     • Adding signers with appropriate witness scopes");

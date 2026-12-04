@@ -302,7 +302,7 @@ async fn demonstrate_transaction_building(
 
 	let sender_script_hash = neo3::neo_types::ScriptHash::from_address(sender)?;
 	let signer = neo3::neo_builder::AccountSigner::called_by_entry_hash160(sender_script_hash)?;
-	let _tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
+	let tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
 
 	// Calculate fees
 	let base_fee = 0.001; // Network fee

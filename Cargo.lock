@@ -4221,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "neo-cli"
-version = "5.0.0"
+version = "6.0.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4549,7 +4549,7 @@ dependencies = [
 
 [[package]]
 name = "neo3"
-version = "5.0.0"
+version = "6.0.0"
 dependencies = [
  "aes",
  "alloy",

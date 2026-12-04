@@ -191,7 +191,7 @@ async fn build_transfer_transaction(
 
 	// Set valid until block
 	let current_height = client.get_block_count().await?;
-	let _tx_builder = tx_builder.valid_until_block(current_height + 1000)?; // Valid for ~4 hours
+	let tx_builder = tx_builder.valid_until_block(current_height + 1000)?; // Valid for ~4 hours
 
 	println!("         ✅ Transaction created");
 	println!("         ⏰ Valid until block: {}", current_height + 1000);
@@ -201,7 +201,7 @@ async fn build_transfer_transaction(
 	println!("\n      Step 3: Adding signers");
 	let sender_hash = ScriptHash::from_address(sender)?;
 	let signer = neo3::neo_builder::AccountSigner::called_by_entry_hash160(sender_hash)?;
-	let _tx_builder = _tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
+	let tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
 
 	println!("         ✅ Signer added");
 	println!("         🔐 Witness scope: CalledByEntry");

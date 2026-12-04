@@ -52,7 +52,7 @@ use std::{
 
 use crate::builder::SignerTrait;
 use crate::neo_builder::transaction::gas_estimator::parse_gas_consumed;
-use getset::{CopyGetters, Getters, MutGetters, Setters};
+use getset::{CopyGetters, Getters};
 use hex_literal::hex;
 use once_cell::sync::Lazy;
 use primitive_types::H160;

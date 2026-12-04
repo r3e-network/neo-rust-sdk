@@ -47,7 +47,7 @@
 //!     
 //!     // Configure to return FAULT state for specific transaction
 //!     let tx_hash = H256::from_low_u64_le(12345);
-//!     node.inject_fault(tx_hash, TestNodeError::InsufficientFunds);
+//!     node.inject_fault(tx_hash, TestNodeError::InsufficientFunds).await;
 //!     
 //!     // Subsequent calls will fail with injected error
 //!     match node.get_transaction(tx_hash).await {
@@ -982,7 +982,7 @@ impl TestNode {
 	///     let tx_hash = H256::from_low_u64_le(42);
 	///     
 	///     // Inject insufficient funds error
-	///     node.inject_fault(tx_hash, TestNodeError::InsufficientFunds);
+	///     node.inject_fault(tx_hash, TestNodeError::InsufficientFunds).await;
 	///     
 	///     // Later queries will fail
 	///     let result = node.get_transaction(tx_hash).await;
@@ -1008,11 +1008,11 @@ impl TestNode {
 	/// let node = TestNode::new();
 	///
 	/// // Inject a fault
-	/// node.inject_fault(H256::from_low_u64_le(1), TestNodeError::Timeout);
+	/// node.inject_fault(H256::from_low_u64_le(1), TestNodeError::Timeout).await;
 	///
 	/// // Clear all faults
-	/// node.clear_faults();
-	/// assert_eq!(node.check_fault(&H256::from_low_u64_le(1)), None);
+	/// node.clear_faults().await;
+	/// assert_eq!(node.check_fault(&H256::from_low_u64_le(1).await), None);
 	/// ```
 	pub async fn clear_faults(&self) {
 		self.faults.write().await.clear();
@@ -1038,11 +1038,11 @@ impl TestNode {
 	/// let tx_hash = H256::from_low_u64_le(999);
 	///
 	/// // No fault initially
-	/// assert_eq!(node.check_fault(&tx_hash), None);
+	/// assert_eq!(node.check_fault(&tx_hash).await, None);
 	///
 	/// // After injection
-	/// node.inject_fault(tx_hash, TestNodeError::Timeout);
-	/// assert!(matches!(node.check_fault(&tx_hash), Some(TestNodeError::Timeout)));
+	/// node.inject_fault(tx_hash, TestNodeError::Timeout).await;
+	/// assert!(matches!(node.check_fault(&tx_hash).await, Some(TestNodeError::Timeout)));
 	/// ```
 	pub async fn check_fault(&self, tx_hash: &H256) -> Option<TestNodeError> {
 		self.faults.read().await.get(tx_hash).cloned()
@@ -1328,14 +1328,14 @@ mod tests {
 
 		// When: We inject a fault for a specific transaction
 		let tx_hash = H256::from_low_u64_le(12345);
-		node.inject_fault(tx_hash, TestNodeError::InsufficientFunds);
+		node.inject_fault(tx_hash, TestNodeError::InsufficientFunds).await;
 
 		// Then: Getting that transaction should return the injected error
 		let result = node.get_transaction(tx_hash).await;
 		assert!(matches!(result, Err(TestNodeError::InsufficientFunds)));
 
 		// And: Clearing faults should remove the error
-		node.clear_faults();
+		node.clear_faults().await;
 		let result = node.get_transaction(tx_hash).await;
 		assert!(matches!(result, Err(TestNodeError::UnknownTransaction)));
 	}
@@ -1351,7 +1351,7 @@ mod tests {
 		node.mine_block().await.unwrap();
 
 		// When: Taking a snapshot after setup
-		let snapshot = node.take_snapshot().unwrap();
+		let snapshot = node.take_snapshot().await.unwrap();
 
 		// Verify: Snapshot captures correct height
 		assert_eq!(snapshot.block_height, 1);
@@ -1362,7 +1362,7 @@ mod tests {
 		node.mine_block().await.unwrap();
 
 		// When: Restoring the snapshot
-		node.restore_snapshot(&snapshot).unwrap();
+		node.restore_snapshot(&snapshot).await.unwrap();
 		let restored_height = node.get_block_count().await.unwrap();
 
 		// Then: Should be restored to snapshot height
@@ -1541,7 +1541,7 @@ mod tests {
 		// And: Some account state and faults
 		let account = H160::from_low_u64_le(1);
 		node.set_token_balance(&account, U256::from(5000)).await;
-		node.inject_fault(H256::from_low_u64_le(7), TestNodeError::Timeout);
+		node.inject_fault(H256::from_low_u64_le(7), TestNodeError::Timeout).await;
 
 		// When: Resetting the chain
 		node.reset_chain().await.unwrap();
@@ -1551,7 +1551,7 @@ mod tests {
 		// And: State is cleared
 		assert_eq!(node.get_token_balance(&account).await, None);
 		// And: Faults are cleared
-		assert_eq!(node.check_fault(&H256::from_low_u64_le(7)), None);
+		assert_eq!(node.check_fault(&H256::from_low_u64_le(7)).await, None);
 	}
 
 	#[tokio::test]
@@ -1647,12 +1647,12 @@ mod tests {
 			(H256::from_low_u64_le(4), TestNodeError::ConnectionClosed),
 		];
 		for (hash, err) in &faults {
-			node.inject_fault(*hash, err.clone());
+			node.inject_fault(*hash, err.clone()).await;
 		}
 
 		// Then: Each fault is returned for its transaction
 		for (hash, err) in &faults {
-			assert_eq!(node.check_fault(hash).as_ref(), Some(err));
+			assert_eq!(node.check_fault(hash).await.as_ref(), Some(err));
 			let result = node.get_transaction(*hash).await;
 			assert_eq!(result.err().as_ref(), Some(err));
 		}
@@ -1663,20 +1663,20 @@ mod tests {
 		// Given: A node with a fault injected
 		let node = TestNode::new();
 		let tx = H256::from_low_u64_le(50);
-		node.inject_fault(tx, TestNodeError::Timeout);
-		assert!(matches!(node.check_fault(&tx), Some(TestNodeError::Timeout)));
+		node.inject_fault(tx, TestNodeError::Timeout).await;
+		assert!(matches!(node.check_fault(&tx).await, Some(TestNodeError::Timeout)));
 
 		// When: Overriding the same transaction fault
-		node.inject_fault(tx, TestNodeError::InsufficientFunds);
+		node.inject_fault(tx, TestNodeError::InsufficientFunds).await;
 
 		// Then: The latest fault takes precedence
-		assert!(matches!(node.check_fault(&tx), Some(TestNodeError::InsufficientFunds)));
+		assert!(matches!(node.check_fault(&tx).await, Some(TestNodeError::InsufficientFunds)));
 
 		// When: Clearing faults
-		node.clear_faults();
+		node.clear_faults().await;
 
 		// Then: No fault remains
-		assert_eq!(node.check_fault(&tx), None);
+		assert_eq!(node.check_fault(&tx).await, None);
 	}
 
 	#[tokio::test]
@@ -1694,7 +1694,7 @@ mod tests {
 			witnesses: Vec::new(),
 		};
 		node.add_transaction(valid_tx).await.unwrap();
-		node.inject_fault(H256::from_low_u64_le(200), TestNodeError::InsufficientFunds);
+		node.inject_fault(H256::from_low_u64_le(200), TestNodeError::InsufficientFunds).await;
 
 		// Then: Valid transaction is unaffected
 		let ok = node.get_transaction(H256::from_low_u64_le(100)).await;
@@ -1716,10 +1716,10 @@ mod tests {
 		node.mine_block().await.unwrap();
 		let account = H160::from_low_u64_le(10);
 		node.set_token_balance(&account, U256::from(7777)).await;
-		node.inject_fault(H256::from_low_u64_le(3), TestNodeError::Timeout);
+		node.inject_fault(H256::from_low_u64_le(3), TestNodeError::Timeout).await;
 
 		// When: Taking a snapshot
-		let snapshot = node.take_snapshot().unwrap();
+		let snapshot = node.take_snapshot().await.unwrap();
 		assert_eq!(snapshot.block_height, 2);
 		assert_eq!(snapshot.blocks.len(), 2);
 
@@ -1728,10 +1728,10 @@ mod tests {
 		node.set_token_balance(&account, U256::from(1)).await;
 		let late = H160::from_low_u64_le(11);
 		node.set_token_balance(&late, U256::from(5)).await;
-		node.clear_faults();
+		node.clear_faults().await;
 
 		// When: Restoring the snapshot
-		node.restore_snapshot(&snapshot).unwrap();
+		node.restore_snapshot(&snapshot).await.unwrap();
 
 		// Then: Height, balance, and faults are restored
 		assert_eq!(node.get_block_count().await.unwrap(), 2);
@@ -1739,7 +1739,7 @@ mod tests {
 		// And: state created after the snapshot is gone
 		assert_eq!(node.get_token_balance(&late).await, None);
 		assert!(matches!(
-			node.check_fault(&H256::from_low_u64_le(3)),
+			node.check_fault(&H256::from_low_u64_le(3)).await,
 			Some(TestNodeError::Timeout)
 		));
 	}
@@ -1750,11 +1750,11 @@ mod tests {
 		let node = TestNode::builder().with_initial_height(0).build_with_node();
 		let block0 = node.mine_block().await.unwrap();
 		let block1 = node.mine_block().await.unwrap();
-		let snapshot = node.take_snapshot().unwrap();
+		let snapshot = node.take_snapshot().await.unwrap();
 
 		// When: Resetting and restoring
 		node.reset_chain().await.unwrap();
-		node.restore_snapshot(&snapshot).unwrap();
+		node.restore_snapshot(&snapshot).await.unwrap();
 
 		// Then: Blocks are retrievable by hash after restore
 		let restored0 = node.get_block_by_hash(block0.hash).await.unwrap();
@@ -1785,7 +1785,7 @@ mod tests {
 		}
 
 		// And: Snapshot captures all balances
-		let snapshot = node.take_snapshot().unwrap();
+		let snapshot = node.take_snapshot().await.unwrap();
 		assert_eq!(snapshot.account_balances.len(), 10);
 	}
 
@@ -1937,7 +1937,7 @@ mod tests {
 			.with_initial_height(0)
 			.with_validator_count(4)
 			.build_with_node();
-		node.set_next_primary(2);
+			node.set_next_primary(2).await;
 
 		// When: Mining a block
 		let block = node.mine_block().await.unwrap();
