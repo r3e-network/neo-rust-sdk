@@ -209,7 +209,7 @@ The NeoRust SDK supports various feature flags to enable specific functionality:
 
 - `ledger`: Support for Ledger hardware wallets
 - `yubi`: Support for YubiHSM signing
-- `mock-hsm`: YubiHSM mock backend for tests
+- `mock-hsm`: in-memory `MockYubiWallet` for P-256 tests
 - `ws`: Modern WebSocket transport
 - `sgx` / `no_std`: Experimental specialized build gates
 

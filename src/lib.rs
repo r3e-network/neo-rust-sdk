@@ -92,7 +92,7 @@
 //!
 //! - **init**: Enables initialisation helpers.
 //!
-//! - **yubi** / **mock-hsm**: Enables YubiHSM support, or the YubiHSM mock backend for tests.
+//! - **yubi** / **mock-hsm**: Enables YubiHSM support, or the in-memory `MockYubiWallet` for P-256 tests.
 //!
 //! To enable specific features in your project, modify your `Cargo.toml` as follows:
 //!

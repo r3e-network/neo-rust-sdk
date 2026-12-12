@@ -80,6 +80,8 @@ allow = [
 # Allow 1 or more licenses on a per-crate basis, so that particular licenses
 # aren't accepted for every possible crate as with the normal allow list
 exceptions = [
+    # neo-storage uses xxhash-rust for hashing. Scope the Boost license to this crate.
+    { allow = ["BSL-1.0"], name = "xxhash-rust" },
     # root certificate bundles used by rustls/reqwest
     { allow = ["CDLA-Permissive-2.0"], name = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], name = "webpki-root-certs" },

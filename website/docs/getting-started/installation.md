@@ -50,7 +50,7 @@ neo3 = { version = "3.0.0", features = ["futures", "ledger"] }
 - **`legacy-ws`** — Legacy WebSocket compatibility layer (fallback)
 - **`ipc`** — IPC transport (Unix domain sockets / Windows named pipes)
 - **`mock`** — `MockClient` and in-memory providers for offline tests/CI
-- **`yubi`** / **`mock-hsm`** — YubiHSM support, or the YubiHSM mock backend for tests
+- **`yubi`** / **`mock-hsm`** — YubiHSM support, or the in-memory `MockYubiWallet` for P-256 tests
 - **`sgx`** / **`no_std`** — Experimental Intel SGX / specialized `no_std` build gates; not certified as general embedded or `wasm32-unknown-unknown` support
 
 ## Verify Installation

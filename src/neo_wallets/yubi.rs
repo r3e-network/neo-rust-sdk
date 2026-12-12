@@ -25,8 +25,8 @@ use yubihsm::{Capability, Client, Connector, Credentials, Domain, object, object
 /// Signing is performed on the device; the private key never leaves the HSM.
 #[cfg(feature = "yubi")]
 #[derive(Clone)]
-pub struct YubiHsmSigner {
-	client: yubihsm::Client,
+pub struct YubiHsmSigner<C = Client> {
+	client: C,
 	key_id: object::Id,
 	public_key: p256::PublicKey,
 }
@@ -39,6 +39,17 @@ impl YubiHsmSigner {
 			WalletError::YubiHsmError(format!("Failed to get public key from YubiHSM: {e}"))
 		})?;
 
+		Self::from_public_key(client, key_id, hsm_key)
+	}
+}
+
+#[cfg(feature = "yubi")]
+impl<C> YubiHsmSigner<C> {
+	fn from_public_key(
+		client: C,
+		key_id: object::Id,
+		hsm_key: yubihsm::asymmetric::PublicKey,
+	) -> Result<Self, WalletError> {
 		if hsm_key.algorithm != yubihsm::asymmetric::Algorithm::EcP256 {
 			return Err(WalletError::YubiHsmError(format!(
 				"YubiHSM key {key_id} is not an EcP256 (secp256r1) key"
@@ -72,7 +83,7 @@ impl YubiHsmSigner {
 	}
 
 	/// The underlying YubiHSM client.
-	pub fn client(&self) -> &Client {
+	pub fn client(&self) -> &C {
 		&self.client
 	}
 }
@@ -166,8 +177,11 @@ impl WalletSigner<YubiHsmSigner> {
 }
 
 #[cfg(feature = "yubi")]
-impl From<YubiHsmSigner> for WalletSigner<YubiHsmSigner> {
-	fn from(signer: YubiHsmSigner) -> Self {
+impl<C> From<YubiHsmSigner<C>> for WalletSigner<YubiHsmSigner<C>>
+where
+	YubiHsmSigner<C>: PrehashSigner<Signature>,
+{
+	fn from(signer: YubiHsmSigner<C>) -> Self {
 		let compressed = signer.public_key().to_sec1_point(true);
 		let public_key_bytes = compressed.as_bytes();
 
@@ -188,6 +202,48 @@ impl From<YubiHsmSigner> for WalletSigner<YubiHsmSigner> {
 	}
 }
 
+/// In-memory P-256 device for tests. It provides no hardware isolation.
+#[cfg(feature = "mock-hsm")]
+#[derive(Clone)]
+pub struct MockDevice(p256::ecdsa::SigningKey);
+
+#[cfg(feature = "mock-hsm")]
+impl PrehashSigner<Signature> for YubiHsmSigner<MockDevice> {
+	fn sign_prehash(&self, prehash: &[u8]) -> Result<Signature, signature::Error> {
+		let signature: Signature = self.client.0.sign_prehash(prehash)?;
+		// Match the device's DER response format.
+		Signature::from_der(signature.to_der().as_bytes())
+	}
+}
+
+#[cfg(feature = "mock-hsm")]
+impl WalletSigner<YubiHsmSigner<MockDevice>> {
+	/// Create an in-memory P-256 wallet for tests with a fresh key.
+	pub fn mock_random(id: object::Id) -> Result<Self, WalletError> {
+		use elliptic_curve::Generate;
+		let key = p256::ecdsa::SigningKey::try_generate()
+			.map_err(|e| WalletError::YubiHsmError(format!("Mock key generation failed: {e}")))?;
+		Self::mock_with_signer(id, key)
+	}
+
+	/// Create a deterministic test wallet from a 32-byte P-256 private scalar.
+	/// Only use test keys. The key lives in process memory.
+	pub fn mock_from_key(id: object::Id, key: &[u8; 32]) -> Result<Self, WalletError> {
+		let key = p256::ecdsa::SigningKey::from_slice(key)
+			.map_err(|_| WalletError::YubiHsmError("Invalid mock P-256 key".into()))?;
+		Self::mock_with_signer(id, key)
+	}
+
+	fn mock_with_signer(id: object::Id, key: p256::ecdsa::SigningKey) -> Result<Self, WalletError> {
+		let point = key.verifying_key().to_sec1_point(false);
+		let public = yubihsm::asymmetric::PublicKey {
+			algorithm: yubihsm::asymmetric::Algorithm::EcP256,
+			bytes: point.as_bytes()[1..].to_vec(),
+		};
+		Ok(YubiHsmSigner::from_public_key(MockDevice(key), id, public)?.into())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	#[cfg(feature = "mock-hsm")]
@@ -204,16 +260,9 @@ mod tests {
 		let key = hex::decode("2d8c44dc2dd2f0bea410e342885379192381e82d855b1b112f9b55544f1e0900")
 			.expect("Should be able to decode valid hex");
 
-		let connector = yubihsm::Connector::mockhsm();
-		let wallet = WalletSigner::from_key(
-			connector,
-			Credentials::default(),
-			0,
-			Label::from_bytes(&[]).expect("Empty label should be valid"),
-			Domain::at(1).expect("Domain 1 should be valid"),
-			key,
-		)
-		.expect("Should be able to create wallet from key");
+		let wallet = crate::neo_wallets::MockYubiWallet::mock_from_key(7, &key.try_into().unwrap())
+			.expect("Should be able to create wallet from key");
+		assert_eq!(wallet.signer().key_id(), 7);
 
 		let msg = "Some data";
 		let sig = wallet
@@ -237,15 +286,9 @@ mod tests {
 	#[cfg(feature = "mock-hsm")]
 	#[tokio::test]
 	async fn new_key() {
-		let connector = yubihsm::Connector::mockhsm();
-		let wallet = WalletSigner::<YubiHsmSigner>::new(
-			connector,
-			Credentials::default(),
-			0,
-			Label::from_bytes(&[]).expect("Empty label should be valid"),
-			Domain::at(1).expect("Domain 1 should be valid"),
-		)
-		.expect("Should be able to create new wallet");
+		let wallet = crate::neo_wallets::MockYubiWallet::mock_random(42)
+			.expect("Should be able to create new wallet");
+		assert_eq!(wallet.signer().key_id(), 42);
 
 		let msg = "Some data";
 		let sig = wallet
@@ -258,6 +301,19 @@ mod tests {
 			.expect("Should be able to create verifying key from public key");
 
 		assert!(verify_key.verify(msg.as_bytes(), &sig).is_ok());
+	}
+
+	#[cfg(feature = "mock-hsm")]
+	#[test]
+	fn rejects_invalid_test_keys_and_device_responses() {
+		assert!(crate::neo_wallets::MockYubiWallet::mock_from_key(1, &[0; 32]).is_err());
+		let mut key = yubihsm::asymmetric::PublicKey {
+			algorithm: yubihsm::asymmetric::Algorithm::EcP256,
+			bytes: vec![0; 63],
+		};
+		assert!(YubiHsmSigner::from_public_key((), 1, key.clone()).is_err());
+		key.algorithm = yubihsm::asymmetric::Algorithm::EcP384;
+		assert!(YubiHsmSigner::from_public_key((), 1, key).is_err());
 	}
 
 	// Non-mock tests can be added here for production hardware testing

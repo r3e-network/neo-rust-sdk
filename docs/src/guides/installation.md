@@ -1,6 +1,6 @@
 # Installation Guide
 
-## Build the 7.0.0 source tree
+## Build the 7.0.1 source tree
 
 Use Rust 1.100.0 or newer with Cargo. From the repository root, run `cargo test --locked -p neo3 --lib`.
 
@@ -31,7 +31,7 @@ neo3 = { path = "../neo-rust-sdk", features = ["ws", "ipc"] }
 | `ipc` | Unix sockets or Windows named pipes |
 | `mock` | In-memory provider for offline RPC tests |
 | `ledger`, `yubi` | Optional hardware integrations |
-| `mock-hsm` | YubiHSM test backend |
+| `mock-hsm` | In-memory P-256 tests with `MockYubiWallet` |
 | `futures` | Re-export the `futures` crate |
 
 ## Verify installation offline

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.1] - 2026-12-13
+
+The 7.0.0 tag did not reach crates.io. This release includes HTTP batch reads,
+block verification, offline multisig signing, exact token amounts, NeoNS queries
+and resumable event pages. See the [feature checklist](https://github.com/r3e-network/neo-rust-sdk/blob/v7.0.1/README.md#features)
+and [6.x migration guide](https://github.com/r3e-network/neo-rust-sdk/blob/v7.0.1/README.md#upgrading-from-6x).
+
+### Fixed
+
+- Require `serde_json` 1.0.157 or later and update the lockfile to `curve25519-dalek` 5.1.0.
+- Replace the optional upstream emulator that pulled in `curve25519-dalek` 4.x.
+  With `mock-hsm`, use `neo3::neo_wallets::MockYubiWallet::mock_from_key` or
+  `mock_random` for P-256 signing tests. The mock does not emulate USB, HTTP,
+  sessions or permissions. Hardware wallets still use `YubiWallet` with `yubi`.
+- Recognize the Boost Software License for `xxhash-rust` in the dependency policy.
+
 ## [7.0.0] - 2026-12-13
 
 ### Upgrading from 6.x

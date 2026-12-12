@@ -16,7 +16,7 @@ and sign transactions, work with tokens and contracts, and follow on-chain event
 
 ## Project status
 
-**7.0.0** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.23.0
+**7.0.1** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.23.0
 
 Start with the [quick start](#quick-start) or [upgrade from 6.x](#upgrading-from-6x).
 See the [changelog](CHANGELOG.md) for individual API changes and fixes.
@@ -24,6 +24,10 @@ For stable Rust, read the [VM build workaround](KNOWN_ISSUES.md#neo-vm-on-stable
 before building outside this checkout.
 
 ## Features
+
+### New in 7.0.1
+
+- [x] **P-256 wallet tests** - Use [`MockYubiWallet`](https://github.com/r3e-network/neo-rust-sdk/blob/v7.0.1/docs/guides/build-configuration.md#yubihsm-configuration) with `mock-hsm` to sign in memory. The `yubi` feature keeps the hardware interface.
 
 ### New in 7.0.0
 
@@ -53,7 +57,7 @@ before building outside this checkout.
 
 ### Future work
 
-Unchecked items are outside the 7.0.0 release. No delivery dates are assigned.
+Unchecked items are outside the 7.0.1 release. No delivery dates are assigned.
 
 - [ ] Support JSON-RPC batches on WebSocket and IPC transports. The current batch API uses HTTP.
 - [ ] Automatically replay missed events after a WebSocket reconnect. Today, use the reported gap and replay the affected block range.
@@ -66,7 +70,7 @@ Unchecked items are outside the 7.0.0 release. No delivery dates are assigned.
 
 ## Quick Start
 
-For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.0.0 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
+For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.0.1 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
@@ -287,7 +291,7 @@ Pass the provider to `neo3::neo_clients::RpcClient::new(provider)`. For offline 
 - `legacy-ws`: legacy WebSocket compatibility layer (fallback)
 - `mock`: enable `MockClient` and in-memory mocking helpers
 - `ledger`, `yubi`: opt into hardware wallet support; feature gates compile, but real devices must be tested before production use
-- `mock-hsm`: enables the YubiHSM mock backend for tests
+- `mock-hsm`: adds the in-memory `MockYubiWallet` for P-256 tests
 
 ### WebSocket events
 

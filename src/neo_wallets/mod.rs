@@ -93,7 +93,10 @@ pub type LocalWallet = WalletSigner<Account>;
 #[cfg(feature = "yubi")]
 pub type YubiWallet = WalletSigner<yubi::YubiHsmSigner>;
 
-// #[cfg(all(feature = "yubihsm", not(target_arch = "wasm32")))]
+/// In-memory P-256 wallet for tests. No USB device or HTTP connector is used.
+#[cfg(feature = "mock-hsm")]
+pub type MockYubiWallet = WalletSigner<yubi::YubiHsmSigner<yubi::MockDevice>>;
+
 mod yubi;
 
 mod bip39_account;
