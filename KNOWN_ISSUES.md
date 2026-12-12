@@ -1,5 +1,17 @@
 # Known Issues
 
+## neo-vm on stable Rust
+
+The locked `neo-vm 0.23.0` crate declares `#![feature(never_type)]`. Rust 1.100 stabilizes that type but rejects the feature attribute on stable with E0554. The workspace sets `RUSTC_BOOTSTRAP=neo_vm` in `.cargo/config.toml` for that crate only. This is a temporary compiler exception. It allows unstable features in that dependency. Existing environment values take precedence.
+
+Cargo does not inherit a dependency's workspace configuration. For a separate application that resolves this version, use a compatible nightly toolchain or set the exception for a single build in the application directory.
+
+```sh
+RUSTC_BOOTSTRAP=neo_vm cargo check
+```
+
+Remove the exception when the resolved VM release drops the feature attribute. Verify with `RUSTC_BOOTSTRAP=-1 cargo check --locked -p neo3` before claiming stable support without the exception.
+
 ## Documentation Tests
 
 Most documentation examples compile under `cargo test -p neo3`. Remaining `ignore`/`no_run` blocks are intentional for examples that require external resources (live RPC endpoints, hardware wallets, etc.).

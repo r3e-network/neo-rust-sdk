@@ -80,8 +80,13 @@ impl InteropService {
 	/// and the VM agree on a single source of truth; the value is the first
 	/// four SHA-256 digest bytes in little-endian order, matching C#
 	/// `InteropService.ComputeHash` and the known-hash table used by the VM.
+	pub fn hash_bytes(&self) -> [u8; 4] {
+		neo3_vm::interop_hash(&self.to_string()).to_le_bytes()
+	}
+
+	/// Hexadecimal spelling of the four syscall bytes.
 	pub fn hash(&self) -> String {
-		hex::encode(neo3_vm::interop_hash(&self.to_string()).to_le_bytes())
+		hex::encode(self.hash_bytes())
 	}
 
 	pub fn from_hash(hash: String) -> Option<InteropService> {

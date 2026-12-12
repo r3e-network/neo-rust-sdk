@@ -140,6 +140,18 @@ cargo test -- --nocapture
 
 ```
 
+### Test the packaged SDK
+
+Run `python scripts/test_packaged_sdk.py` with Python 3.12 or newer. This
+creates a local `.crate` archive, compares its default unit and integration
+test names with the checkout, then runs those tests from the unpacked
+archive. It uses a separate build cache under `target/packaged-sdk` and
+does not publish anything. The first run compiles dependencies from scratch.
+
+Use `--allow-dirty` to check uncommitted changes. Add `--offline` if the
+dependencies are already cached. Run `cargo test -p neo3 --doc` separately
+for documentation examples.
+
 ### Documentation
 
 - Document all public APIs

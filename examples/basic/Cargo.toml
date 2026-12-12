@@ -8,8 +8,13 @@ description = "Basic Neo N3 examples for beginners"
 [dependencies]
 neo3 = { path = "../../", features = ["default"] }
 tokio = { version = "1.50", features = ["full"] }
+time = { version = "0.3.55", features = ["formatting"] }
 colored = "3.1"
 hex = "0.4"
+
+[dev-dependencies]
+neo3 = { path = "../../", features = ["mock"] }
+serde_json = "1"
 
 [[example]]
 name = "01_connect_to_network"
@@ -26,6 +31,10 @@ path = "03_check_balance.rs"
 [[example]]
 name = "04_send_transaction"
 path = "04_send_transaction.rs"
+
+[[example]]
+name = "05_track_transaction"
+path = "05_track_transaction.rs"
 
 [[example]]
 name = "nep91_basic"

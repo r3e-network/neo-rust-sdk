@@ -145,6 +145,10 @@ pub enum NetworkError {
 	#[error("Request timeout")]
 	Timeout,
 
+	/// The connection pool was explicitly closed and cannot accept requests.
+	#[error("Connection pool is closed")]
+	PoolClosed,
+
 	#[error("Invalid response: {0}")]
 	InvalidResponse(String),
 
@@ -159,6 +163,28 @@ pub enum NetworkError {
 
 	#[error("HTTP error: {0}")]
 	Http(#[from] reqwest::Error),
+
+	/// Preserves the provider code, retry hint and source for pooled RPC calls.
+	#[error(transparent)]
+	Provider(Box<crate::neo_clients::ProviderError>),
+}
+
+impl NetworkError {
+	/// Whether repeating the same request after backoff may succeed.
+	pub fn is_retryable(&self) -> bool {
+		match self {
+			Self::Timeout
+			| Self::ConnectionFailed(_)
+			| Self::NetworkUnreachable(_)
+			| Self::RateLimitExceeded => true,
+			Self::Http(error) => crate::neo_clients::is_retryable_http_error(error),
+			Self::Provider(error) => error.is_retryable(),
+			Self::RpcError { code, message } => {
+				crate::neo_clients::JsonRpcError::is_retryable_rpc(i64::from(*code), message)
+			},
+			Self::InvalidResponse(_) | Self::PoolClosed => false,
+		}
+	}
 }
 
 /// Legacy transaction error subset of [`Neo3Error`]. See [`unified::NeoError`] for the modern API.
@@ -229,10 +255,8 @@ pub enum SerializationError {
 }
 
 /// Result type alias for Neo3 operations
-#[deprecated(
-	since = "6.0.0",
-	note = "use `Result<T, neo3::prelude::NeoError>` instead"
-)]
+#[deprecated(since = "6.0.0", note = "use `Result<T, neo3::prelude::NeoError>` instead")]
+#[allow(deprecated)]
 pub type Neo3Result<T> = Result<T, Neo3Error>;
 
 /// Legacy alias for backward compatibility
@@ -240,6 +264,7 @@ pub type Neo3Result<T> = Result<T, Neo3Error>;
 	since = "6.0.0",
 	note = "use `neo3::prelude::NeoError` instead; this alias refers to the legacy `Neo3Error`"
 )]
+#[allow(deprecated)]
 pub type NeoError = Neo3Error;
 
 // Additional From implementations for common error types
@@ -290,12 +315,12 @@ where
 #[macro_export]
 macro_rules! neo3_error {
     ($msg:expr) => {
-        Neo3Error::Generic {
+        $crate::neo_error::Neo3Error::Generic {
             message: $msg.to_string(),
         }
     };
     ($fmt:expr, $($arg:tt)*) => {
-        Neo3Error::Generic {
+        $crate::neo_error::Neo3Error::Generic {
             message: format!($fmt, $($arg)*),
         }
     };
@@ -306,17 +331,18 @@ macro_rules! neo3_error {
 macro_rules! ensure {
     ($cond:expr, $msg:expr) => {
         if !$cond {
-            return Err(neo3_error!($msg));
+            return Err($crate::neo3_error!($msg));
         }
     };
     ($cond:expr, $fmt:expr, $($arg:tt)*) => {
         if !$cond {
-            return Err(neo3_error!($fmt, $($arg)*));
+            return Err($crate::neo3_error!($fmt, $($arg)*));
         }
     };
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
 	use super::*;
 

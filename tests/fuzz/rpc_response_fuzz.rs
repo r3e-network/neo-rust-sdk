@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use serde_json::json;
 
 /// Test deserializing invocation results with real InvocationResult type
-/// Exercises actual RPC client response handling via invokefunction/invokeinvokscript
+/// Covers saved invokefunction and invokescript response bodies.
 #[test]
 fn test_invocation_result_deserialization_edge_cases() {
 	let valid_cases = vec![
@@ -65,6 +65,60 @@ fn test_invocation_result_deserialization_edge_cases() {
 	for json_val in valid_cases {
 		let result: Result<InvocationResult, _> = serde_json::from_value(json_val);
 		assert!(result.is_ok(), "Should deserialize valid invocation results");
+	}
+}
+
+proptest! {
+	#[test]
+	fn iterator_metadata_stays_with_its_stack_item(
+		prefix in prop::collection::vec(any::<i64>(), 0..8),
+		values in prop::collection::vec(any::<i64>(), 0..24),
+		payload in prop::collection::vec(any::<u8>(), 0..64),
+		truncated in any::<bool>(),
+		with_session in any::<bool>(),
+	) {
+		let index = prefix.len();
+		let mut stack:Vec<_> = prefix.into_iter().map(|n| json!(StackItem::Integer(n))).collect();
+		let mut items:Vec<_> = values.into_iter().map(StackItem::Integer).collect();
+		items.push(StackItem::Buffer(payload));
+		let mut iterator = json!({"type":"InteropInterface","iterator":items});
+		if with_session {
+			iterator["id"] = json!("it");
+			iterator["interface"] = json!("IIterator");
+		} else {
+			iterator["truncated"] = json!(truncated);
+		}
+		stack.push(iterator);
+		stack.push(json!({"type":"InteropInterface"}));
+		stack.push(json!({"type":"InteropInterface","iterator":[]}));
+		let mut raw = json!({"state":"HALT","stack":stack});
+		if with_session {
+			raw["session"] = json!("s");
+		}
+		let parsed: InvocationResult = serde_json::from_value(raw).unwrap();
+		let bytes = serde_json::to_vec(&parsed).unwrap();
+		let saved: InvocationResult = serde_json::from_slice(&bytes).unwrap();
+		prop_assert_eq!(&saved, &parsed);
+		prop_assert_eq!(saved.iterator_id(index), with_session.then_some("it"));
+		let expansion = saved.iterator_expansion(index).unwrap();
+		prop_assert_eq!(&expansion.values, &items);
+		prop_assert_eq!(expansion.truncated, !with_session && truncated);
+		prop_assert!(saved.iterator_expansion(index+1).is_none());
+		prop_assert!(saved.iterator_expansion(index+2).unwrap().values.is_empty());
+		prop_assert_eq!(saved.iterator_expansions.len(), 2);
+	}
+
+	#[test]
+	fn unknown_iterator_types_never_become_text_or_null(
+		kind in "Unknown[A-Za-z]{0,16}",
+		value in proptest::option::of(".{0,32}"),
+	) {
+		let wire = json!({"stack":[{
+			"type":"InteropInterface","iterator":[
+				{"type":"Array","value":[{"type":kind,"value":value}]}
+			]
+		}]});
+		prop_assert!(serde_json::from_value::<InvocationResult>(wire).is_err());
 	}
 }
 
@@ -139,9 +193,8 @@ fn test_special_characters_unicode_real_types() {
 			"value": base64_encoded
 		});
 
-		let result: Result<StackItem, _> = serde_json::from_value(json_val);
-		// Should successfully deserialize Unicode strings
-		assert!(result.is_ok());
+		let result: StackItem = serde_json::from_value(json_val).unwrap();
+		assert_eq!(result, StackItem::ByteString(bytes.to_vec()));
 	}
 }
 

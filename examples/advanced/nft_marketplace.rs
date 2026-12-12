@@ -12,7 +12,7 @@ NEP-11 non-fungible token standard implementation. It shows how to:
 ## Prerequisites
 
 Run against a Neo node by setting `RPC_URL` environment variable or passing it as CLI argument.
-Example testnet: `export RPC_URL=https://testnet1.neo.org:443`
+Example testnet: `export RPC_URL=https://testnet1.neo.coz.io:443`
 
 ## Usage
 
@@ -48,7 +48,7 @@ use neo3::neo_protocol::AccountTrait;
 use std::{collections::HashMap, env, str::FromStr};
 
 /// Default testnet endpoint
-const DEFAULT_RPC_URL: &str = "https://testnet1.neo.org:443";
+const DEFAULT_RPC_URL: &str = neo3::sdk::Network::TestNet.rpc_url();
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Get RPC URL from environment or use testnet
 	let rpc_url = env::var("RPC_URL").unwrap_or_else(|_| DEFAULT_RPC_URL.to_string());
-	eprintln!("Connecting to: {}", rpc_url);
+	eprintln!("Connecting to the configured N3 node...");
 
 	let provider = providers::HttpProvider::new(rpc_url.as_str())?;
 	let client = providers::RpcClient::new(provider);

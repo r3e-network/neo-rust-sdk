@@ -1,5 +1,5 @@
 use crate::{
-	crypto::{KeyPair, KeyPairExt},
+	crypto::KeyPair,
 	neo_clients::{MockProvider, RpcClient},
 	neo_config::TestConstants,
 	neo_protocol::{Account, AccountTrait, ApplicationLog, NeoVersion, RawTransaction},
@@ -43,7 +43,7 @@ pub struct MockClient {
 	provider: MockProvider,
 }
 
-/// A `getversion` response in the node's wire form, with every field zeroed.
+/// A `getversion` response in the node's wire form, with default block timing and validity limits.
 ///
 /// The node's `RpcVersion` requires `tcpport`, `nonce`, `useragent` and
 /// `protocol`; tests that do not care about the node version use this.
@@ -56,14 +56,14 @@ pub fn node_version_json() -> Value {
 		"protocol": {
 			"network": 0,
 			"validatorscount": 0,
-			"msperblock": 0,
-			"maxvaliduntilblockincrement": 0,
+			"msperblock": 15000,
+			"maxvaliduntilblockincrement": 5760,
 			"maxtraceableblocks": 0,
 			"addressversion": 0,
 			"maxtransactionsperblock": 0,
 			"memorypoolmaxtransactions": 0,
 			"initialgasdistribution": 0,
-			"hardforks": {},
+			"hardforks": [],
 			"seedlist": [],
 			"standbycommittee": []
 		}
@@ -218,33 +218,14 @@ impl MockClient {
 		self
 	}
 
-	// pub async fn mock_get_block_count(&mut self, result: i32) -> &mut Self {
-	// 	self.mock_response_ignore_param("getblockcount", json!(Ok::<i32, ()>(result)))
-	// 		.await;
-	// 	self
-	// }
-
-	/// Queue a `getblockcount` response for the given `block_count`.
+	/// Configure the block count directly, including zero and boundary values.
 	pub async fn mock_get_block_count(&mut self, block_count: u32) -> &mut Self {
-		let response = load_jsonrpc_response(&format!("getblockcount_{}.json", block_count)).await;
-		match response {
-			JsonRpcFixture::Result(value) => self.provider.push_result("getblockcount", value),
-			JsonRpcFixture::Error(error) => self.provider.push_error("getblockcount", error),
-		}
-		self
+		self.mock_response_ignore_param("getblockcount", json!(block_count)).await
 	}
 
-	// pub async fn mock_calculate_network_fee(&mut self, result: i32) -> &mut Self {
-	// 	self.mock_response_ignore_param("calculatenetworkfee", json!(Ok::<i32, ()>(result)))
-	// 		.await;
-	// 	self
-	// }
-
-	/// Queue a `sendrawtransaction` fixture response.
-	pub async fn mock_send_raw_transaction(&mut self, _result: RawTransaction) -> &mut Self {
-		self.mock_response_with_file_ignore_param("sendrawtransaction", "sendrawtransaction.json")
-			.await;
-		self
+	/// Return the supplied transaction hash for a simulated broadcast.
+	pub async fn mock_send_raw_transaction(&mut self, result: RawTransaction) -> &mut Self {
+		self.mock_response_ignore_param("sendrawtransaction", json!(result)).await
 	}
 
 	/// Queue a `getversion` response returning `result`.
@@ -313,4 +294,25 @@ async fn load_jsonrpc_response(response_file: &str) -> JsonRpcFixture {
 	};
 
 	JsonRpcFixture::Result(result.clone())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::neo_clients::APITrait;
+	use primitive_types::H256;
+
+	#[tokio::test]
+	async fn custom_mock_values_are_not_replaced_by_file_fixtures() {
+		let mut mock = MockClient::new().await;
+		let client = mock.into_client();
+		for count in [0, 37, u32::MAX] {
+			mock.mock_get_block_count(count).await;
+			assert_eq!(client.get_block_count().await.unwrap(), count);
+		}
+		for hash in [H256::zero(), H256::from_low_u64_be(1234)] {
+			mock.mock_send_raw_transaction(RawTransaction::new(hash)).await;
+			assert_eq!(client.send_raw_transaction_bytes(&[1, 2]).await.unwrap().hash, hash);
+		}
+	}
 }

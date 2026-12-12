@@ -7,6 +7,174 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-13
+
+### Upgrading from 6.x
+
+- `Neo::get_block_height()` now returns the latest zero-based index. Use `get_block_count()` when you need the count including genesis.
+- `neo_contract::NameState::expiration` is now `u64`. Preserve the unit returned by the resolver.
+- `MetricsSnapshot::histograms` maps names to bounded `HistogramStats` summaries. Update consumers of the old sample arrays.
+- `ProductionRpcClient::send_raw_transaction` takes hex. Use `send_raw_transaction_bytes` for bytes or `call` for an already encoded Base64 request.
+
+### Added
+
+- `native_contract_hash`, `calculate_contract_hash` and `calculate_neogo_contract_hash` compute N3 hashes offline, including the NeoGo v0.123.0 encoding for checksum 16. CLI `contract get --id` accepts signed contract IDs. Native contract queries and lists support JSON output.
+- CLI `--format json` emits a single JSON value for blockchain inspection commands and a completed range summary for exports.
+- `RpcClient::request_batch`, `get_blocks_batch` and `get_block_hashes_batch` support ordered HTTP batches of up to 100 calls. `blockchain export --batch-size` enables batched downloads and export now checks the configured network magic before writing files.
+- `NeoNameService::build_change` builds unsigned changes offline. `preview_change` and `contract nns preview` simulate registration, renewal, administrator changes, record edits, root additions and price schedules. The optional NeoGo test deploys a pinned NeoNS contract on a local chain.
+- `NeoNameService::get_registration_quote` reads public availability and price together. `get_registration` returns ownership and properties at a single chain state. `contract nns` exposes these queries, record and address resolution, and bounded lists of records and roots.
+- NeoNS supports offline `build_registration` and removing an administrator with `clear_admin`. Renewal and administrator changes check active registrations for restricted labels. Record queries reject unrelated domains and invalid root labels.
+- `simulate_contract_verify`, `TreasuryContract::verify_with_signers` and `contract preview-verify` simulate the verification trigger with explicit signer scopes. `TreasuryContract::verify` now uses `invokecontractverify` with no supplied signers.
+- `RoleManagement::get_designation` and `contract designated` return role keys at the current or a specified unsigned block index. Role lists reject duplicate keys and more than 32 nodes.
+- `NotaryContract::get_deposit` reads the full balance, lock and current fee in one request. `deposit` and `deposit_from_account` build unsigned GAS payments. CLI `contract notary` and the three `preview-notary-*` commands query and simulate without broadcasting.
+- `SmartContractTrait::call_script_value` checks VM status and closes unexpected sessions for script simulations. Check boolean return values separately.
+- `PolicyContract::get_snapshot` and CLI `contract policy` read fees and block settings in one script. Missing optional getters produce `None` or JSON `null`. Errors from supported methods propagate.
+- Bounded and VM-expanded policy queries back CLI `contract blocked-accounts` and `contract whitelist-fees`. JSON fixed fees use decimal strings in GAS base units.
+- `NeoToken::get_account_state_exact` preserves missing accounts and wide GAS-per-vote values. New methods read the next block validators and page or expand the `getAllCandidates` iterator.
+- `OracleContract` reads the request price and builds unsigned committee price changes. The CLI adds `contract neo-account`, `contract candidates` and `contract oracle-price`.
+- `ContractManagement::get_contract_hashes_iterator`, `get_contract_hashes_up_to`, `get_contract_hashes_expanded` and CLI `contract list` read deployed contract IDs and hashes. The original `get_contract_hashes` method requires exactly one mapping.
+- `NeoIterator::collect_up_to_ref` keeps a handle available for cleanup after a timeout. `RpcClient::close_invocation_session` closes all handles in a raw response.
+- `parse_rpc_stack_item` validates standalone VM values. `InvocationResult::gas_consumed_units` returns exact base units and distinguishes missing GAS from zero.
+- `parse_contract_arguments` reads method arguments from original JSON text. `parse_contract_data` preserves plain JSON fields and literal strings. Both support exact signed 256-bit integers.
+- CLI contract deployment, update and invocation accept `--wallet PATH` and `--dry-run`. Simulations can use a public payer address without signing.
+- `neo-cli --format json` supports `contract call` and `contract invoke --test-invoke`. Both accept typed N3 parameter objects.
+- `Transaction::validity_window` and `wire_size` support offline review. `RpcClient::get_valid_until_block` and `get_max_valid_until_block` calculate expiry from the node's settings.
+- `RpcClient::get_committee_verification_script` derives the current majority multisig script. `Wallet::signing_network` checks the wallet's network before using a standalone account.
+- `Transaction::add_single_sig_witness` attaches an external signature offline. `Transaction::verify_witnesses` checks standard single and multisig witnesses and identifies entries that require node execution.
+- `Wallet::expected_network_magic` reads the optional NEP-6 network setting. `LocalWallet` accepts an `Account` and its P-256 signatures convert to `Secp256r1Signature`.
+- `TransactionBuilder::validate_for_signing` checks local signing readiness without RPC calls. `Wallet::add_transaction_witness` appends one witness in signer order without repricing the transaction.
+- `Neo::transfer_exact`, `Transfer::new_exact` and `build_and_send_transfer_exact` accept full-width N3 base units. `Transfer::simulate` supports watch-only wallets and `execute_with` uses the configured SDK client.
+- `Neo::wait_for_transfer` checks the persisted result of one NEP-11 or NEP-17 call. `RpcClient::wait_for_transaction_log` and `ApplicationLog::require_transfer_success` expose polling and result checks separately.
+- `InvocationResult::require_transfer_success` and `TransactionBuilder::sign_transfer` check a single NEP-11 or NEP-17 transfer result.
+- `DecimalAmount::raw_vm_integer` checks the N3 base-unit limit. NEP-17 account and script-hash transfer builders now accept `BigInt` through `_exact` methods, including NeoNS destinations.
+- NEP-11 balances, divisible transfers and offline scripts have full-precision `_exact` variants. CLI `nft transfer --amount 0.05` selects a 5% share. `nft list` adds `amount_display` and keeps `amount` in base units.
+- `RpcClient::get_nep11_properties_bytes` accepts binary token IDs and preserves null properties. The string-map API still takes hex and omits null fields.
+- CLI NFT actions accept `--wallet` and `--dry-run`. NFT reads and simulations support JSON. `nft metadata --output PATH` and `--download` create new files only.
+- `EventRecord` includes the execution index and transaction log outcome. Use `execute_records`, `records_from_log` or `EventCursor::next_records` on account and contract queries. CLI `blockchain events` prints a JSON array.
+- `get_application_trace` and `get_block_application_trace` retain optional contract calls and truncated argument metadata. `get_block_executions` and `visit_block_executions` replay all VM outcomes in order. The CLI exposes `blockchain executions` and includes recorded calls in `app-log` and live execution events.
+- `get_node_info` reads node settings and version together. `blockchain status` honors `--format json` and distinguishes unavailable metrics from zero.
+- `RpcClient::get_block_notifications` and `get_block_notifications_filtered` read all three execution phases and fall back to application logs on JSON-RPC method not found. The CLI adds `blockchain block-notifications` and `blockchain app-log --block`.
+- `NeoGoStream` supports acknowledged native block, transaction, execution and notification feeds with the `ws` feature. CLI `blockchain subscribe` streams JSON lines.
+- `RpcClient` can return canonical block and header bytes or decoded `WireBlock` and `WireHeader` values by index or hash. CLI `blockchain raw-block` adds `--header-only` and `--hex` and omits the banner.
+- `RpcClient::get_block_height` returns the latest zero-based index and rejects a zero block count.
+- `Neo::wait_for_inclusion` and `RpcClient::wait_for_transaction_inclusion` verify the block index by hash without ApplicationLogs. `Transaction::track_tx_with_timeout` bounds block scans and returns the inclusion height.
+- `NeoBuilder::expected_network_magic` and `RpcClient::with_expected_network_magic` check an endpoint against a selected chain. `polling_interval` configures transaction confirmation checks.
+- `Neo::wait_for_application_log` returns the confirmed log, including faults. `Neo::wait_for_nep17_transfer` checks the Boolean result of a single transfer.
+- Account and contract event queries support `successful_only()` before pagination.
+
+### Changed
+
+- CLI parsing runs before Tokio startup and builds the contract command tree on demand to avoid overflowing the Windows debug stack. `version` uses the package repository and license.
+- Notary builders reject impossible expiration heights and NotValidBefore deltas. Deposit previews check the current fee and lock before simulation.
+- Policy proposals check fee and block parameter ranges offline. Fixed fee records reject truncated argument counts, malformed method names and negative fees. Typed iterator calls reject extra stack items and clean up the session.
+- NEO governance queries and builders validate the issuance range of 0 to 10 GAS per block and require a positive candidate registration fee.
+- Typed single-value contract calls reject extra stack items and incompatible VM types. Use `call_function_value` for multiple results. Legacy `get_account_state` accepts native structs and reports overflow when narrowing the reward accumulator.
+- `NeoToken::is_candidate` checks registration directly via `getCandidateVote`. This includes registered keys outside the capped snapshot and differs from eligibility under the network block list.
+- Iterators stop polling after exhaustion and reject reads after an interrupted batch. Typed contract queries and CLI previews close unexpected sessions, including on VM faults.
+- RPC invocations, iterators and application logs reject lossy integer conversions and invalid VM map keys. Quote decimal `gasconsumed` amounts. Saved invocation reports preserve missing amounts.
+- Script construction and RPC invocation reject duplicate keys after VM encoding, including matching UTF-8 strings and byte arrays. RPC argument nesting is limited to 32 levels.
+- The CLI applies saved network magic to the RPC client, rejects watch-only signing before network calls and prints user-facing errors. Contract updates use the SDK's two-argument method.
+- Map arguments and contract witnesses now preserve entry order in the VM. Empty maps use `NEWMAP`. Rebuild and re-sign affected scripts before submitting them. Existing signed bytes remain unchanged.
+- `InvocationResult` emits uppercase RPC state names. CLI argument parsing reports malformed hex, invalid hashes, fractions and oversized integers locally. Use a typed `String` to preserve a literal prefix.
+- Typed submission checks the current height via `getblockcount`. Builders reject unsupported versions and impossible validity windows. High-priority transactions require the current committee account.
+- Automatic expiry reads `getversion` on first use. Simulations price the actual system fee and reject combined fees outside the N3 range. Fully signed transactions record their wire size.
+- CLI transactions respect the wallet's network and the node's expiry limit. Contract commands use the wallet signing API. Raw input rejected before submission no longer triggers a recovery prompt.
+- Fallible N3 account, signature script and multisig hash builders reject non-P-256 keys, the point at infinity and duplicate participants before sorting.
+- Typed broadcasts and co-signers reject stale or misordered standard signatures. Raw transaction submission honors an explicit client network pin.
+- Wallet transaction signing, SDK writes and N3 bridge submissions honor the wallet network. Invalid decimal `extra.network` values stop signing. Wallets without this entry follow the connected client.
+- Notification contract hashes require 20 bytes. Gateway subscriptions send full contract and token hashes. The CLI rejects unknown gateway feed names and reports terminal disconnects.
+- Transaction tracking stops at expiry, checks already-mined transactions at their original height and detects unsigned payload changes. `Transaction::submitted_hash` preserves the local ID after a lost reply. Ambiguous SDK broadcast errors include the ID for recovery.
+- Corrected `NeoNetwork::TestNet` to the N3 magic `894710606`. Built-in SDK networks verify the node version on connection. Clients use the reported validity limit when signing and detach the version cache after URL changes.
+- Added Huyao activation heights to the network presets. Counter clones now compare without deadlocks and share an atomic sequence.
+- Raw block and header queries reject noncanonical bytes and mismatched identifiers before returning or caching results. Full and lightweight verbose block reads require a `merkleroot` consistent with unique transaction IDs. Block and transaction RPC hashes must be 32 bytes.
+- `try_http_provider_from_endpoint` checks the HTTP scheme and host without echoing the URL in errors. Rust examples use the SDK endpoint presets.
+- CLI `blockchain tx-height --wait SECONDS` verifies inclusion and prints the block index. Transaction broadcasts that lose the reply include the local ID for lookup.
+- Invalid protocol numbers, unsupported endpoint schemes and unusable timeouts fail early. Custom network diagnostics and metrics omit URL paths, queries and credentials.
+- Transaction and block log queries validate both the identifier and every trigger. Live notifications and log stacks reject unknown VM types. Event cursors retain their place when a transaction has no executions yet.
+- Confirmation keeps polling when ApplicationLogs reports an unknown hash through `-32602`. Other invalid parameters still fail immediately.
+- Live invocation stacks and iterator pages reject unknown VM types. Hash, address, key and NFT token ID conversions reject integers, even when their byte lengths match. Role queries check that node keys use secp256r1.
+- Updated the locked `serde` family to 1.0.230, `pin-project-lite` to 0.2.19 and `ecdsa` 0.17 to 0.17.1.
+- NeoNS now reads prices, direct and resolved records, and record iterators. `RpcClient::with_nns_resolver` selects a deployment per client. NEP-17 and NEP-11 name-based transfers resolve TXT records as checksummed N3 addresses. Raw 20-byte TXT data is no longer treated as a recipient.
+- **Breaking**. `NameState::expiration` is now `u64` to preserve millisecond timestamps. Domain validation and deserialization require lowercase ASCII labels. Record type codes outside their byte range are rejected.
+- The source package now includes the saved responses and NEP-6 test fixtures referenced by SDK tests and default mock responses.
+- Accept omitted block hashes on unconfirmed transactions, voting keys on account states and creation times in NeoFS metadata. The legacy block model accepts millisecond timestamps and a missing next block hash.
+- `NeoNameService::get_name_state` reads registration properties and checks invocation faults. `NameState` with no administrator round-trips through JSON. NNS names and roots require UTF-8 bytes.
+- The high-level divisible NFT builders enforce a maximum of one whole token per ID, including the original `i32` methods. Offline scripts check the VM integer range without a network query.
+- `transfer_from_name` accepts a NeoNS recipient as well as an N3 address, checking ownership before resolving the name.
+- Decimal parsing no longer creates and reparses a temporary base-unit string. The local amount benchmarks include fractional NFT shares.
+- `nft info` and `nft metadata` now interpret unprefixed IDs as UTF-8 like the other NFT commands. Prefix hex IDs with `0x`. Detailed NFT lists honor the contract filter and print IDs that can be passed directly to other commands.
+- Simulation diagnostics accept NeoGo's single-root array and preserve deleted storage keys when the value is absent. NFT balances and transfers reject repeated hex prefixes.
+- NFT properties require unique UTF-8 names and preserve values without cloning the map.
+- `NeoIterator` reads inline and session-backed results in order. `ContractError::IteratorTruncated` reports incomplete inline results. Invocation decoding errors trigger best-effort cleanup when the response contains a session.
+- **Breaking for struct literals**. `InvocationResult` adds `iterator_expansions` to preserve preloaded iterator items by stack position. Add `iterator_expansions: Default::default()` to existing literals or use `InvocationResult::new`.
+- `HDWallet::derive_addresses` derives a range within one account. `derive_path` accepts a parsed path. Batch operations reuse common ancestors and validate ranges up front. New paths require 31-bit indices with explicit apostrophes for hardened children. Wallet imports still understand legacy raw child numbers.
+- `ScriptReader::instructions` iterates over decoded instructions. `try_convert_to_op_code_string` reports malformed instructions with their byte offsets. The existing display method preserves its partial output.
+- `TransactionSigningContext::from_context_with_contracts` checks deployed witnesses against local contract signers. Standalone `ContractSigner` JSON keeps its identity across a round trip and rejects conflicting hashes.
+- Contract witness creation and builder preflight now enforce the 1,024-byte invocation limit. Failed array, map and contract call encoding leaves existing script bytes unchanged.
+- `TransactionSigningContext` verifies and merges partial signatures for standard Neo N3 scripts. `ContractParametersContext` writes `type`, still reads `type_`, and preserves empty signature slots. `Transaction::from_unsigned_bytes` and `try_to_unsigned_array` handle the unsigned payload.
+- Transaction builders and encoders reject scripts longer than 65,535 bytes before making an RPC request or copying the script into a transaction payload.
+- `Transaction::get_hash_data_for_network` and `add_multi_sig_witness` support offline signature collection on a fixed transaction. The builder verifies signatures against the final transaction, preserves imported script order and rejects duplicate participants and inconsistent account metadata.
+- `NeoSerializable::encode_checked` propagates encoding failures. Checked lists preserve the destination on errors. Bounded readers limit frame size and item count. Both witness script types support strict length-prefixed imports through `try_from_serialized_script`.
+- Signing rejects locked accounts and mismatched keys before making fee requests. NEP-6 imports check local verification scripts against their addresses. Oracle response validation rejects nonempty results on failure and oversized results before encoding.
+- `Transaction::from_bytes` imports one complete transaction. `RpcClient::get_transaction_bytes`, `get_decoded_transaction` and `get_raw_transaction` verify the encoding and the requested transaction ID.
+- Transaction JSON now exports public signer data, Base64 scripts and decimal fee strings. Previous signer representations, byte arrays and integer fees remain readable.
+- Typed submissions and `blockchain send-raw` validate the transaction and compare the returned hash with the ID of the submitted bytes. Direct RPC callers can match `ProviderError::BroadcastHashMismatch`. Failed signer encodings and `Encoder::write_canonical` errors leave the output buffer unchanged.
+- `Neo::from_env` reports a configuration error for a non-Unicode `NEO_RPC_URL`. An unset or empty value still selects TestNet. Configuration tests run without changing the process environment or contacting TestNet.
+- `RpcClient::storage_cursor` and `storage_cursor_by_id` resume at the last verified page boundary. The CLI supports `--pages N` and `--all` for both `find-storage` commands. Incomplete pages, invalid Base64 and stalled continuation indexes now fail.
+- `get_storage_bytes`, `get_state_bytes`, `get_proof_bytes` and `verify_proof_bytes` handle binary data directly. Historical queries reject mismatched root indexes, malformed witnesses and incomplete state results.
+- Both network fee methods preserve integer precision and reject negative, fractional and overflowing quotes. Verbose mempool queries reject malformed hashes. Address validation requires the requested address and a boolean result.
+- Simulation caching accounts for the actual witness bytes and ignores wallet labels. A zero cache lifetime bypasses caching. Simulations check token symbols, transfer amounts and fee-payer balances, and request each token symbol at most once per run.
+- Live RPC calls reject incomplete notifications, malformed diagnostic trees and completed script invocations without a GAS amount. Function queries can omit GAS and then return an empty fee string. The CLI displays exact GAS amounts and labels missing amounts in test invocations. A HALT result with an exception now fails simulation, fee estimation and transaction confirmation.
+- Application log queries verify transaction and block identities. Use `get_block_application_log` for a block. Malformed log entries fail the read so callers can retry without losing notifications.
+- `blockchain status` verifies the configured network and distinguishes unavailable counters from zero. Block exports check adjacent hashes and replace each file only after a complete write.
+- The wizard now uses the CLI wallet, network, transfer simulation and read-only contract commands. It no longer displays placeholder balances or claims to import or export accounts without doing so. Local wallet operations work independently of RPC configuration.
+- The wizard and `generate` share the same five templates. The basic client reads configured balances, and the NEP-17 client queries live metadata and balances. Both use read-only RPC calls.
+- `wallet send` and `de-fi transfer` support `--dry-run` with watch-only wallets. Transfers preserve exact base units through the signed 256-bit VM limit. Simulation requires one true Boolean result and reports VM exceptions.
+- Wallet saves and backups use a synchronized temporary file and preserve NEP-6 account extras and contract metadata. `Wallet::account_for_signing` uses wallet-specific scrypt parameters. Signing rejects locked accounts and mismatched keys. NEP-6 imports reject duplicate accounts and multiple defaults. `Wallet::from_accounts` builds in one pass and rejects duplicate addresses. Account lists return the default first. `Wallet::load_from_file` reads public metadata without unlocking accounts. `neo-cli wallet --file PATH` selects a wallet for one invocation.
+- Contract lookups verify the returned hash or ID. `ContractManagement::get_contract_by_id` uses a single RPC request. Identifier conversions reject out-of-range values and faulted invocations.
+- CLI token balances and total supply retain full VM integer precision. Failed contract simulations and invalid token responses return a nonzero exit status. `de-fi transfer` honors its wallet selection and optional text data.
+- CLI network edits persist to the selected `--config` file. `network add` checks node magic unless `--offline` is supplied. `network set-default` sets the saved selection. `--format json config` emits only JSON.
+- Both NeoFS command groups honor saved and one-time gateway URLs. `fs container list` and `fs object put` take an explicit `--owner` N3 address. HTTP gateway uploads stream and hash file data. Downloads replace the destination only after a successful transfer.
+- NeoFS REST requests preserve gateway prefixes, query strings and identifier boundaries. Object downloads reject absent payloads and mismatched IDs. Multipart requests check part sizes and numbers. Metadata is sent as a flat map and legacy nested maps remain readable.
+- The SDK and CLI now use the same public COZ RPC endpoints for built-in MainNet and TestNet connections. Explicit SDK endpoints are unchanged. New CLI profiles default to TestNet. A saved `local` selection uses the configured local node or localhost port 10332, including profiles created by older CLI versions. Unrecognized defaults return an error.
+- Neo X transfers and withdrawals through `EcosystemClient` require a matching successful receipt. The default receipt timeout is 120 seconds after broadcast. `NeoXClient::send_transaction_request_checked` accepts a custom timeout. Low-level receipt methods keep failed executions available for inspection.
+- Native bridging uses the v3 `depositNative` and `withdrawNative` methods. The unified amount is a decimal GAS budget including the bridge fee, excluding network fees. Use `bridge_with_max_fee` for a fee cap. N3 selects the published deployment by network magic. Neo X requires `NEOX_BRIDGE_EVM_ADDRESS`.
+- `NeoXProvider` restores HTTP transport on deserialization. `get_gas_price_exact` returns the full quote. The u64 accessor reports overflow, and the unified client propagates quote errors.
+
+- `Neo::get_block_height()` returns the latest zero-based block index. Use `Neo::get_block_count()` for the node's inclusive block count. An empty chain has no height.
+- `ConnectionPool` counts logical calls separately from retry attempts, retries only transient failures and releases slots during backoff. `close()` interrupts retry delays and rejects queued and future calls with `NetworkError::PoolClosed`. Pooled provider errors retain their original code and retry metadata in `NetworkError::Provider`.
+- Health checks bypass cached versions. Resetting the circuit breaker also clears pending failure counts and isolates new probes from older calls.
+- TestNode mines concurrent blocks atomically, records timestamps in milliseconds and wakes waiters when a block becomes available. Mock broadcasts return stable transaction IDs and strict mode rejects malformed transaction frames.
+- WebSocket clients stop reconnecting on shutdown and count repeated immediate server closes toward the retry limit.
+- `Secp256r1PublicKeyExt::verify_prehash` verifies a 32-byte digest directly. Signing benchmarks now check that verification succeeds and avoid hashing an existing digest twice.
+- Transaction expiry uses the same checked calculation in the builder and high-level API. Empty chains, zero validity windows and overflow return errors before fee estimation.
+- Variable-length strings preserve trailing NULs. Legacy sign-magnitude integers consume the declared length, and framed lists enforce item boundaries. Owned encoders can return their buffer with `into_bytes()`.
+- TestNode rejects duplicate transaction hashes and inconsistent block or transaction indices on snapshot restore. Cancelling a reset leaves the previous state intact.
+- HTTP RPC responses must match the numeric request ID. Error responses with a null ID remain supported. The SDK checks transaction IDs in broadcast results and confirmation logs. A mismatched broadcast returns `TransactionError::BroadcastHashMismatch` with both IDs and does not start tracking.
+- `ProductionRpcClient::send_raw_transaction` now expects hexadecimal input and converts it to Base64. Callers with pre-encoded Base64 can use `call("sendrawtransaction", ...)`. Byte-oriented RPC methods avoid intermediate hex strings.
+- Gas estimation batches preserve input order and default to 16 concurrent requests. `batch_estimate_gas_with_concurrency` accepts a custom positive limit.
+- The builder shares one execution quote with the dynamic fee policy. Fee arithmetic rejects negative and overflowing results. Cloning a builder preserves insufficient-balance checks and shares its callback.
+- Balance cache invalidation covers pending reads and observed confirmations. Verbose blocks and transaction confirmation counts are cached for five seconds. Unconfirmed transactions are excluded.
+- Transaction tracking scans by block index and parses only transaction hashes. Rejected broadcasts no longer enable tracking.
+- Verbose blocks, headers and transactions must match the requested index or hash. Headers without a transaction list now expose None. Full blocks require an explicit transaction list. Unconfirmed transactions with zero confirmations bypass the cache.
+- Session iterators support bounded collection and close after collection errors. Traversing zero items does not contact the node. RetryClient and ProductionRpcClient never replay iterator traversal or termination after a lost reply. Replacing an invocation stack clears its old iterator IDs.
+- Account and contract event queries validate block indices and log transaction IDs. Both offer a reusable cursor that resumes after a failed request and avoids rescanning earlier pages.
+- NEF decoding rejects bytes after the checksum. Contract deployment and update reject malformed files and stale checksums. Call `NefFile::update_checksum()` after intentional edits. The legacy `to_array()` still repairs checksums.
+- `NeoURI` supports exact decimal amounts and attaching a provider after parsing. Custom token identifiers are emitted as hex. Duplicate payment fields, incomplete script hashes and inconsistent serialized requests return errors.
+- Token contracts reject invalid integer responses and negative transfer amounts. Changing a contract hash clears cached token metadata. New exact balance and supply methods preserve wide VM integers.
+- `Neo::get_balance_report` identifies omitted assets and missing symbols. Metadata reads preserve asset order and run for up to four tokens concurrently. Only complete balances enter the cache.
+- NEP-11 and NEP-17 queries reject mismatched account addresses, invalid or incomplete result lists and reversed time ranges. The CLI derives native token symbols and precision from contract hashes.
+- CLI transfers sign with unlocked accounts and check the returned transaction ID. Network views report zero-based heights and block exports stop at the first missing or mismatched block.
+- The basic transfer example signs a local preview without submitting it. The polling example resumes at the first undelivered block after a failed request.
+- `MockClient` honors caller-supplied block counts and broadcast hashes without loading a fixed response file.
+
+### Fixed
+
+- RPC contract lookups require explicit IDs and full-width hashes. Native contract hashes are verified against manifest names. Production cache entries and health probes now validate contract, version and peer responses. Split RPC clients retain provider error codes and retry hints.
+- `RetryClient` and `ProductionRpcClient` avoid resending known submissions and wallet changes after a lost response. Ambiguous submissions invalidate cached balances, contract state and block counts. `RwClient` recognizes mixed-case signed submissions and routes `submitnotaryrequest` to its write client.
+
+## [6.0.0] - 2026-12-04
+
 ### Changed
 
 - **Breaking**: `TransactionBuilder` now uses the consuming builder pattern (AWS SDK for Rust /
@@ -85,14 +253,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transfers, contract writes and deployments reject unavailable signers and invalid fixed fees before querying the node. Wallet signing checks that the selected account matches its witness position.
+- Fee callbacks and simulation require one nonnegative integer from a successful GAS balance query. Large balances retain their full precision.
+- CLI token confirmation now distinguishes block inclusion from execution success and reports when the application log is unavailable.
+- The SDK and CLI check that the fee simulation of a single token transfer returns one Boolean `true` before signing. The N3 branch of `EcosystemClient::transfer` accepts GAS amounts above `u64` base units.
 - Sponsored ("gas-less") transfers are now real transactions. Neo N3 has no paymaster: the
   **first signer** pays the fees. `build_sponsored_signers(sender, sponsor)` places the
   sponsor first with no witness scope and the sender second with `CalledByEntry`, and
   `TransactionBuilder::sign()` creates a real signature for both, so the sponsor's private
   key must be on the signing machine. `GaslessConfig` now holds the sponsor `Account`
   (`GaslessConfig::new(sponsor)`, `with_policy`) and `SponsorPolicy`
-  (`max_fee_per_tx`, `allowed_contracts`) is checked against the target contract before
-  signing and against the signed fees before sending. `Transfer::with_sponsor(&account)` and
+  (`max_fee_per_tx`, `allowed_contracts`) is checked against the target contract
+  and the final fees before either signer signs. `Transfer::with_sponsor(&account)` and
   `Transfer::with_gasless_config(config)` attach it to the high-level transfer. An external
   relaying service is out of scope for this SDK.
 - `TestNode` snapshots restore every token contract it tracked. `restore_snapshot` rebuilt a

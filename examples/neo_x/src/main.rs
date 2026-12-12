@@ -11,7 +11,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	println!("=======================");
 
 	// Create providers for both Neo N3 and Neo X
-	let neo_provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	let neo_provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	let neo_client = RpcClient::new(neo_provider);
 
 	// Create Neo X provider

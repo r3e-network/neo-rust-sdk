@@ -1,5 +1,5 @@
 use neo3::{
-	neo_crypto::{HashableForVec, KeyPair},
+	neo_crypto::{HashableForVec, KeyPair, KeyPairExt, Secp256r1PublicKeyExt},
 	neo_protocol::{Account, AccountTrait},
 };
 
@@ -11,8 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 1. Generate multiple random key pairs for different purposes
 	println!("\n1. 🎲 Generating random key pairs...");
-	let key_pair_1 = KeyPair::new_random();
-	let key_pair_2 = KeyPair::new_random();
+	let key_pair_1 = KeyPair::generate()?;
+	let key_pair_2 = KeyPair::generate()?;
 	println!("✅ Generated 2 random key pairs successfully");
 
 	// 2. Create accounts from key pairs
@@ -118,10 +118,11 @@ fn signature_verification_example(key_pair: &KeyPair) -> Result<(), Box<dyn std:
 	let message = b"Hello Neo N3 Blockchain! This is a test message for signature verification.";
 
 	// Hash the message (Neo uses SHA256 for message hashing)
-	let message_hash = message.hash256();
+	let message_hash = message.sha256();
+	let _ = &message_hash;
 
-	// Create signature using private key
-	let signature = key_pair.private_key_ref()?.sign_prehash(&message_hash)?;
+	// Create signature using key pair (hashes internally and signs)
+	let signature = KeyPairExt::sign(key_pair, message)?;
 	let signature_bytes = signature.to_bytes();
 
 	println!("   ✍️  Message:        \"{}\"", String::from_utf8_lossy(message));
@@ -132,7 +133,7 @@ fn signature_verification_example(key_pair: &KeyPair) -> Result<(), Box<dyn std:
 	);
 
 	// Verify signature using public key
-	let is_valid = key_pair.public_key_ref().verify(&message_hash, &signature).is_ok();
+	let is_valid = key_pair.public_key_ref().verify(message, &signature).is_ok();
 	println!(
 		"   {} Verification:   Signature is {}",
 		if is_valid { "✅" } else { "❌" },
@@ -142,8 +143,7 @@ fn signature_verification_example(key_pair: &KeyPair) -> Result<(), Box<dyn std:
 	// Test with tampered message
 	let tampered_message =
 		b"Hello Neo N3 Blockchain! This is a TAMPERED message for signature verification.";
-	let tampered_hash = tampered_message.hash256();
-	let is_tampered_valid = key_pair.public_key_ref().verify(&tampered_hash, &signature).is_ok();
+	let is_tampered_valid = key_pair.public_key_ref().verify(tampered_message, &signature).is_ok();
 	println!(
 		"   {} Tamper Test:    Tampered message signature is {}",
 		if !is_tampered_valid { "✅" } else { "❌" },

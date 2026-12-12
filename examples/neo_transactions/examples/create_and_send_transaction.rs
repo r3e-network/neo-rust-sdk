@@ -8,8 +8,8 @@ use neo3::{
 };
 use std::str::FromStr;
 
-/// This example demonstrates comprehensive transaction creation, signing, and sending on the Neo N3 blockchain.
-/// It covers GAS transfers, NEO transfers, contract invocations, and transaction tracking.
+/// Build example Neo N3 transaction scripts and explain signing and tracking.
+/// This example does not sign or submit transactions.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Neo N3 Comprehensive Transaction Example");
@@ -17,18 +17,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Connect to Neo N3 TestNet
 	println!("\n1. Connecting to Neo N3 TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())
 		.map_err(|e| format!("Failed to create provider: {e}"))?;
 	let client = RpcClient::new(provider);
 
-	println!("   ✅ Connected to TestNet");
+	let count = client.get_block_count().await?;
+	println!("   TestNet block count: {count}");
 
 	// Setup accounts for transaction examples
 	println!("\n2. Setting up accounts...");
 
 	// Create a sender account (for production deployments, load from secure storage)
-	// Create a sender account
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate()?;
 	let sender = Account::from_key_pair(key_pair, None, None)?;
 	println!("   Sender address: {}", sender.get_address());
 	println!("   💡 For production deployments, load account from secure WIF or hardware wallet");
@@ -43,11 +43,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// GAS token contract
 	let gas_hash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-	println!("   GAS token hash: {gas_hash}");
+	println!("   GAS token hash: {gas_hash:#x}");
 
 	// NEO token contract
 	let neo_hash = ScriptHash::from_str("ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5")?;
-	println!("   NEO token hash: {neo_hash}");
+	println!("   NEO token hash: {neo_hash:#x}");
 
 	// 4. Create a GAS Transfer Transaction
 	println!("\n4. Creating GAS transfer transaction...");
@@ -63,7 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender.get_script_hash()),
 			ContractParameter::h160(&recipient),
-			ContractParameter::integer(gas_amount as i64),
+			ContractParameter::integer((gas_amount as i64).into()),
 			ContractParameter::any(),
 		],
 		None,
@@ -75,19 +75,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Create transaction builder
 	let tx_builder = TransactionBuilder::with_client(&client);
 
-	// Get current block count for validity
-	let current_block = client
-		.get_block_count()
-		.await
-		.map_err(|e| format!("Failed to get block count: {e}"))?;
-
-	// Configure transaction
+	let window = client.max_valid_until_block_increment();
+	let expiry = neo3::neo_builder::checked_valid_until_block(count, window.min(5760))?;
 	let tx_builder = tx_builder.set_script(Some(script.clone()));
-	let tx_builder = tx_builder.valid_until_block(current_block + 5760)?; // Valid for ~1 day (5760 blocks ≈ 24 hours)
-
-	println!("   Transaction configured:");
-	println!("     Valid until block: {}", current_block + 5760);
-	println!("     Current block: {current_block}");
+	let _tx_builder = tx_builder.valid_until_block(expiry)?;
+	println!("   Valid until block: {expiry}");
 
 	// 5. Create a NEO Transfer Transaction
 	println!("\n5. Creating NEO transfer transaction...");
@@ -103,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender.get_script_hash()),
 			ContractParameter::h160(&recipient),
-			ContractParameter::integer(neo_amount as i64),
+			ContractParameter::integer((neo_amount as i64).into()),
 			ContractParameter::any(),
 		],
 		None,
@@ -124,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender.get_script_hash()),
 			ContractParameter::h160(&recipient),
-			ContractParameter::integer(1),
+			ContractParameter::integer(1i64.into()),
 			ContractParameter::any(),
 		],
 		None,
@@ -137,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender.get_script_hash()),
 			ContractParameter::h160(&recipient),
-			ContractParameter::integer(50_000_000), // 0.5 GAS
+			ContractParameter::integer(50_000_000i64.into()), // 0.5 GAS
 			ContractParameter::any(),
 		],
 		None,
@@ -165,8 +157,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Create a simple transaction for demonstration
 	let demo_tx_builder = TransactionBuilder::with_client(&client);
-	let demo_tx_builder = demo_tx_builder.set_script(Some(script.clone()));
-	let demo_tx_builder = demo_tx_builder.valid_until_block(current_block + 100)?;
+	let demo_tx_builder = demo_tx_builder.set_script(Some(script));
+	let demo_expiry = neo3::neo_builder::checked_valid_until_block(count, window.min(100))?;
+	let _demo_tx_builder = demo_tx_builder.valid_until_block(demo_expiry)?;
 
 	println!("   💡 Transaction signing requires:");
 	println!("     • Adding signers with appropriate witness scopes");

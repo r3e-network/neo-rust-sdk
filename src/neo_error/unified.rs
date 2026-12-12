@@ -338,11 +338,14 @@ impl NeoError {
 				value: None,
 				recovery: ErrorRecovery::new().suggest("Check the provider request values"),
 			},
-			ProviderError::InvalidPassword
-			| ProviderError::SignerUnavailable
-			| ProviderError::CryptoError(_) => NeoError::Wallet {
+			ProviderError::InvalidPassword | ProviderError::SignerUnavailable => NeoError::Wallet {
 				message,
 				source: None,
+				recovery: ErrorRecovery::new().suggest("Check wallet credentials and signer setup"),
+			},
+			ProviderError::CryptoError(crypto_err) => NeoError::Wallet {
+				message,
+				source: Some(Box::new(crypto_err)),
 				recovery: ErrorRecovery::new().suggest("Check wallet credentials and signer setup"),
 			},
 			ProviderError::UnsupportedRPC
@@ -366,7 +369,7 @@ impl NeoError {
 			error => NeoError::Other {
 				message,
 				source: Some(Box::new(error)),
-				recovery: ErrorRecovery::new(),
+				recovery: ErrorRecovery::new().retryable(retryable),
 			},
 		}
 	}
@@ -420,7 +423,7 @@ impl NeoError {
 	/// Suggested delay before retry, if the error carries one.
 	pub fn retry_after(&self) -> Option<std::time::Duration> {
 		match self {
-			NeoError::RateLimit { retry_after, .. } => *retry_after,
+			NeoError::RateLimit { retry_after, .. } => retry_after.or(self.recovery().retry_after),
 			_ => self.recovery().retry_after,
 		}
 	}
@@ -446,12 +449,14 @@ impl NeoError {
 ///
 /// This is a best-effort mapping intended to ease migration for callers that
 /// still receive `Neo3Error` from lower-level APIs.
+#[allow(deprecated)]
 impl From<super::Neo3Error> for NeoError {
 	fn from(err: super::Neo3Error) -> Self {
 		use super::{Neo3Error, NetworkError, TransactionError};
 
 		match err {
 			Neo3Error::Network(network_error) => match network_error {
+				NetworkError::Provider(source) => NeoError::from(*source),
 				NetworkError::RateLimitExceeded => NeoError::RateLimit {
 					message: network_error.to_string(),
 					retry_after: None,
@@ -459,10 +464,29 @@ impl From<super::Neo3Error> for NeoError {
 						.suggest("Retry after a short delay")
 						.retryable(true),
 				},
-				_ => NeoError::Network {
-					message: network_error.to_string(),
-					source: None,
-					recovery: ErrorRecovery::new().retryable(true),
+				NetworkError::Timeout => NeoError::Timeout {
+					duration: std::time::Duration::from_secs(0),
+					operation: network_error.to_string(),
+					recovery: ErrorRecovery::new()
+						.suggest("Retry the operation or increase the timeout")
+						.retryable(true),
+				},
+				NetworkError::Http(source) => {
+					NeoError::from(crate::neo_clients::ProviderError::HTTPError(source.into()))
+				},
+				NetworkError::RpcError { code, message } => {
+					NeoError::from(crate::neo_clients::ProviderError::JsonRpcError(
+						crate::neo_clients::JsonRpcError {
+							code: i64::from(code),
+							message,
+							data: None,
+						},
+					))
+				},
+				other => NeoError::Network {
+					message: other.to_string(),
+					recovery: ErrorRecovery::new().retryable(other.is_retryable()),
+					source: Some(Box::new(other)),
 				},
 			},
 			Neo3Error::Wallet(wallet_error) => NeoError::Wallet {
@@ -900,6 +924,17 @@ impl From<crate::neo_builder::TransactionError> for NeoError {
 	fn from(err: crate::neo_builder::TransactionError) -> Self {
 		use crate::neo_builder::TransactionError;
 		match &err {
+			TransactionError::TrackingTimeout { hash, .. }
+			| TransactionError::TransactionExpired { hash, .. }
+			| TransactionError::NotIncluded { hash, .. }
+			| TransactionError::TransactionChanged { submitted: hash, .. }
+			| TransactionError::BroadcastHashMismatch { expected: hash, .. } => NeoError::Transaction {
+				message: err.to_string(),
+				tx_hash: Some(format!("{hash:#x}")),
+				source: Some(Box::new(err)),
+				recovery: ErrorRecovery::new()
+					.suggest("Check the submitted hash before creating another transaction"),
+			},
 			TransactionError::NoSigners => NeoError::Transaction {
 				message: "Transaction has no signers".to_string(),
 				tx_hash: None,
@@ -973,7 +1008,7 @@ impl From<crate::neo_contract::ContractError> for NeoError {
 				recovery: ErrorRecovery::new()
 					.suggest("Check contract parameters")
 					.suggest("Verify the contract is deployed")
-					.retryable(true),
+					.retryable(false),
 			},
 			ContractError::ProviderNotSet(msg) => NeoError::Configuration {
 				message: format!("Provider not configured: {}", msg),
@@ -1234,6 +1269,22 @@ mod tests {
 		let err = NeoError::validation("amount", Some("-1"), "must be positive");
 		assert_eq!(err.kind(), NeoErrorKind::Validation);
 		assert!(!err.is_retryable());
+	}
+
+	#[test]
+	#[allow(deprecated)]
+	fn legacy_network_conversion_preserves_retry_classification() {
+		use crate::neo_error::{Neo3Error, NetworkError};
+		for (error, retryable) in [
+			(NetworkError::InvalidResponse("malformed".into()), false),
+			(NetworkError::RpcError { code: -32602, message: "invalid params".into() }, false),
+			(NetworkError::RpcError { code: 429, message: "throttled".into() }, true),
+			(NetworkError::ConnectionFailed("offline".into()), true),
+		] {
+			assert_eq!(error.is_retryable(), retryable);
+			let unified = NeoError::from(Neo3Error::Network(error));
+			assert_eq!(unified.is_retryable(), retryable);
+		}
 	}
 
 	#[test]

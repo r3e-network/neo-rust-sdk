@@ -44,6 +44,12 @@ pub enum ContractError {
 	/// Error indicating that an invocation failed
 	#[error("Invocation failed: {0}")]
 	InvocationFailed(String),
+	/// The node supplied an interop object without values or a continuation.
+	#[error("Iterator has no values or session handle. Use a VM-expanded query")]
+	IteratorUnavailable,
+	/// The node returned only a prefix of an iterator and provided no session.
+	#[error("Iterator result was truncated by the node and has no continuation")]
+	IteratorTruncated,
 	/// Error indicating an invalid response
 	#[error("Invalid response: {0}")]
 	InvalidResponse(String),

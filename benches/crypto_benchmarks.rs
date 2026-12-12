@@ -1,30 +1,9 @@
-//! Cryptographic operation benchmarks for the Neo Rust SDK.
+//! Local benchmarks for key generation, signing and verification of SHA-256
+//! digests, hashing, account creation and WIF round trips.
 //!
-//! These benchmarks establish performance baselines for the security-critical
-//! cryptographic primitives used throughout the SDK: ECDSA key generation,
-//! signing, signature verification, hashing, and address/WIF derivation.
-//!
-//! Run with:
-//! ```bash
-//! cargo criterion --bench crypto_benchmarks          # statistical, HTML reports
-//! cargo bench     --bench crypto_benchmarks          # plain cargo fallback
-//! ```
-//!
-//! ## Performance Baselines (v3.3.0, x86_64, release profile)
-//!
-//! | Operation                     | Class | Target p50 | Target p99 |
-//! |-------------------------------|-------|-----------:|-----------:|
-//! | `key_pair_generation`         | micro |   ~50 µs   |   <150 µs  |
-//! | `ecdsa_sign_prehash`          | micro |   ~35 µs   |   <10 ms   | <- Phase 5 KPI
-//! | `ecdsa_verify`                | micro |   ~70 µs   |   <200 µs  |
-//! | `hash256_1kb`                 | micro |   ~2 µs    |   <5 µs    |
-//! | `hash256_1mb`                 | micro |   ~1.8 ms  |   <4 ms    |
-//! | `account_create` (macro)      | macro |   ~55 µs   |   <200 µs  |
-//! | `wif_roundtrip` (macro)       | macro |   ~60 µs   |   <200 µs  |
-//!
-//! Baselines are indicative; the authoritative numbers live in Criterion's
-//! `target/criterion/**/estimates.json` and are compared automatically in CI.
-//! The Phase 5 acceptance KPI is: p99 latency for single-key signing < 10 ms.
+//! Run with cargo bench --locked -p neo3 --bench crypto_benchmarks.
+//! A failed verification aborts the benchmark. The benchmark workflow compares
+//! means across revisions and reports percentiles from Criterion's samples.
 
 use std::time::Duration;
 
@@ -32,14 +11,11 @@ use criterion::{
 	BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
 };
 use neo3::{
-	neo_crypto::{HashableForVec, KeyPair, Secp256r1PublicKeyExt},
+	neo_crypto::{HashableForVec, KeyPair, KeyPairExt, Secp256r1PublicKeyExt},
 	neo_protocol::{Account, AccountTrait},
 };
 
-/// Shared measurement configuration so every group has consistent, statistically
-/// meaningful warmup and sampling. Micro-benchmarks are extremely fast, so we
-/// use a generous sample count to tighten the confidence interval that feeds
-/// the p95/p99 percentile estimates.
+/// Shared sampling settings for the cryptographic microbenchmarks.
 fn micro_group<'a>(
 	c: &'a mut Criterion,
 	name: &str,
@@ -61,15 +37,14 @@ fn micro_group<'a>(
 fn bench_key_generation(c: &mut Criterion) {
 	let mut group = micro_group(c, "crypto/keygen");
 	group.bench_function("key_pair_generation", |b| {
-		b.iter(|| std::hint::black_box(KeyPair::new_random()))
+		b.iter(|| std::hint::black_box(KeyPair::generate().unwrap()))
 	});
 	group.finish();
 }
 
-/// ECDSA signing over a pre-hashed 32-byte digest. This is the Phase 5 KPI
-/// path: p99 must remain below 10 ms.
+/// ECDSA signing over a precomputed 32-byte digest.
 fn bench_signing(c: &mut Criterion) {
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().unwrap();
 	let message = b"Neo N3 signing benchmark payload - deterministic content.";
 	let message_hash = message.sha256();
 
@@ -86,7 +61,7 @@ fn bench_signing(c: &mut Criterion) {
 
 /// ECDSA signature verification.
 fn bench_verification(c: &mut Criterion) {
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().unwrap();
 	let message = b"Neo N3 signing benchmark payload - deterministic content.";
 	let message_hash = message.sha256();
 	let signature = key_pair.private_key_ref().unwrap().sign_prehash(&message_hash).unwrap();
@@ -94,9 +69,10 @@ fn bench_verification(c: &mut Criterion) {
 	let mut group = micro_group(c, "crypto/verify");
 	group.bench_function("ecdsa_verify", |b| {
 		b.iter(|| {
-			std::hint::black_box(
-				key_pair.public_key_ref().verify(&message_hash, &signature).is_ok(),
-			)
+			key_pair
+				.public_key_ref()
+				.verify_prehash(std::hint::black_box(&message_hash), &signature)
+				.expect("benchmark signature must verify")
 		});
 	});
 	group.finish();
@@ -130,7 +106,7 @@ fn bench_account_creation(c: &mut Criterion) {
 		b.iter(|| std::hint::black_box(Account::create().unwrap()))
 	});
 
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().unwrap();
 	group.bench_function("address_from_public_key", |b| {
 		b.iter(|| {
 			let account = Account::from_key_pair(key_pair.clone(), None, None).unwrap();
@@ -142,7 +118,7 @@ fn bench_account_creation(c: &mut Criterion) {
 
 /// WIF export/import round-trip (base58 + checksum + key material handling).
 fn bench_wif_roundtrip(c: &mut Criterion) {
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().unwrap();
 	let wif = key_pair.export_as_wif().unwrap();
 
 	let mut group = micro_group(c, "crypto/wif");

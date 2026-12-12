@@ -1,112 +1,82 @@
 use neo3::{
-	neo_builder::{CallFlags, ScriptBuilder, Signer},
+	neo_builder::{AccountSigner, checked_valid_until_block},
 	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_crypto::HashableForVec,
+	neo_contract::{ContractManagement, SmartContractTrait},
 	neo_protocol::{Account, AccountTrait},
-	neo_types::{ContractParameter, NeoVMStateType, ScriptHash},
+	neo_types::{ContractManifest, NefFile, NefFileExt, ScriptHash},
 };
-use std::env;
-use std::path::PathBuf;
-use std::str::FromStr;
+use std::{env, error::Error};
 
-/// Demonstrates how to build a deploy transaction using a real NEF + manifest,
-/// simulate it, and compute the expected contract hash. This example does not
-/// broadcast the transaction; it focuses on creating a working deployment script.
+const NEF: &[u8] =
+	include_bytes!("../../../test_resources/responses/contract/contracts/TestContract.nef");
+const MANIFEST: &str =
+	include_str!("../../../test_resources/responses/contract/contracts/TestContract.manifest.json");
+
+fn deployment_hash(sender: ScriptHash, nef: &NefFile) -> Result<ScriptHash, Box<dyn Error>> {
+	let manifest = ContractManifest::from_json_str(MANIFEST)?;
+	Ok(ContractManagement::<HttpProvider>::calc_contract_hash(
+		sender,
+		nef.checksum,
+		&manifest.name,
+	)?)
+}
+
+/// Prepare and simulate a TestNet deployment without signing or broadcasting.
+/// Provide a public NEO_DEPLOYER_ADDRESS or use the existing NEO_WIF setting.
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	println!("🚀 Neo N3 Smart Contract Deployment Example (TestNet)");
-	println!("====================================================");
-
-	// 1) Connect to TestNet
-	let client = RpcClient::new(HttpProvider::new("https://testnet1.neo.org:443")?);
-	println!("   ✅ Connected to TestNet");
-
-	// 2) Load deployer key from environment (avoid hardcoding secrets).
-	let deployer_wif = env::var("NEO_WIF")?;
-	let deployer = Account::from_wif(&deployer_wif)?;
-	println!("   📍 Deployer: {}", deployer.get_address());
-
-	// 3) Load NEF + manifest fixtures from repo
-	let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-	let nef_bytes = std::fs::read(
-		manifest_dir
-			.join("../..")
-			.join("test_resources/responses/contract/contracts/TestContract.nef"),
-	)?;
-	let manifest_json = std::fs::read_to_string(
-		manifest_dir
-			.join("../..")
-			.join("test_resources/responses/contract/contracts/TestContract.manifest.json"),
-	)?;
-	println!(
-		"   📦 Loaded NEF ({} bytes) and manifest ({} bytes)",
-		nef_bytes.len(),
-		manifest_json.len()
-	);
-
-	// 4) Build deploy script (ContractManagement.deploy)
-	let mgmt_hash = ScriptHash::from_str("fffdc93764dbaddd97c48f252a53ea4643faa3fd")?;
-	let deploy_params = vec![
-		ContractParameter::byte_array(nef_bytes.clone()),
-		ContractParameter::string(manifest_json.clone()),
-		ContractParameter::any(),
-	];
-	let deploy_script = ScriptBuilder::new()
-		.contract_call(&mgmt_hash, "deploy", &deploy_params, Some(CallFlags::ALL))?
-		.to_bytes();
-	println!("   🔧 Deployment script size: {} bytes", deploy_script.len());
-
-	// 5) Simulate deployment to inspect VM state and gas
-	match client.invoke_script(hex::encode(&deploy_script), vec![]).await {
-		Ok(sim) => {
-			println!("   🧪 Simulation state: {:?}", sim.state);
-			println!("   ⛽ Gas consumed (simulation): {}", sim.gas_consumed);
-			println!("   🧱 Stack items returned: {}", sim.stack.len());
+async fn main() -> Result<(), Box<dyn Error>> {
+	let sender = match env::var("NEO_DEPLOYER_ADDRESS") {
+		Ok(address) => {
+			use neo3::neo_types::ScriptHashExtension;
+			ScriptHash::from_address(&address)?
 		},
-		Err(e) => {
-			println!("   ⚠️  Simulation failed: {e}");
-			println!("      (Ensure the node is reachable and accepts invokeScript calls)");
+		Err(env::VarError::NotPresent) => {
+			Account::from_wif(&env::var("NEO_WIF")?)?.get_script_hash()
 		},
+		Err(error) => return Err(error.into()),
 	};
+	let nef = NefFile::from_bytes(NEF)?;
+	let expected = deployment_hash(sender, &nef)?;
+	println!("Expected contract hash: {expected:#x}");
 
-	// 6) Compute expected contract hash (simplified demo hash)
-	let expected_hash = calculate_contract_hash(&deployer.get_script_hash(), &manifest_json)?;
-	println!("   🔑 Expected contract hash: {expected_hash}");
-
-	// 7) (Optional) Build a transaction with signer; not signed/broadcast here
-	let builder: neo3::neo_builder::TransactionBuilder<HttpProvider> =
-		neo3::neo_builder::TransactionBuilder::new();
-	let builder = builder.set_script(Some(deploy_script.clone()));
-	let builder = builder.set_signers(vec![Signer::AccountSigner(
-		neo3::neo_builder::AccountSigner::called_by_entry_hash160(deployer.get_script_hash())?,
-	)])?;
-	let block_height = match client.get_block_count().await {
-		Ok(h) => h,
-		Err(e) => {
-			println!("   ⚠️  Could not fetch latest block height: {e}");
-			0
-		},
-	};
-	let _builder = builder.valid_until_block(block_height + 1000)?;
-	println!("   📝 Transaction ready for signing (valid until block {})", block_height + 1000);
-	println!("   💡 Sign and send with your own key when ready.");
-
+	let client = RpcClient::new(HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?);
+	let management = ContractManagement::new(Some(&client));
+	let expiry = checked_valid_until_block(
+		client.get_block_count().await?,
+		client.max_valid_until_block_increment().min(1000),
+	)?;
+	let signer = AccountSigner::called_by_entry_hash160(sender)?;
+	let builder = management
+		.deploy(&nef, MANIFEST.as_bytes(), None)
+		.await?
+		.set_signers(vec![signer.into()])?
+		.valid_until_block(expiry)?;
+	let script = builder.script().as_deref().ok_or("Missing deployment script")?;
+	let simulation = client.invoke_script_bytes(script, builder.signers()).await?;
+	if simulation.has_state_fault() {
+		return Err(format!(
+			"Deployment simulation failed: {:?} {:?}",
+			simulation.state, simulation.exception
+		)
+		.into());
+	}
+	println!("Simulation succeeded. Transaction valid until block {expiry}.");
+	println!("GAS consumed in base units: {}", simulation.gas_consumed);
 	Ok(())
 }
 
-fn calculate_contract_hash(
-	sender: &neo3::neo_types::ScriptHash,
-	manifest_json: &str,
-) -> Result<neo3::neo_types::ScriptHash, Box<dyn std::error::Error>> {
-	// Demo-only hash: SHA256(sender || manifest_json) then take first 20 bytes.
-	let mut data = Vec::new();
-	data.extend_from_slice(sender.as_bytes());
-	data.extend_from_slice(manifest_json.as_bytes());
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::str::FromStr;
 
-	let hash = data.hash256();
-	Ok(neo3::neo_types::ScriptHash::from_slice(&hash[..20]))
-}
-
-fn _assert_display_state(state: NeoVMStateType) -> String {
-	format!("{:?}", state)
+	#[test]
+	fn fixture_hash_uses_sender_checksum_and_manifest_name() {
+		let sender = ScriptHash::from_str("131211100f0e0d0c0b0a09080706050403020100").unwrap();
+		let nef = NefFile::from_bytes(NEF).unwrap();
+		assert_eq!(nef.checksum, 0xa0390f76);
+		// Hash160 of ABORT, the wire-order sender, PUSHINT64 checksum and "TestContract".
+		let expected = ScriptHash::from_str("5a5df5ea7af09045aac2b679821b8cc2ae25606b").unwrap();
+		assert_eq!(deployment_hash(sender, &nef).unwrap(), expected);
+	}
 }

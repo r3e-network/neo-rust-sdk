@@ -1,4 +1,4 @@
-use neo3::neo_crypto::KeyPair;
+use neo3::neo_crypto::{KeyPair, KeyPairExt};
 
 /// Production-ready comprehensive NEP-2 encryption concept demonstration
 /// showing the principles and security features of password-protected private keys
@@ -8,8 +8,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 1. Generate test key pairs for demonstration
 	println!("\n1. 🎲 Generating test key pairs...");
-	let key_pair_1 = KeyPair::new_random();
-	let key_pair_2 = KeyPair::new_random();
+	let key_pair_1 = KeyPair::generate()?;
+	let key_pair_2 = KeyPair::generate()?;
 	println!("✅ Generated 2 test key pairs successfully");
 	println!("   Key Pair 1 Address: {}", key_pair_1.get_address());
 	println!("   Key Pair 2 Address: {}", key_pair_2.get_address());

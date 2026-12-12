@@ -51,7 +51,7 @@
 //!
 //! async fn contract_examples() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Set up a client connection
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     // Create accounts for testing
@@ -89,7 +89,7 @@
 //!
 //! async fn deploy_contract_example() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Set up a client connection
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     // Load contract files (NEF and manifest)
@@ -119,6 +119,7 @@
 pub use account_events::{AccountEventQuery, AccountEventResult};
 pub use contract_error::*;
 pub use contract_management::*;
+pub use event_cursor::EventCursor;
 pub use events::*;
 pub use famous::*;
 pub use fungible_token_contract::*;
@@ -130,6 +131,7 @@ pub use neo_token::*;
 pub use neo_uri::*;
 pub use nft_contract::*;
 pub use notary::*;
+pub use oracle::*;
 pub use policy_contract::*;
 pub use role_management::*;
 pub use traits::*;
@@ -138,6 +140,7 @@ pub use treasury::*;
 mod account_events;
 mod contract_error;
 mod contract_management;
+mod event_cursor;
 mod events;
 mod famous;
 mod fungible_token_contract;
@@ -149,6 +152,7 @@ mod neo_token;
 mod neo_uri;
 mod nft_contract;
 mod notary;
+mod oracle;
 mod policy_contract;
 mod role_management;
 mod traits;

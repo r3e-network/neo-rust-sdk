@@ -70,7 +70,7 @@ use std::str::FromStr;
 
 ### **Provider Setup**
 ```rust
-let provider = providers::HttpProvider::new("https://testnet1.neo.org:443/")?;
+let provider = providers::HttpProvider::new("https://testnet1.neo.coz.io:443/")?;
 let client = providers::RpcClient::new(provider);
 ```
 
@@ -119,8 +119,8 @@ cargo run --example query_neo
 ## 🔗 Network Configuration
 
 Examples default to Neo N3 TestNet:
-- **TestNet RPC**: `https://testnet1.neo.org:443/`
-- **MainNet RPC**: `https://mainnet1.neo.org:443/` (change in code)
+- **TestNet RPC**: `https://testnet1.neo.coz.io:443/`
+- **MainNet RPC**: `https://mainnet1.neo.coz.io:443/` (change in code)
 
 ## 📚 Additional Resources
 

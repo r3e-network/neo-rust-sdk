@@ -1,6 +1,11 @@
 [registry]
 default = "crates-io"
 
+[env]
+# neo-vm 0.23.0 still declares #![feature(never_type)] on Rust 1.100,
+# where never_type is already stable. Remove when the dependency drops it.
+RUSTC_BOOTSTRAP = { value = "neo_vm", force = false }
+
 [build]
 # Enable all features during documentation generation
 rustdocflags = ["--cfg", "docsrs"]

@@ -136,7 +136,14 @@ impl From<neo3::neo_builder::BuilderError> for CliError {
 // Implement From trait for TransactionError
 impl From<neo3::neo_builder::TransactionError> for CliError {
 	fn from(error: neo3::neo_builder::TransactionError) -> Self {
-		CliError::Transaction(error.to_string())
+		match error {
+			neo3::neo_builder::TransactionError::BroadcastHashMismatch { expected, actual } => {
+				CliError::Transaction(format!(
+					"Node returned {actual:#x} for transaction {expected:#x}. Check its status before retrying."
+				))
+			},
+			other => CliError::Transaction(other.to_string()),
+		}
 	}
 }
 

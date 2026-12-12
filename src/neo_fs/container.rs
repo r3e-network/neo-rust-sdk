@@ -52,7 +52,7 @@ pub struct Container {
 
 	/// Container creation timestamp
 	#[serde(skip_serializing_if = "Option::is_none")]
-	#[serde(with = "time::serde::timestamp::option")]
+	#[serde(default, with = "time::serde::timestamp::option")]
 	pub creation: Option<OffsetDateTime>,
 
 	/// Container version

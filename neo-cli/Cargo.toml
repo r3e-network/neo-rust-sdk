@@ -1,8 +1,8 @@
 [package]
 name = "neo-cli"
-version = "6.0.0"
+version = "7.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 description = "Command-line interface for the NeoRust SDK"
 authors = ["R3E Network (c) 2020-2026"]
@@ -24,7 +24,7 @@ files = []
 neofs = []
 
 [dependencies]
-neo3 = { path = "..", version = "6.0.0", features = ["futures", "ledger", "ws"] }
+neo3 = { path = "..", version = "7.0.0", features = ["futures", "ledger", "ws"] }
 tokio = { version = "1.50", features = ["full"] }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -32,6 +32,7 @@ serde_json = "1.0"
 toml = "0.9"
 colored = "3.1"
 comfy-table = "7.2"
+tempfile = "3.27.0"
 dirs = "6.0"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "local-offset"] }
 base64 = "0.22.1"
@@ -42,21 +43,24 @@ dialoguer = "0.12"
 anyhow = "1.0"
 thiserror = "2.0.17"
 primitive-types = "0.14"
+num-bigint = "0.4"
 num-traits = "0.2"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+async-stream = "0.3.6"
 sha2 = "0.11"
 ripemd = "0.2"
 env_logger = "0.11.10"
 log = "0.4"
 mime_guess = "2.0"
 uuid = { version = "1.18", features = ["v4"] }
-aes-gcm = "0.10"
 bip39 = { version = "2.2", default-features = false, features = ["std", "rand"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aes-gcm = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.6.0"
 
 [dev-dependencies]
-tempfile = "3.27.0"
-assert_cmd = "2.2.0"
-predicates = "3.1.4"
+tungstenite = "0.29"
+neo3 = { path = "..", features = ["mock"] }

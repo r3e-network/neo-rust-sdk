@@ -286,7 +286,8 @@ fn spawn_ipc_server(
 		.name("ipc-server-thread".to_string())
 		.stack_size(STACK_SIZE)
 		.spawn(move || {
-			let rt = match runtime::Builder::new_current_thread().enable_io().build() {
+			let rt = match runtime::Builder::new_current_thread().enable_io().enable_time().build()
+			{
 				Ok(rt) => rt,
 				Err(err) => {
 					tracing::error!(error = %err, "failed to create ipc-server-thread async runtime");

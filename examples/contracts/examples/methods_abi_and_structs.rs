@@ -3,30 +3,34 @@
 //! This example demonstrates how to interact with Neo N3 smart contracts
 //! using structured parameters, method calls, and ABI-based interactions.
 
+use neo3::sdk::DecimalAmount;
 use neo3::{
 	neo_clients::{APITrait, HttpProvider, RpcClient},
 	neo_types::{
-		ContractParameter, ContractParameterMap, ScriptHash, ScriptHashExtension, StackItem,
+		ContractParameter, ContractParameterExt, InvocationResult, ScriptHash, ScriptHashExtension,
+		StackItem, StackValueExt,
 	},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, str::FromStr};
+use std::{collections::BTreeMap, str::FromStr};
 
 /// Represents a Neo N3 contract ABI method definition
-#[derive(Debug, Clone)]
+#[derive(Debug, Deserialize)]
 struct ContractMethod {
 	name: String,
 	parameters: Vec<MethodParameter>,
+	#[serde(rename = "returntype")]
 	return_type: String,
-	#[allow(dead_code)]
 	offset: u32,
 	safe: bool,
 }
 
 /// Represents a method parameter in the contract ABI
-#[derive(Debug, Clone)]
+#[derive(Debug, Deserialize)]
 struct MethodParameter {
 	name: String,
+	#[serde(rename = "type")]
 	param_type: String,
 }
 
@@ -53,74 +57,73 @@ struct SwapOperation {
 /// Simulated contract ABI parser and interaction helper
 struct ContractABI {
 	contract_hash: ScriptHash,
-	methods: HashMap<String, ContractMethod>,
-	client: RpcClient<HttpProvider>,
+	methods: BTreeMap<(String, usize), ContractMethod>,
 }
 
 impl ContractABI {
-	/// Create a new contract ABI instance
-	fn new(contract_hash: ScriptHash, client: RpcClient<HttpProvider>) -> Self {
-		Self { contract_hash, methods: HashMap::new(), client }
-	}
-
-	/// Load methods from a contract manifest
-	fn load_from_manifest(&mut self, manifest: &Value) -> Result<(), Box<dyn std::error::Error>> {
-		if let Some(abi) = manifest.get("abi")
-			&& let Some(methods) = abi.get("methods").and_then(|m| m.as_array())
-		{
-			for method in methods {
-				let name =
-					method.get("name").and_then(|n| n.as_str()).unwrap_or("unknown").to_string();
-				let return_type =
-					method.get("returntype").and_then(|r| r.as_str()).unwrap_or("Void").to_string();
-				let offset = method.get("offset").and_then(|o| o.as_u64()).unwrap_or(0) as u32;
-				let safe = method.get("safe").and_then(|s| s.as_bool()).unwrap_or(false);
-
-				let mut parameters = Vec::new();
-				if let Some(params) = method.get("parameters").and_then(|p| p.as_array()) {
-					for param in params {
-						let param_name = param
-							.get("name")
-							.and_then(|n| n.as_str())
-							.unwrap_or("param")
-							.to_string();
-						let param_type =
-							param.get("type").and_then(|t| t.as_str()).unwrap_or("Any").to_string();
-						parameters.push(MethodParameter { name: param_name, param_type });
-					}
-				}
-
-				let contract_method =
-					ContractMethod { name: name.clone(), parameters, return_type, offset, safe };
-
-				self.methods.insert(name, contract_method);
+	fn from_manifest(
+		contract_hash: ScriptHash,
+		manifest: Value,
+	) -> Result<Self, Box<dyn std::error::Error>> {
+		#[derive(Deserialize)]
+		struct Manifest {
+			abi: Abi,
+		}
+		#[derive(Deserialize)]
+		struct Abi {
+			methods: Vec<ContractMethod>,
+		}
+		let manifest: Manifest = serde_json::from_value(manifest)?;
+		let mut methods = BTreeMap::new();
+		for method in manifest.abi.methods {
+			if method.name.is_empty() {
+				return Err("ABI method name is empty".into());
+			}
+			let key = (method.name.clone(), method.parameters.len());
+			if methods.insert(key, method).is_some() {
+				return Err("Duplicate ABI method with the same name and arity".into());
 			}
 		}
-		Ok(())
+		Ok(Self { contract_hash, methods })
 	}
 
-	/// Call a contract method with structured parameters
 	async fn call_method(
 		&self,
+		client: &RpcClient<HttpProvider>,
 		method_name: &str,
 		params: Vec<ContractParameter>,
 	) -> Result<StackItem, Box<dyn std::error::Error>> {
-		if let Some(method) = self.methods.get(method_name) {
-			println!("   📞 Calling method: {}", method.name);
-			println!("       Parameters: {}", params.len());
-			println!("       Return type: {}", method.return_type);
-			println!("       Safe: {}", method.safe);
+		let method =
+			self.methods.get(&(method_name.to_owned(), params.len())).ok_or_else(|| {
+				format!("No ABI method {method_name} with {} arguments", params.len())
+			})?;
+		println!("   📞 Calling {} at offset {}", method.name, method.offset);
+		let result = client
+			.invoke_function(&self.contract_hash, method.name.clone(), params, None)
+			.await?;
+		Self::read_result(method_name, result)
+	}
 
-			let result = self
-				.client
-				.invoke_function(&self.contract_hash, method_name.to_string(), params, None)
-				.await?;
-
-			if let Some(stack_item) = result.stack.first() {
-				return Ok(stack_item.clone());
-			}
+	fn read_result(
+		method_name: &str,
+		result: InvocationResult,
+	) -> Result<StackItem, Box<dyn std::error::Error>> {
+		if result.has_state_fault() {
+			return Err(format!(
+				"{method_name} failed with {:?}: {}",
+				result.state,
+				result.exception.as_deref().unwrap_or("no details")
+			)
+			.into());
 		}
-		Err(format!("Method {method_name} not found").into())
+		let [value] = result.stack.as_slice() else {
+			return Err(format!(
+				"{method_name} returned {} stack items, expected one",
+				result.stack.len()
+			)
+			.into());
+		};
+		Ok(value.clone())
 	}
 
 	/// Convert a TokenTransfer struct to contract parameters
@@ -134,7 +137,7 @@ impl ContractABI {
 		Ok(vec![
 			ContractParameter::h160(&from_hash),
 			ContractParameter::h160(&to_hash),
-			ContractParameter::integer(transfer.amount as i64),
+			ContractParameter::integer(transfer.amount.into()),
 			match &transfer.data {
 				Some(data) => ContractParameter::byte_array(data.clone()),
 				None => ContractParameter::any(),
@@ -154,9 +157,9 @@ impl ContractABI {
 		Ok(vec![
 			ContractParameter::h160(&token_in_hash),
 			ContractParameter::h160(&token_out_hash),
-			ContractParameter::integer(swap.amount_in as i64),
-			ContractParameter::integer(swap.min_amount_out as i64),
-			ContractParameter::integer(swap.deadline as i64),
+			ContractParameter::integer(swap.amount_in.into()),
+			ContractParameter::integer(swap.min_amount_out.into()),
+			ContractParameter::integer(swap.deadline.into()),
 			ContractParameter::h160(&recipient_hash),
 		])
 	}
@@ -167,20 +170,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("📋 Neo N3 Contract Methods, ABI and Structured Data Example");
 	println!("==========================================================");
 
-	// 1. Connect to Neo N3 TestNet
-	println!("\n1️⃣ Connecting to Neo N3 TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")?;
-	let client = RpcClient::new(provider);
-
-	if let Ok(block_count) = client.get_block_count().await {
-		println!("   ✅ Connected to TestNet");
-		println!("   📦 Current block: {block_count}");
+	// Only read the network when an RPC endpoint was explicitly supplied.
+	let client = std::env::var("NEO_RPC_URL")
+		.ok()
+		.map(|url| HttpProvider::new(url.as_str()).map(RpcClient::new))
+		.transpose()?;
+	if let Some(client) = &client {
+		println!("1️⃣ Block count {}", client.get_block_count().await?);
+	} else {
+		println!("1️⃣ Offline mode. Set NEO_RPC_URL to query GAS on a node.");
 	}
 
 	// 2. Set up contract ABI for GAS token (NEP-17)
 	println!("\n2️⃣ Setting up contract ABI...");
 	let gas_hash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-	let mut gas_contract = ContractABI::new(gas_hash, client.clone());
 
 	// Simulate loading ABI from contract manifest
 	let gas_manifest = json!({
@@ -247,28 +250,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		}
 	});
 
-	gas_contract.load_from_manifest(&gas_manifest)?;
+	let gas_contract = ContractABI::from_manifest(gas_hash, gas_manifest)?;
 	println!("   ✅ Loaded {} methods from ABI", gas_contract.methods.len());
 
-	// 3. Demonstrate structured method calls
-	println!("\n3️⃣ Calling contract methods with ABI...");
-
-	// Call symbol method
-	let symbol_result = gas_contract.call_method("symbol", vec![]).await?;
-	if let Some(symbol) = symbol_result.as_string() {
-		println!("   💎 Token symbol: {symbol}");
-	}
-
-	// Call decimals method
-	let decimals_result = gas_contract.call_method("decimals", vec![]).await?;
-	if let Some(decimals) = decimals_result.as_int() {
-		println!("   🔢 Token decimals: {decimals}");
-	}
-
-	// Call totalSupply method
-	let supply_result = gas_contract.call_method("totalSupply", vec![]).await?;
-	if let Some(supply) = supply_result.as_int() {
-		println!("   📊 Total supply: {} GAS", supply as f64 / 100_000_000.0);
+	if let Some(client) = &client {
+		println!("\n3️⃣ Calling contract methods with ABI...");
+		let symbol = gas_contract.call_method(client, "symbol", vec![]).await?;
+		println!("   Token symbol {}", symbol.as_string().ok_or("Invalid symbol")?);
+		let decimals = gas_contract.call_method(client, "decimals", vec![]).await?;
+		if decimals.as_int() != Some(8) {
+			return Err("Unexpected GAS decimal scale".into());
+		}
+		let supply = gas_contract.call_method(client, "totalSupply", vec![]).await?;
+		println!(
+			"   Total supply {} GAS",
+			format_gas(supply.as_int().ok_or("Invalid GAS supply")?)?
+		);
 	}
 
 	// 4. Demonstrate structured data usage
@@ -277,7 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Create a TokenTransfer struct
 	let transfer = TokenTransfer {
 		from: "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1".to_string(),
-		to: "NTrezV3bgHEjFfWw3Jwz8XnCxwU8cJNTSi".to_string(),
+		to: "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc".to_string(),
 		amount: 1_00000000, // 1 GAS
 		data: Some(b"Hello Neo!".to_vec()),
 	};
@@ -285,7 +282,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   📤 Transfer struct:");
 	println!("       From: {}", transfer.from);
 	println!("       To: {}", transfer.to);
-	println!("       Amount: {} GAS", transfer.amount as f64 / 100_000_000.0);
+	println!("       Amount: {} GAS", format_gas(transfer.amount)?);
 	println!("       Data: {:?}", transfer.data);
 
 	// Convert struct to contract parameters
@@ -299,7 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		token_in: "d2a4cff31913016155e38e474a2c06d08be276cf".to_string(), // GAS
 		token_out: "ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5".to_string(), // NEO
 		amount_in: 10_00000000,                                           // 10 GAS
-		min_amount_out: 1_00000000,                                       // 1 NEO minimum
+		min_amount_out: 1,                                                // 1 NEO minimum
 		deadline: 1700000000,                                             // Unix timestamp
 		recipient: "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1".to_string(),
 	};
@@ -307,8 +304,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   🔄 Swap operation struct:");
 	println!("       Token In: 0x{}", swap.token_in);
 	println!("       Token Out: 0x{}", swap.token_out);
-	println!("       Amount In: {} GAS", swap.amount_in as f64 / 100_000_000.0);
-	println!("       Min Amount Out: {} NEO", swap.min_amount_out as f64 / 100_000_000.0);
+	println!("       Amount In: {} GAS", format_gas(swap.amount_in)?);
+	println!("       Min Amount Out: {} NEO", swap.min_amount_out);
 	println!("       Deadline: {}", swap.deadline);
 	println!("       Recipient: {}", swap.recipient);
 
@@ -319,7 +316,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\n6️⃣ Parameter type demonstrations...");
 
 	println!("   🔢 Integer parameter:");
-	let int_param = ContractParameter::integer(42);
+	let int_param = ContractParameter::integer(42i64.into());
 	println!("       Value: {int_param:?}");
 
 	println!("   📝 String parameter:");
@@ -334,25 +331,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("   📦 Array parameter:");
 	let array_param = ContractParameter::array(vec![
-		ContractParameter::integer(1),
-		ContractParameter::integer(2),
-		ContractParameter::integer(3),
+		ContractParameter::integer(1i64.into()),
+		ContractParameter::integer(2i64.into()),
+		ContractParameter::integer(3i64.into()),
 	]);
 	println!("       Value: {array_param:?}");
 
 	println!("   🗂️ Map parameter:");
-	let mut map = HashMap::new();
-	map.insert(ContractParameter::string("key1".to_string()), ContractParameter::integer(100));
-	map.insert(
-		ContractParameter::string("key2".to_string()),
-		ContractParameter::string("value2".to_string()),
-	);
-	let map_param = ContractParameter::map(ContractParameterMap(map));
+	let map = vec![
+		(ContractParameter::string("key1".to_string()), ContractParameter::integer(100i64.into())),
+		(
+			ContractParameter::string("key2".to_string()),
+			ContractParameter::string("value2".to_string()),
+		),
+	];
+	let map_param = ContractParameter::map(map);
 	println!("       Value: {map_param:?}");
 
 	// 7. Method signature analysis
 	println!("\n7️⃣ Method signature analysis...");
-	for (name, method) in &gas_contract.methods {
+	for ((name, _), method) in &gas_contract.methods {
 		println!("   📋 Method: {name}");
 		println!("       Parameters: {}", method.parameters.len());
 		for param in &method.parameters {
@@ -363,15 +361,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		println!();
 	}
 
-	// 8. Real balance check with structured call
-	println!("8️⃣ Real balance check using structured approach...");
-	let test_address = "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1";
-	let address_hash = ScriptHash::from_address(test_address)?;
-	let balance_params = vec![ContractParameter::h160(&address_hash)];
-
-	let balance_result = gas_contract.call_method("balanceOf", balance_params).await?;
-	if let Some(balance) = balance_result.as_int() {
-		println!("   💰 Balance for {}: {} GAS", test_address, balance as f64 / 100_000_000.0);
+	if let Some(client) = &client {
+		let balance = gas_contract.call_method(client, "balanceOf", vec![hash_param]).await?;
+		println!(
+			"8️⃣ Balance for {address} is {} GAS",
+			format_gas(balance.as_int().ok_or("Invalid GAS balance")?)?
+		);
 	}
 
 	println!("\n✅ Contract methods, ABI and structured data example completed!");
@@ -379,4 +374,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   using structured data and ABI-based method calls in Neo N3");
 
 	Ok(())
+}
+
+fn format_gas(units: impl ToString) -> Result<DecimalAmount, Box<dyn std::error::Error>> {
+	Ok(DecimalAmount::try_from_raw(units.to_string(), 8)?)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn rejects_incomplete_manifest_and_conflicting_signatures() {
+		let parse = |manifest| ContractABI::from_manifest(ScriptHash::zero(), manifest);
+		assert!(parse(json!({})).is_err());
+		let row =
+			json!({"name":"test","parameters":[],"returntype":"Integer","offset":1,"safe":true});
+		assert!(parse(json!({"abi":{"methods":[row,row]}})).is_err());
+		let mut other = row.clone();
+		other["parameters"] = json!([{"name":"x","type":"Integer"}]);
+		assert_eq!(parse(json!({"abi":{"methods":[row,other]}})).unwrap().methods.len(), 2);
+	}
+
+	#[test]
+	fn distinguishes_faults_from_missing_results() {
+		let decode = |state: &str, stack| {
+			let result = serde_json::from_value(json!({"state":state,"stack":stack})).unwrap();
+			ContractABI::read_result("symbol", result)
+		};
+		assert!(decode("HALT", json!([])).unwrap_err().to_string().contains("0 stack items"));
+		assert!(
+			decode("FAULT", json!([{"type":"Integer","value":"1"}]))
+				.unwrap_err()
+				.to_string()
+				.contains("failed")
+		);
+	}
+
+	#[test]
+	fn amounts_above_i64_max_remain_positive() {
+		let abi =
+			ContractABI::from_manifest(ScriptHash::zero(), json!({"abi":{"methods":[]}})).unwrap();
+		let transfer = TokenTransfer {
+			from: "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1".into(),
+			to: "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc".into(),
+			amount: u64::MAX,
+			data: None,
+		};
+		let params = abi.token_transfer_to_params(&transfer).unwrap();
+		assert_eq!(params[2], ContractParameter::integer(u64::MAX.into()));
+		assert_eq!(format_gas(u64::MAX).unwrap().raw_u64(), Some(u64::MAX));
+	}
 }

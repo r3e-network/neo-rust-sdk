@@ -67,7 +67,8 @@ impl GaslessConfig {
 		self.policy.permits_contract_checked(contract)
 	}
 
-	/// Checks a signed transaction's fees against the policy's fee cap.
+	/// Checks the final system and network fees against the policy's fee cap.
+	/// SDK transfers run this check before creating either signature.
 	///
 	/// `system_fee` and `network_fee` are the transaction's fields, in
 	/// datoshi; the cap applies to their sum.
@@ -151,17 +152,22 @@ impl SponsorPolicy {
 		system_fee: i64,
 		network_fee: i64,
 	) -> Result<(), BuilderError> {
-		let Some(cap) = self.max_fee_per_tx else {
-			return Ok(());
-		};
+		if system_fee < 0 || network_fee < 0 {
+			return Err(BuilderError::SignerConfiguration(format!(
+				"transaction fees ({system_fee} system, {network_fee} network) must be non-negative"
+			)));
+		}
 		let total = system_fee
 			.checked_add(network_fee)
 			.and_then(|total| u64::try_from(total).ok())
 			.ok_or_else(|| {
 				BuilderError::SignerConfiguration(format!(
-					"transaction fees ({system_fee} system, {network_fee} network) are not a valid non-negative amount"
+					"transaction fees ({system_fee} system, {network_fee} network) overflow valid fee bounds"
 				))
 			})?;
+		let Some(cap) = self.max_fee_per_tx else {
+			return Ok(());
+		};
 		if total <= cap {
 			Ok(())
 		} else {
@@ -174,7 +180,7 @@ impl SponsorPolicy {
 
 /// Builds the signer list of a transaction whose fees are paid by `sponsor`.
 ///
-/// The sponsor comes first with a [`WitnessScope::NONE`] scope so that it only
+/// The sponsor comes first with a [`crate::neo_builder::WitnessScope::NONE`] scope so that it only
 /// pays; `sender` follows with a `CalledByEntry` scope.
 ///
 /// # Errors
@@ -370,5 +376,17 @@ mod tests {
 			builder.sign().await,
 			Err(BuilderError::InvalidConfiguration(message)) if message.contains("does not hold a private key")
 		));
+	}
+
+	#[test]
+	fn sponsor_policy_rejects_negative_fees_with_or_without_cap() {
+		let uncapped = SponsorPolicy::new();
+		assert!(uncapped.permits_transaction_fee(-1, 100).is_err());
+		assert!(uncapped.permits_transaction_fee(100, -1).is_err());
+
+		let capped = SponsorPolicy::new().with_max_fee(1000);
+		assert!(capped.permits_transaction_fee(-500, 600).is_err());
+		assert!(capped.permits_transaction_fee(500, -100).is_err());
+		assert!(capped.permits_transaction_fee(500, 500).is_ok());
 	}
 }

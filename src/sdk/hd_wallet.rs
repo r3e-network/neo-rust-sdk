@@ -65,6 +65,8 @@ const HD_WALLET_NONCE_LEN: usize = 16;
 const HD_WALLET_KEY_MATERIAL_LEN: usize = 64;
 const HD_WALLET_TAG_LEN: usize = 32;
 
+const HARDENED: u32 = 1 << 31;
+
 /// HD wallet derivation path components
 ///
 /// Represents a BIP-44 compliant derivation path for hierarchical deterministic
@@ -72,7 +74,7 @@ const HD_WALLET_TAG_LEN: usize = 32;
 /// where apostrophes (') indicate hardened derivation.
 ///
 /// For Neo, the standard path is m/44'/888'/account'/0/index
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DerivationPath {
 	/// Purpose (BIP-44 = 44')
 	purpose: u32,
@@ -103,95 +105,93 @@ impl DerivationPath {
 	///
 	/// # Errors
 	///
-	/// Returns an error if `account` is >= 2^31 and cannot be hardened.
+	/// The account and address indices must each be less than 2^31.
 	pub fn new_neo(account: u32, index: u32) -> Result<Self, NeoError> {
-		let account = account.checked_add(0x80000000).ok_or_else(|| NeoError::Wallet {
-			message: format!(
-				"Account index {} cannot be hardened (max {})",
-				account, 2_147_483_647
-			),
-			source: None,
-			recovery: ErrorRecovery::new().suggest("Use an account index below 2147483648"),
-		})?;
+		if account >= HARDENED || index >= HARDENED {
+			return Err(Self::index_error());
+		}
 		Ok(Self {
-			purpose: 0x80000000 + 44,    // 44' hardened
-			coin_type: 0x80000000 + 888, // 888' for NEO
-			account,                     // account' hardened
-			change: 0,                   // external addresses
+			purpose: HARDENED | 44,
+			coin_type: HARDENED | 888,
+			account: HARDENED | account,
+			change: 0,
 			index,
 		})
 	}
 
-	/// Parse a derivation path string
-	///
-	/// Format: m/44'/888'/0'/0/0
-	pub fn from_string(path: &str) -> Result<Self, NeoError> {
-		let parts: Vec<&str> = path.trim_start_matches("m/").split('/').collect();
-
-		if parts.len() != 5 {
-			return Err(NeoError::Wallet {
-				message: "Invalid derivation path format".to_string(),
-				source: None,
-				recovery: ErrorRecovery::new()
-					.suggest("Use format: m/44'/888'/account'/change/index")
-					.doc("https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki"),
-			});
+	fn index_error() -> NeoError {
+		NeoError::Wallet {
+			message: "Derivation indices must be between 0 and 2147483647".into(),
+			source: None,
+			recovery: ErrorRecovery::new()
+				.suggest("Use an apostrophe after the index for a hardened child"),
 		}
+	}
 
-		let parse_component = |s: &str| -> Result<u32, NeoError> {
-			let hardened = s.ends_with('\'');
-			let num_str = if hardened { &s[..s.len() - 1] } else { s };
+	/// Parse five decimal indices, with an optional leading `m/` and an
+	/// optional apostrophe on each hardened index. Example: `m/44'/888'/0'/0/0`.
+	pub fn from_string(path: &str) -> Result<Self, NeoError> {
+		path.parse()
+	}
 
-			let num = num_str.parse::<u32>().map_err(|e| NeoError::Wallet {
-				message: format!("Invalid path component: {}", s),
-				source: Some(Box::new(e)),
-				recovery: ErrorRecovery::new(),
-			})?;
-
-			// BIP-32 indices must fit in 31 bits; hardening sets bit 31.
-			if hardened && num >= 0x80000000 {
-				return Err(NeoError::Wallet {
-					message: format!(
-						"Hardened index {} is out of range (max {})",
-						num, 2_147_483_647
-					),
-					source: None,
-					recovery: ErrorRecovery::new().suggest("Use an index below 2147483648"),
-				});
-			}
-			num.checked_add(if hardened { 0x80000000 } else { 0 })
-				.ok_or_else(|| NeoError::Wallet {
-					message: format!("Path component {} overflows the 32-bit index space", s),
-					source: None,
-					recovery: ErrorRecovery::new().suggest("Use an index below 2147483648"),
-				})
+	// Previous exports could contain the raw u32 child number, including
+	// the high bit. Only the importer accepts those alternate spellings.
+	fn parse_path(path: &str, legacy: bool) -> Result<Self, NeoError> {
+		let invalid = || NeoError::Wallet {
+			message: "Invalid derivation path format".into(),
+			source: None,
+			recovery: ErrorRecovery::new().suggest("Use m/44'/888'/account'/change/index"),
 		};
+		let path = if legacy {
+			path.trim_start_matches("m/")
+		} else {
+			path.strip_prefix("m/").unwrap_or(path)
+		};
+		let mut parts = path.split('/');
+		let mut component = || {
+			let value = parts.next().ok_or_else(invalid)?;
+			let digits = value.strip_suffix('\'').unwrap_or(value);
+			let hardened = digits.len() != value.len();
+			if !legacy && !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+				return Err(invalid());
+			}
+			let index = digits.parse::<u32>().map_err(|_| invalid())?;
+			if index >= HARDENED && (hardened || !legacy) {
+				return Err(Self::index_error());
+			}
+			Ok(if hardened { index | HARDENED } else { index })
+		};
+		let path = Self {
+			purpose: component()?,
+			coin_type: component()?,
+			account: component()?,
+			change: component()?,
+			index: component()?,
+		};
+		if parts.next().is_some() {
+			return Err(invalid());
+		}
+		Ok(path)
+	}
+}
 
-		Ok(Self {
-			purpose: parse_component(parts[0])?,
-			coin_type: parse_component(parts[1])?,
-			account: parse_component(parts[2])?,
-			change: parse_component(parts[3])?,
-			index: parse_component(parts[4])?,
-		})
+impl std::str::FromStr for DerivationPath {
+	type Err = NeoError;
+	fn from_str(path: &str) -> Result<Self, Self::Err> {
+		Self::parse_path(path, false)
 	}
 }
 
 impl fmt::Display for DerivationPath {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		let format_component = |n: u32| -> String {
-			if n >= 0x80000000 { format!("{}'", n - 0x80000000) } else { format!("{}", n) }
-		};
-
-		write!(
-			f,
-			"m/{}/{}/{}/{}/{}",
-			format_component(self.purpose),
-			format_component(self.coin_type),
-			format_component(self.account),
-			format_component(self.change),
-			format_component(self.index)
-		)
+		f.write_str("m")?;
+		for child in [self.purpose, self.coin_type, self.account, self.change, self.index] {
+			write!(f, "/{}", child & !HARDENED)?;
+			if child >= HARDENED {
+				f.write_str("'")?;
+			}
+		}
+		Ok(())
 	}
 }
 
@@ -226,7 +226,7 @@ pub struct HDWallet {
 	/// Master private key
 	master_key: ExtendedPrivateKey,
 	/// Cached derived accounts
-	accounts: HashMap<String, Account>,
+	accounts: HashMap<DerivationPath, Account>,
 	/// Language for mnemonic
 	language: Language,
 }
@@ -258,7 +258,7 @@ impl Drop for HDWallet {
 }
 
 impl HDWallet {
-	/// Generate a new HD wallet with random mnemonic
+	/// Generate a new HD wallet with random mnemonic in the default English wordlist.
 	///
 	/// Creates a new wallet with a randomly generated mnemonic phrase.
 	/// The entropy and security increase with word count:
@@ -275,6 +275,15 @@ impl HDWallet {
 	/// The passphrase acts as a "25th word" and creates a completely
 	/// different wallet. Loss of the passphrase means loss of funds.
 	pub fn generate(word_count: usize, passphrase: Option<&str>) -> Result<Self, NeoError> {
+		Self::generate_with_language(word_count, passphrase, Language::English)
+	}
+
+	/// Generate a new HD wallet with a random mnemonic in the requested BIP-39 language.
+	pub fn generate_with_language(
+		word_count: usize,
+		passphrase: Option<&str>,
+		language: Language,
+	) -> Result<Self, NeoError> {
 		match word_count {
 			12 | 15 | 18 | 21 | 24 => {},
 			_ => {
@@ -291,15 +300,18 @@ impl HDWallet {
 			},
 		};
 
-		let mnemonic = Mnemonic::generate(word_count).map_err(|e| NeoError::Wallet {
-			message: format!("Failed to generate mnemonic: {e}"),
-			source: Some(Box::new(e)),
-			recovery: ErrorRecovery::new()
-				.suggest("Ensure a secure OS random number generator is available")
-				.suggest("If running in a constrained environment, provide an existing mnemonic"),
-		})?;
+		let mnemonic =
+			Mnemonic::generate_in(language, word_count).map_err(|e| NeoError::Wallet {
+				message: format!("Failed to generate mnemonic: {e}"),
+				source: Some(Box::new(e)),
+				recovery: ErrorRecovery::new()
+					.suggest("Ensure a secure OS random number generator is available")
+					.suggest(
+						"If running in a constrained environment, provide an existing mnemonic",
+					),
+			})?;
 
-		Self::from_mnemonic(mnemonic, passphrase, Language::English)
+		Self::from_mnemonic(mnemonic, passphrase, language)
 	}
 
 	/// Create HD wallet from existing mnemonic phrase
@@ -366,93 +378,91 @@ impl HDWallet {
 	///
 	/// A Neo `Account` that can be used for transactions
 	///
-	/// # Performance
-	///
-	/// First derivation: ~10ms
-	/// Cached derivation: <1ms
+	/// Equivalent spellings such as paths with or without `m/` share a cache entry.
 	pub fn derive_account(&mut self, path: &str) -> Result<Account, NeoError> {
-		// Check cache first
-		if let Some(account) = self.accounts.get(path) {
-			return Ok(account.clone());
-		}
-
-		let derivation_path = DerivationPath::from_string(path)?;
-		let derived_key = self.derive_key(&derivation_path)?;
-
-		use crate::neo_crypto::{Secp256r1PrivateKey, wif_from_private_key};
-
-		let private_key =
-			Secp256r1PrivateKey::from_bytes(&derived_key.key).map_err(|e| NeoError::Wallet {
-				message: format!("Invalid derived key: {}", e),
-				source: None,
-				recovery: ErrorRecovery::new(),
-			})?;
-
-		// WIF encodes the private key: zeroize the intermediate copy instead of
-		// letting it linger in freed heap memory.
-		let mut wif = wif_from_private_key(&private_key);
-		let account = Account::from_wif(&wif).map_err(|e| NeoError::Wallet {
-			message: format!("Failed to create account from derived key: {}", e),
-			source: None,
-			recovery: ErrorRecovery::new(),
-		});
-		wif.zeroize();
-		let account = account?;
-
-		// Cache the account
-		self.accounts.insert(path.to_string(), account.clone());
-
-		Ok(account)
+		self.derive_path(path.parse()?)
 	}
 
-	/// Derive multiple accounts
-	///
-	/// # Arguments
-	/// * `account_index` - Account index to start from
-	/// * `count` - Number of accounts to derive
+	/// Derive an account from a parsed path without formatting it as text.
+	pub fn derive_path(&mut self, path: DerivationPath) -> Result<Account, NeoError> {
+		self.derive_at_path(path, &mut DerivationBranch::default())
+	}
+
+	fn derive_at_path(
+		&mut self,
+		path: DerivationPath,
+		branch: &mut DerivationBranch,
+	) -> Result<Account, NeoError> {
+		use std::collections::hash_map::Entry;
+		let slot = match self.accounts.entry(path) {
+			Entry::Occupied(entry) => return Ok(entry.get().clone()),
+			Entry::Vacant(entry) => entry,
+		};
+		let child = branch.derive(&self.master_key, path)?;
+		// Construct the same account directly without encoding and decoding WIF.
+		let pair = crate::neo_crypto::KeyPair::from_private_key(&child.key).map_err(|e| {
+			NeoError::Wallet {
+				message: format!("Invalid derived key: {e}"),
+				source: None,
+				recovery: ErrorRecovery::new(),
+			}
+		})?;
+		let account = Account::from_key_pair(pair, None, None).map_err(|e| NeoError::Wallet {
+			message: format!("Failed to create account from derived key: {e}"),
+			source: None,
+			recovery: ErrorRecovery::new(),
+		})?;
+		Ok(slot.insert(account).clone())
+	}
+
+	/// Derive `count` consecutive hardened accounts, each at change 0 and
+	/// address index 0. The entire index range is checked before derivation.
 	pub fn derive_accounts(
 		&mut self,
 		account_index: u32,
 		count: u32,
 	) -> Result<Vec<Account>, NeoError> {
-		let mut accounts = Vec::new();
+		self.derive_range(account_index, count, |index| DerivationPath::new_neo(index, 0))
+	}
 
-		for i in 0..count {
-			let index = account_index.checked_add(i).ok_or_else(|| NeoError::Wallet {
-				message: format!(
-					"Deriving {} accounts from index {} overflows the u32 account space",
-					count, account_index
-				),
-				source: None,
-				recovery: ErrorRecovery::new().suggest("Use a smaller count or starting index"),
-			})?;
-			let path = format!("m/44'/888'/{}'/0/0", index);
-			accounts.push(self.derive_account(&path)?);
+	/// Derive consecutive external addresses in a single account, starting
+	/// at `m/44'/888'/account'/0/first_index`. The range must stay below 2^31.
+	/// A zero count returns an empty list.
+	pub fn derive_addresses(
+		&mut self,
+		account: u32,
+		first_index: u32,
+		count: u32,
+	) -> Result<Vec<Account>, NeoError> {
+		self.derive_range(first_index, count, |index| DerivationPath::new_neo(account, index))
+	}
+
+	fn derive_range(
+		&mut self,
+		first: u32,
+		count: u32,
+		path: impl Fn(u32) -> Result<DerivationPath, NeoError>,
+	) -> Result<Vec<Account>, NeoError> {
+		if count == 0 {
+			return Ok(Vec::new());
 		}
-
+		let end = first
+			.checked_add(count)
+			.filter(|&end| end <= HARDENED)
+			.ok_or_else(DerivationPath::index_error)?;
+		let mut branch = DerivationBranch::default();
+		let mut accounts = Vec::new();
+		for index in first..end {
+			accounts.push(self.derive_at_path(path(index)?, &mut branch)?);
+		}
 		Ok(accounts)
 	}
 
 	/// Get the default account (m/44'/888'/0'/0/0)
 	pub fn get_default_account(&mut self) -> Result<Account, NeoError> {
-		self.derive_account("m/44'/888'/0'/0/0")
+		self.derive_path(DerivationPath::new_neo(0, 0)?)
 	}
 
-	/// Derive a key at the given path
-	fn derive_key(&self, path: &DerivationPath) -> Result<ExtendedPrivateKey, NeoError> {
-		let mut key = self.master_key.clone();
-
-		// Derive through each level
-		key = key.derive_child(path.purpose)?;
-		key = key.derive_child(path.coin_type)?;
-		key = key.derive_child(path.account)?;
-		key = key.derive_child(path.change)?;
-		key = key.derive_child(path.index)?;
-
-		Ok(key)
-	}
-
-	/// Convert key bytes to WIF format
 	/// Export wallet to encrypted JSON
 	pub fn export_encrypted(&self, password: &str) -> Result<String, NeoError> {
 		use base64::Engine;
@@ -471,18 +481,22 @@ impl HDWallet {
 			});
 		}
 
+		let mut accounts: Vec<_> = self.accounts.keys().map(ToString::to_string).collect();
+		accounts.sort_unstable();
 		let wallet_data = HDWalletData {
 			mnemonic: self.mnemonic_phrase.clone(),
 			passphrase: self.passphrase.clone(),
 			language: format!("{:?}", self.language),
-			accounts: self.accounts.keys().cloned().collect(),
+			accounts,
 		};
 
-		let plaintext = serde_json::to_vec(&wallet_data).map_err(|e| NeoError::Wallet {
-			message: format!("Failed to serialize wallet: {e}"),
-			source: Some(Box::new(e)),
-			recovery: ErrorRecovery::new(),
-		})?;
+		let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(&wallet_data).map_err(|e| {
+			NeoError::Wallet {
+				message: format!("Failed to serialize wallet: {e}"),
+				source: Some(Box::new(e)),
+				recovery: ErrorRecovery::new(),
+			}
+		})?);
 
 		// Derive key using standard Neo scrypt parameters and random salt
 		let scrypt_def = crate::neo_types::ScryptParamsDef::default();
@@ -639,7 +653,11 @@ impl HDWallet {
 						&tag,
 					)?;
 
-					let plaintext = aes256_ctr_crypt(&encryption_key, &nonce, &ciphertext)?;
+					let plaintext = zeroize::Zeroizing::new(aes256_ctr_crypt(
+						&encryption_key,
+						&nonce,
+						&ciphertext,
+					)?);
 					key_material.zeroize();
 					encryption_key.zeroize();
 					mac_key.zeroize();
@@ -655,7 +673,7 @@ impl HDWallet {
 						}
 					})?;
 
-					let mut buf = vec![0u8; ciphertext.len()];
+					let mut buf = zeroize::Zeroizing::new(vec![0u8; ciphertext.len()]);
 					let plaintext = Aes256EcbDec::new(&key.into())
 						.decrypt_padded_b2b_mut::<Pkcs7>(&ciphertext, &mut buf)
 						.map_err(|_| NeoError::Wallet {
@@ -667,7 +685,7 @@ impl HDWallet {
 						})?
 						.to_vec();
 					key.zeroize();
-					plaintext
+					zeroize::Zeroizing::new(plaintext)
 				},
 				version => {
 					return Err(encrypted_wallet_error(format!(
@@ -676,11 +694,14 @@ impl HDWallet {
 				},
 			};
 
-			let plaintext_str = String::from_utf8(plaintext).map_err(|e| NeoError::Wallet {
-				message: format!("Decrypted data is not valid UTF-8: {e}"),
-				source: Some(Box::new(e)),
-				recovery: ErrorRecovery::new(),
-			})?;
+			let plaintext_str =
+				zeroize::Zeroizing::new(String::from_utf8(plaintext.to_vec()).map_err(|e| {
+					NeoError::Wallet {
+						message: format!("Decrypted data is not valid UTF-8: {e}"),
+						source: Some(Box::new(e)),
+						recovery: ErrorRecovery::new(),
+					}
+				})?);
 
 			serde_json::from_str::<HDWalletData>(&plaintext_str).map_err(|e| NeoError::Wallet {
 				message: format!("Failed to deserialize wallet data: {e}"),
@@ -698,14 +719,24 @@ impl HDWallet {
 
 		let language = match wallet_data.language.as_str() {
 			"English" => Language::English,
-			_ => Language::English, // Default to English
+			"SimplifiedChinese" => Language::SimplifiedChinese,
+			"TraditionalChinese" => Language::TraditionalChinese,
+			"French" => Language::French,
+			"Italian" => Language::Italian,
+			"Japanese" => Language::Japanese,
+			"Korean" => Language::Korean,
+			"Spanish" => Language::Spanish,
+			#[allow(unreachable_patterns)]
+			_ => Language::English,
 		};
 
 		let mut wallet =
 			Self::from_phrase(&wallet_data.mnemonic, wallet_data.passphrase.as_deref(), language)?;
 		// Restore cached accounts based on stored derivation paths.
+		let mut branch = DerivationBranch::default();
 		for path in wallet_data.accounts {
-			let _ = wallet.derive_account(&path)?;
+			let path = DerivationPath::parse_path(&path, true)?;
+			wallet.derive_at_path(path, &mut branch)?;
 		}
 
 		Ok(wallet)
@@ -819,6 +850,34 @@ fn verify_hd_wallet_auth_tag(
 	}
 }
 
+// Scoped to a single batch or import. Only common ancestors are retained,
+// and ExtendedPrivateKey clears its buffers on drop.
+#[derive(Default)]
+struct DerivationBranch(Vec<(u32, ExtendedPrivateKey)>);
+
+impl DerivationBranch {
+	fn derive(
+		&mut self,
+		master: &ExtendedPrivateKey,
+		path: DerivationPath,
+	) -> Result<ExtendedPrivateKey, NeoError> {
+		let ancestors = [path.purpose, path.coin_type, path.account, path.change];
+		let shared = self
+			.0
+			.iter()
+			.zip(&ancestors)
+			.take_while(|((index, _), other)| index == *other)
+			.count();
+		self.0.truncate(shared);
+
+		for &index in &ancestors[shared..] {
+			let key = self.0.last().map_or(master, |(_, key)| key).derive_child(index)?;
+			self.0.push((index, key));
+		}
+		self.0.last().map_or(master, |(_, key)| key).derive_child(path.index)
+	}
+}
+
 /// Extended private key for HD derivation
 #[derive(Clone)]
 struct ExtendedPrivateKey {
@@ -845,24 +904,43 @@ impl Drop for ExtendedPrivateKey {
 }
 
 impl ExtendedPrivateKey {
-	/// Create from seed
+	/// Create master key from seed following SLIP-0010 for NIST P-256 (`Nist256p1 seed`).
 	fn from_seed(seed: &[u8]) -> Result<Self, NeoError> {
-		let mut mac =
-			Hmac::<Sha512>::new_from_slice(b"Nist256p1 seed").map_err(|e| NeoError::Wallet {
-				message: format!("Failed to create HMAC: {}", e),
+		let mut current_input = zeroize::Zeroizing::new(seed.to_vec());
+		loop {
+			let mut mac = Hmac::<Sha512>::new_from_slice(b"Nist256p1 seed").map_err(|e| {
+				NeoError::Wallet {
+					message: format!("Failed to create HMAC: {}", e),
+					source: None,
+					recovery: ErrorRecovery::new(),
+				}
+			})?;
+
+			mac.update(&current_input);
+			let mut bytes = mac.finalize().into_bytes();
+			if p256::SecretKey::from_slice(&bytes[..32]).is_ok() {
+				let res = Ok(Self { key: bytes[..32].to_vec(), chain_code: bytes[32..].to_vec() });
+				bytes.zeroize();
+				return res;
+			}
+			// Per SLIP-0010: if parse256(I_L) == 0 or >= n, re-hash S = I
+			*current_input = bytes.to_vec();
+			bytes.zeroize();
+		}
+	}
+
+	/// Derive child key following SLIP-0010 for NIST P-256 (`k_i = (parse256(I_L) + k_par) mod n`).
+	fn derive_child(&self, index: u32) -> Result<Self, NeoError> {
+		use p256::elliptic_curve::{Field, PrimeField};
+
+		let parent_secret =
+			p256::SecretKey::from_slice(&self.key).map_err(|e| NeoError::Wallet {
+				message: format!("Invalid parent private key: {}", e),
 				source: None,
 				recovery: ErrorRecovery::new(),
 			})?;
+		let parent_scalar = *parent_secret.to_nonzero_scalar();
 
-		mac.update(seed);
-		let result = mac.finalize();
-		let bytes = result.into_bytes();
-
-		Ok(Self { key: bytes[..32].to_vec(), chain_code: bytes[32..].to_vec() })
-	}
-
-	/// Derive child key
-	fn derive_child(&self, index: u32) -> Result<Self, NeoError> {
 		let mut mac =
 			Hmac::<Sha512>::new_from_slice(&self.chain_code).map_err(|e| NeoError::Wallet {
 				message: format!("Failed to create HMAC for child derivation: {}", e),
@@ -875,23 +953,48 @@ impl ExtendedPrivateKey {
 			mac.update(&[0x00]);
 			mac.update(&self.key);
 		} else {
-			// Normal child: HMAC-SHA512(Key = chain_code, Data = public_key || index)
-			// For secp256r1 (NIST P-256), derive the compressed public key from the private key
-			let secret_key =
-				p256::SecretKey::from_slice(&self.key).map_err(|e| NeoError::Wallet {
-					message: format!("Invalid private key for public key derivation: {}", e),
-					source: None,
-					recovery: ErrorRecovery::new(),
-				})?;
-			let public_key = secret_key.public_key();
+			// Normal child: HMAC-SHA512(Key = chain_code, Data = compressed_public_key || index)
+			let public_key = parent_secret.public_key();
 			let compressed = public_key.to_sec1_bytes();
 			mac.update(&compressed);
 		}
 		mac.update(&index.to_be_bytes());
-		let result = mac.finalize();
-		let bytes = result.into_bytes();
+		let mut current_hmac = mac.finalize().into_bytes();
 
-		Ok(Self { key: bytes[..32].to_vec(), chain_code: bytes[32..].to_vec() })
+		loop {
+			let mut il_bytes = [0u8; 32];
+			il_bytes.copy_from_slice(&current_hmac[..32]);
+			let il_opt: Option<p256::Scalar> = p256::Scalar::from_repr(il_bytes.into()).into();
+			il_bytes.zeroize();
+
+			if let Some(il_scalar) = il_opt {
+				let child_scalar = il_scalar + parent_scalar;
+				if !bool::from(child_scalar.is_zero()) {
+					let mut child_bytes = child_scalar.to_bytes();
+					let res = Ok(Self {
+						key: child_bytes.to_vec(),
+						chain_code: current_hmac[32..].to_vec(),
+					});
+					child_bytes.zeroize();
+					current_hmac.zeroize();
+					return res;
+				}
+			}
+
+			// Per SLIP-0010: if parse256(I_L) >= n or k_i == 0,
+			// retry with HMAC-SHA512(Key = c_par, Data = 0x01 || I_R || ser32(index)).
+			let mut retry_mac =
+				Hmac::<Sha512>::new_from_slice(&self.chain_code).map_err(|e| NeoError::Wallet {
+					message: format!("Failed to create HMAC for retry child derivation: {}", e),
+					source: None,
+					recovery: ErrorRecovery::new(),
+				})?;
+			retry_mac.update(&[0x01]);
+			retry_mac.update(&current_hmac[32..]);
+			retry_mac.update(&index.to_be_bytes());
+			current_hmac.zeroize();
+			current_hmac = retry_mac.finalize().into_bytes();
+		}
 	}
 }
 
@@ -1005,7 +1108,7 @@ impl HDWalletBuilder {
 		if let Some(mnemonic_phrase) = self.mnemonic.as_deref() {
 			HDWallet::from_phrase(mnemonic_phrase, passphrase, language)
 		} else {
-			HDWallet::generate(self.word_count, passphrase)
+			HDWallet::generate_with_language(self.word_count, passphrase, language)
 		}
 	}
 }
@@ -1025,6 +1128,88 @@ mod tests {
 
 		let path_str = path.to_string();
 		assert_eq!(path_str, "m/44'/888'/0'/0/0");
+	}
+
+	#[test]
+	fn canonical_cache_and_batch_bounds() {
+		let mut wallet = HDWallet::generate(12, None).unwrap();
+		let first = wallet.get_default_account().unwrap().get_address();
+		for alias in ["44'/888'/0'/0/0", "m/044'/888'/0'/00/000"] {
+			assert_eq!(wallet.derive_account(alias).unwrap().get_address(), first);
+		}
+		assert_eq!(wallet.accounts.len(), 1);
+		assert!(wallet.derive_accounts(HARDENED - 1, 2).is_err());
+		assert!(wallet.derive_accounts(1, u32::MAX).is_err());
+		assert!(wallet.derive_accounts(u32::MAX, 0).unwrap().is_empty());
+		assert_eq!(wallet.accounts.len(), 1);
+		let batch = wallet.derive_accounts(0, 4).unwrap();
+		assert_eq!(batch.len(), 4);
+		assert_eq!(wallet.accounts.len(), 4);
+		let mut individual =
+			HDWallet::from_phrase(wallet.mnemonic_phrase(), None, Language::English).unwrap();
+		for (i, account) in batch.iter().enumerate() {
+			assert_eq!(
+				account.get_address(),
+				individual
+					.derive_account(&format!("m/44'/888'/{i}'/0/0"))
+					.unwrap()
+					.get_address()
+			);
+		}
+		let last = wallet.derive_accounts(HARDENED - 1, 1).unwrap();
+		assert_eq!(
+			last[0].get_address(),
+			individual.derive_account("m/44'/888'/2147483647'/0/0").unwrap().get_address()
+		);
+	}
+
+	#[test]
+	fn address_ranges_match_individual_derivations_and_validate_before_caching() {
+		let mut wallet = HDWallet::generate(12, None).unwrap();
+		let mut reference =
+			HDWallet::from_phrase(wallet.mnemonic_phrase(), None, Language::English).unwrap();
+		assert!(wallet.derive_addresses(3, HARDENED - 1, 2).is_err());
+		assert!(wallet.derive_addresses(HARDENED, 0, 1).is_err());
+		assert!(wallet.derive_addresses(3, 7, 0).unwrap().is_empty());
+		assert!(wallet.accounts.is_empty());
+		// A cached address in the middle must not change the parent branch.
+		wallet.derive_path(DerivationPath::new_neo(3, 8).unwrap()).unwrap();
+		let batch = wallet.derive_addresses(3, 7, 4).unwrap();
+		assert_eq!(wallet.accounts.len(), 4);
+		for (i, actual) in batch.iter().enumerate() {
+			let path = format!("m/44'/888'/3'/0/{}", 7 + i);
+			assert_eq!(
+				actual.get_address(),
+				reference.derive_account(&path).unwrap().get_address()
+			);
+		}
+		let last = wallet.derive_addresses(3, HARDENED - 1, 1).unwrap();
+		assert_eq!(
+			last[0].get_address(),
+			reference.derive_account("m/44'/888'/3'/0/2147483647").unwrap().get_address()
+		);
+	}
+
+	#[test]
+	fn legacy_wallet_restores_raw_indices_without_duplicate_cache_entries() {
+		let data = serde_json::json!({
+			"mnemonic":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+			"passphrase":null,
+			"language":"English",
+			"accounts":["m/44'/888'/0'/0/2147483648","44'/888'/0'/0/0'","m/44'/888'/0'/0/4294967295"]
+		});
+		let mut wallet = HDWallet::import_encrypted(&data.to_string(), "").unwrap();
+		assert_eq!(wallet.accounts.len(), 2);
+		assert_eq!(
+			wallet.derive_account("m/44'/888'/0'/0/0'").unwrap().get_address(),
+			"NTeWVqxrswutVeRie2DBRkNehjHCb2gKTb"
+		);
+		assert_eq!(
+			wallet.derive_account("m/44'/888'/0'/0/2147483647'").unwrap().get_address(),
+			"Na2kraK6Qq8UzV4yRYKsGn8HuUAp3YfDXR"
+		);
+		assert!(wallet.derive_account("m/44'/888'/0'/0/2147483648").is_err());
+		assert_eq!(wallet.accounts.len(), 2);
 	}
 
 	#[test]
@@ -1090,8 +1275,8 @@ mod tests {
 
 		assert_eq!(imported.mnemonic_phrase(), phrase);
 		assert_eq!(imported.accounts.len(), 2);
-		assert!(imported.accounts.contains_key("m/44'/888'/0'/0/0"));
-		assert!(imported.accounts.contains_key("m/44'/888'/0'/0/1"));
+		assert!(imported.accounts.contains_key(&DerivationPath::new_neo(0, 0).unwrap()));
+		assert!(imported.accounts.contains_key(&DerivationPath::new_neo(0, 1).unwrap()));
 	}
 
 	#[test]
@@ -1125,5 +1310,29 @@ mod tests {
 		let tampered = serde_json::to_string(&json).unwrap();
 		let err = HDWallet::import_encrypted(&tampered, "wallet password").unwrap_err();
 		assert!(format!("{err}").contains("authentication failed"));
+	}
+
+	#[test]
+	fn test_slip0010_nist256p1_derivation_vector() {
+		let seed = hex::decode("000102030405060708090a0b0c0d0e0f").unwrap();
+		let master = ExtendedPrivateKey::from_seed(&seed).unwrap();
+		assert_eq!(
+			hex::encode(&master.key),
+			"612091aaa12e22dd2abef664f8a01a82cae99ad7441b7ef8110424915c268bc2"
+		);
+		assert_eq!(
+			hex::encode(&master.chain_code),
+			"beeb672fe4621673f722f38529c07392fecaa61015c80c34f29ce8b41b3cb6ea"
+		);
+
+		let child0 = master.derive_child(0x80000000).unwrap();
+		assert_eq!(
+			hex::encode(&child0.key),
+			"6939694369114c67917a182c59ddb8cafc3004e63ca5d3b84403ba8613debc0c"
+		);
+		assert_eq!(
+			hex::encode(&child0.chain_code),
+			"3460cea53e6a6bb5fb391eeef3237ffd8724bf0a40e94943c98b83825342ee11"
+		);
 	}
 }

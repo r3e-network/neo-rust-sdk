@@ -49,6 +49,12 @@ pub enum ProviderError {
 	TypeError(#[from] TypeError),
 	#[error("Invalid password")]
 	InvalidPassword,
+	/// A node can accept the transaction even when it replies with the wrong ID.
+	/// Check the expected hash before resubmitting.
+	#[error(
+		"Broadcast response contains a different transaction hash (expected {expected:#x}, received {actual:#x})"
+	)]
+	BroadcastHashMismatch { expected: primitive_types::H256, actual: primitive_types::H256 },
 	/// Error parsing data
 	#[error("Parse error: {0}")]
 	ParseError(String),
@@ -153,6 +159,10 @@ impl PartialEq for ProviderError {
 			(ProviderError::CryptoError(a), ProviderError::CryptoError(b)) => a == b,
 			(ProviderError::TypeError(a), ProviderError::TypeError(b)) => a == b,
 			(ProviderError::InvalidPassword, ProviderError::InvalidPassword) => true,
+			(
+				Self::BroadcastHashMismatch { expected: e1, actual: a1 },
+				Self::BroadcastHashMismatch { expected: e2, actual: a2 },
+			) => e1 == e2 && a1 == a2,
 			(ProviderError::ParseError(a), ProviderError::ParseError(b)) => a == b,
 			(ProviderError::LockError, ProviderError::LockError) => true,
 			(ProviderError::ProtocolNotFound, ProviderError::ProtocolNotFound) => true,
@@ -183,6 +193,9 @@ impl Clone for ProviderError {
 			ProviderError::CryptoError(error) => ProviderError::CryptoError(error.clone()),
 			ProviderError::TypeError(error) => ProviderError::TypeError(error.clone()),
 			ProviderError::InvalidPassword => ProviderError::InvalidPassword,
+			Self::BroadcastHashMismatch { expected, actual } => {
+				Self::BroadcastHashMismatch { expected: *expected, actual: *actual }
+			},
 			ProviderError::ParseError(message) => ProviderError::ParseError(message.clone()),
 			ProviderError::LockError => ProviderError::LockError,
 			ProviderError::ProtocolNotFound => ProviderError::ProtocolNotFound,

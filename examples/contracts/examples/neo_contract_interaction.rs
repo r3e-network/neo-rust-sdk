@@ -53,8 +53,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn connect_to_testnet()
 -> Result<neo3::providers::RpcClient<neo3::providers::HttpProvider>, Box<dyn std::error::Error>> {
 	let endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
+		neo3::sdk::Network::TestNet.rpc_url(),
+		"https://testnet2.neo.coz.io:443/",
 		"http://seed1t5.neo.org:20332",
 	];
 
@@ -65,7 +65,7 @@ async fn connect_to_testnet()
 				match client.get_block_count().await {
 					Ok(count) => {
 						println!("   ✅ Connected to: {endpoint}");
-						println!("   📦 Block height: {count}");
+						println!("   📦 Block count: {count}");
 						return Ok(client);
 					},
 					Err(_) => continue,
@@ -96,14 +96,8 @@ async fn query_native_contracts(
 			Ok(state) => {
 				println!("   ✅ {}: Contract ID #{}", name, state.id);
 				let manifest = &state.manifest;
-				println!(
-					"      • Methods: {}",
-					manifest.abi.as_ref().map(|abi| abi.methods.len()).unwrap_or(0)
-				);
-				println!(
-					"      • Events: {}",
-					manifest.abi.as_ref().map(|abi| abi.events.len()).unwrap_or(0)
-				);
+				println!("      • Methods: {}", manifest.abi.methods.len());
+				println!("      • Events: {}", manifest.abi.events.len());
 			},
 			Err(e) => println!("   ❌ {name}: {e}"),
 		}
@@ -125,7 +119,7 @@ async fn interact_with_nep17_token(
 	// Get symbol
 	match client.invoke_function(&gas_hash, "symbol".to_string(), vec![], None).await {
 		Ok(result) => {
-			let stack = result.stack;
+			let stack = &result.stack;
 			if let Some(item) = stack.first() {
 				println!(
 					"      • Symbol: {}",
@@ -139,7 +133,7 @@ async fn interact_with_nep17_token(
 	// Get decimals
 	match client.invoke_function(&gas_hash, "decimals".to_string(), vec![], None).await {
 		Ok(result) => {
-			let stack = result.stack;
+			let stack = &result.stack;
 			if let Some(item) = stack.first() {
 				println!("      • Decimals: {}", item.as_int().unwrap_or(8));
 			}
@@ -150,7 +144,7 @@ async fn interact_with_nep17_token(
 	// Get total supply
 	match client.invoke_function(&gas_hash, "totalSupply".to_string(), vec![], None).await {
 		Ok(result) => {
-			let stack = result.stack;
+			let stack = &result.stack;
 			if let Some(item) = stack.first() {
 				let supply = item.as_int().unwrap_or(0);
 				println!("      • Total Supply: {} GAS", supply as f64 / 100_000_000.0);
@@ -173,7 +167,7 @@ async fn interact_with_nep17_token(
 		.await
 	{
 		Ok(result) => {
-			let stack = result.stack;
+			let stack = &result.stack;
 			if let Some(item) = stack.first() {
 				let balance = item.as_int().unwrap_or(0);
 				println!(
@@ -213,7 +207,7 @@ async fn demonstrate_contract_invocation(
 			"resolve".to_string(),
 			vec![
 				neo3::neo_types::ContractParameter::string(domain.to_string()),
-				neo3::neo_types::ContractParameter::integer(16), // Record type A
+				neo3::neo_types::ContractParameter::integer(16i64.into()), // Record type A
 			],
 			None,
 		)
@@ -226,7 +220,7 @@ async fn demonstrate_contract_invocation(
 				result.gas_consumed.parse::<f64>().unwrap_or(0.0) / 100_000_000.0
 			);
 			println!("      State: {:?}", result.state);
-			if let Some(exception) = result.exception {
+			if let Some(ref exception) = result.exception {
 				println!("      Exception: {exception}");
 			}
 		},
@@ -247,7 +241,7 @@ async fn demonstrate_contract_invocation(
 		"setRecord",
 		&[
 			neo3::neo_types::ContractParameter::string("mydomain.neo".to_string()),
-			neo3::neo_types::ContractParameter::integer(16), // Type A
+			neo3::neo_types::ContractParameter::integer(16i64.into()), // Type A
 			neo3::neo_types::ContractParameter::string("127.0.0.1".to_string()),
 		],
 		Some(neo3::neo_builder::CallFlags::ALL),
@@ -272,7 +266,7 @@ async fn demonstrate_transaction_building(
 	let gas_hash =
 		neo3::neo_types::ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
 	let sender = "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1";
-	let recipient = "NTrezV3bgHEjFfWw3Jwz8XnCxwU8cJNTSi";
+	let recipient = "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc";
 	let amount = 10_00000000; // 10 GAS
 
 	// Build transfer script
@@ -287,7 +281,7 @@ async fn demonstrate_transaction_building(
 			neo3::neo_types::ContractParameter::h160(&neo3::neo_types::ScriptHash::from_address(
 				recipient,
 			)?),
-			neo3::neo_types::ContractParameter::integer(amount),
+			neo3::neo_types::ContractParameter::integer(amount.into()),
 			neo3::neo_types::ContractParameter::any(),
 		],
 		Some(neo3::neo_builder::CallFlags::ALL),
@@ -295,14 +289,18 @@ async fn demonstrate_transaction_building(
 
 	// Build transaction
 	let tx_builder = neo3::neo_builder::TransactionBuilder::with_client(client);
-	let current_height = client.get_block_count().await?;
+	let expiry = neo3::neo_builder::checked_valid_until_block(
+		client.get_block_count().await?,
+		client.max_valid_until_block_increment().min(1000),
+	)?;
 
 	let tx_builder = tx_builder.set_script(Some(script_builder.to_bytes()));
-	let tx_builder = tx_builder.valid_until_block(current_height + 1000)?;
+	let tx_builder = tx_builder.valid_until_block(expiry)?;
 
 	let sender_script_hash = neo3::neo_types::ScriptHash::from_address(sender)?;
 	let signer = neo3::neo_builder::AccountSigner::called_by_entry_hash160(sender_script_hash)?;
-	let tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
+	let _tx_builder =
+		tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
 
 	// Calculate fees
 	let base_fee = 0.001; // Network fee
@@ -314,7 +312,7 @@ async fn demonstrate_transaction_building(
 	println!("      • From: {sender}");
 	println!("      • To: {recipient}");
 	println!("      • Amount: {} GAS", amount as f64 / 100_000_000.0);
-	println!("      • Valid until: Block #{}", current_height + 1000);
+	println!("      • Valid until: Block #{expiry}");
 	println!("      • Estimated fees: {total_fee} GAS");
 
 	println!("\n   🔑 Signing process:");

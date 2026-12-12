@@ -4,7 +4,10 @@
 //! It was introduced in Neo 3.9 (HF_Echidna) and allows users to deposit GAS as collateral
 //! for notary services.
 //!
-//! This contract supports NEP-27 (Token callbacks) and NEP-30 (Native contract interface) standards.
+//! This contract supports NEP-27 (Token callbacks) and NEP-30 (witness verification, from HF_Faun) standards.
+
+mod deposit;
+pub use deposit::NotaryDepositSnapshot;
 
 use async_trait::async_trait;
 use primitive_types::H160;
@@ -34,20 +37,15 @@ pub struct NotaryDeposit {
 impl NotaryDeposit {
 	/// Creates a new NotaryDeposit from a stack item.
 	pub fn from_stack_item(item: &StackItem) -> Result<Self, String> {
-		match item {
-			StackItem::Struct(value) | StackItem::Array(value) if value.len() >= 2 => {
-				let amount = value[0].as_int().ok_or_else(|| "Invalid amount".to_string())?;
-
-				let till = value[1]
-					.as_int()
-					.ok_or_else(|| "Invalid till".to_string())?
-					.try_into()
-					.map_err(|_| "Invalid till: value is outside the u32 range".to_string())?;
-
-				Ok(Self { amount, till })
-			},
-			_ => Err("Expected Struct or Array with 2 elements".to_string()),
-		}
+		let Some([amount, till]) = item.as_array_ref() else {
+			return Err("Expected Struct or Array with 2 elements".into());
+		};
+		Ok(Self {
+			amount: crate::neo_contract::decode_token_integer(amount, "notary deposit amount")
+				.map_err(|e| e.to_string())?,
+			till: crate::neo_contract::decode_token_integer(till, "notary deposit expiration")
+				.map_err(|e| e.to_string())?,
+		})
 	}
 }
 
@@ -78,11 +76,24 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	pub const DEFAULT_MAX_NOT_VALID_BEFORE_DELTA: u32 = 140;
 
 	/// Default value for deposit lock period in blocks.
-	pub const DEFAULT_DEPOSIT_DELTA_TILL: u32 = 5760;
+	pub const DEFAULT_DEPOSIT_DELTA_TILL: u32 = deposit::DEFAULT_LOCK_BLOCKS;
 
 	/// Creates a new Notary contract instance.
 	pub fn new(provider: Option<&'a RpcClient<P>>) -> Self {
 		Self { script_hash: Self::calc_native_contract_hash_unchecked(Self::NAME), provider }
+	}
+
+	/// Read the deposit in GAS base units without narrowing the VM integer.
+	pub async fn balance_of_exact(
+		&self,
+		account: &H160,
+	) -> Result<num_bigint::BigInt, ContractError> {
+		crate::neo_contract::token_integer(
+			self,
+			"balanceOf",
+			vec![ContractParameter::h160(account)],
+		)
+		.await
 	}
 
 	/// Gets the deposited GAS balance for the specified account.
@@ -95,8 +106,12 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	///
 	/// The amount of GAS deposited by the account (in smallest units, 1 GAS = 10^8).
 	pub async fn balance_of(&self, account: &H160) -> Result<i64, ContractError> {
-		self.call_function_returning_int("balanceOf", vec![ContractParameter::h160(account)])
-			.await
+		crate::neo_contract::token_integer(
+			self,
+			"balanceOf",
+			vec![ContractParameter::h160(account)],
+		)
+		.await
 	}
 
 	/// Gets the deposit lock expiration height for the specified account.
@@ -129,16 +144,37 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	///
 	/// The maximum NotValidBefore delta in blocks.
 	pub async fn get_max_not_valid_before_delta(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getMaxNotValidBeforeDelta", vec![]).await?,
-			"maximum not-valid-before delta",
-		)
+		let delta = self.call_function_returning_int("getMaxNotValidBeforeDelta", vec![]).await?;
+		Self::checked_delta(checked_vm_integer(delta, "maximum not-valid-before delta")?)
+			.map_err(ContractError::InvalidResponse)
+	}
+
+	// The active validator count and half the network's validity increment
+	// constrain this further. These bounds hold for every valid u32 increment.
+	fn checked_delta(delta: u32) -> Result<u32, String> {
+		if delta == 0 || delta > u32::MAX / 2 {
+			return Err(format!(
+				"Maximum not-valid-before delta {delta} is outside 1..={}",
+				u32::MAX / 2
+			));
+		}
+		Ok(delta)
+	}
+
+	fn check_till(till: u32) -> Result<(), ContractError> {
+		if till < 2 {
+			return Err(ContractError::InvalidArgError(
+				"Notary expiration must be at least two blocks beyond the current height".into(),
+			));
+		}
+		Ok(())
 	}
 
 	/// Locks the deposit until the specified block height.
 	///
 	/// This method extends the lock period of an existing deposit.
-	/// The new lock height must be greater than or equal to the current lock height.
+	/// Use at least the current height plus two and never shorten the lock.
+	/// The node returns false on failure, even if VM execution halts normally.
 	///
 	/// # Arguments
 	///
@@ -153,6 +189,7 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 		account: &H160,
 		till: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		Self::check_till(till)?;
 		self.invoke_function(
 			"lockDepositUntil",
 			vec![ContractParameter::h160(account), ContractParameter::integer(till.into())],
@@ -162,7 +199,8 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 
 	/// Withdraws the deposit from the specified account.
 	///
-	/// The deposit can only be withdrawn after the lock period has expired.
+	/// The node must have persisted the expiration block. A false result
+	/// indicates a failed withdrawal even when the VM halts normally.
 	///
 	/// # Arguments
 	///
@@ -190,7 +228,8 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	///
 	/// # Arguments
 	///
-	/// * `value` - The new maximum NotValidBefore delta value.
+	/// * `value` - The new maximum NotValidBefore delta in blocks. The node checks
+	///   it against the validator count and half the current validity increment.
 	///
 	/// # Returns
 	///
@@ -199,6 +238,7 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		Self::checked_delta(value).map_err(ContractError::InvalidArgError)?;
 		self.invoke_function(
 			"setMaxNotValidBeforeDelta",
 			vec![ContractParameter::integer(value.into())],
@@ -259,7 +299,52 @@ mod tests {
 	#[test]
 	fn test_notary_contract_hash() {
 		let notary = NotaryContract::<MockProvider>::new(None);
-		assert!(!notary.script_hash.is_zero());
+		assert_eq!(hex::encode(notary.script_hash), "c1e14f19c3e60d0b9244d06dd7ba9b113135ec3b");
+	}
+
+	#[tokio::test]
+	async fn impossible_lock_heights_are_rejected_without_a_node() {
+		let notary = NotaryContract::<MockProvider>::new(None);
+		for height in [0, 1] {
+			assert!(matches!(
+				notary.lock_deposit_until(&H160::zero(), height).await,
+				Err(ContractError::InvalidArgError(_))
+			));
+		}
+		assert!(notary.lock_deposit_until(&H160::zero(), 2).await.is_ok());
+	}
+
+	#[tokio::test]
+	async fn notary_delta_is_positive_and_cannot_exceed_half_the_u32_height_range() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let notary = NotaryContract::new(Some(&client));
+		for value in [0, u32::MAX / 2 + 1] {
+			assert!(matches!(
+				notary.set_max_not_valid_before_delta(value).await,
+				Err(ContractError::InvalidArgError(_))
+			));
+			provider.push_result(
+				"invokefunction",
+				serde_json::json!({"state":"HALT","stack":[StackItem::Integer(value.into())]}),
+			);
+			assert!(matches!(
+				notary.get_max_not_valid_before_delta().await,
+				Err(ContractError::InvalidResponse(_))
+			));
+		}
+		assert_eq!(provider.take_requests().len(), 2);
+	}
+	#[test]
+	fn deposit_fields_require_two_nonnegative_integers() {
+		for values in [
+			vec![StackItem::Integer(-1), StackItem::Integer(9)],
+			vec![StackItem::Boolean(true), StackItem::Integer(9)],
+			vec![StackItem::Integer(1), StackItem::Pointer(9)],
+			vec![StackItem::Integer(1), StackItem::Integer(9), StackItem::Null],
+		] {
+			assert!(NotaryDeposit::from_stack_item(&StackItem::Struct(values)).is_err());
+		}
 	}
 
 	#[test]

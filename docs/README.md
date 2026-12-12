@@ -41,8 +41,8 @@ cargo build --release
 # Check network status
 ./target/release/neo-cli network status
 
-# Mint NFT
-./target/release/neo-cli nft mint --contract "0x..." --to "NX8..." --token-id "001"
+# Read NFT properties
+./target/release/neo-cli --network mainnet nft info --contract 0x50ac1c37690cc2cfc594472833cf57505d5f46de --token-id neow3j.neo
 ```
 
 **Features:**
@@ -303,43 +303,29 @@ async fn tokenize_assets() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 🎮 Gaming & NFT Applications
 
-#### NFT Game Development
+#### Check an item before transferring it
+
+Set `ITEM_CONTRACT`, `PLAYER` and `RECIPIENT` to the deployed contract
+hash and the two addresses on the selected network. The simulation
+requires no wallet and does not submit a transaction.
+
 ```bash
-# CLI commands for NFT game management
-neo-cli nft deploy --name "GameItems" --symbol "ITEMS" --max-supply 10000
-neo-cli nft mint --contract "0x..." --to "player_address" --token-id "sword_001"
-neo-cli nft transfer --contract "0x..." --token-id "sword_001" --from "player1" --to "player2"
+neo-cli --format json nft list --contract "$ITEM_CONTRACT" --owner "$PLAYER"
+neo-cli nft transfer --contract "$ITEM_CONTRACT" --token-id sword_001 --from "$PLAYER" --to "$RECIPIENT" --dry-run
 ```
 
-#### NFT Marketplace Integration
-```rust,no_run
-use neo3::prelude::*;
+#### Read an item's properties
 
-async fn nft_marketplace() -> Result<(), Box<dyn std::error::Error>> {
-    let client = RpcClient::new(HttpProvider::new("https://mainnet1.neo.coz.io:443")?);
-    
-    // Create NFT collection
-    let nft_contract = NftContract::deploy(
-        "ArtCollection",
-        "ART",
-        &creator_account,
-        &client,
-    ).await?;
-    
-    // Mint NFT with metadata
-    let metadata = NftMetadata {
-        name: "Digital Artwork #1".to_string(),
-        description: "Beautiful digital art piece".to_string(),
-        image: "ipfs://QmHash...".to_string(),
-        attributes: vec![
-            NftAttribute { trait_type: "Color".to_string(), value: "Blue".to_string() },
-            NftAttribute { trait_type: "Rarity".to_string(), value: "Rare".to_string() },
-        ],
-    };
-    
-    nft_contract.mint(&owner_address, "1", metadata).await?;
-    
-    Ok(())
+```rust,no_run
+use neo3::{neo_clients::{HttpProvider, RpcClient}, prelude::*};
+
+async fn item_name(
+    client: &RpcClient<HttpProvider>,
+    contract: H160,
+    token_id: &[u8],
+) -> Result<Option<String>, ProviderError> {
+    let fields = client.get_nep11_properties_bytes(contract, token_id).await?;
+    Ok(fields.name().map(str::to_owned))
 }
 ```
 
@@ -391,7 +377,7 @@ neo-cli contract invoke --hash "0x..." --method "test" --network testnet
 ### 📖 User Guides
 - **[Getting Started](./guide/getting-started.md)**: Complete beginner's guide
 - **[Wallet Management](./guide/wallet-management.md)**: Secure wallet operations
-- **[NFT Operations](./guide/nft-operations.md)**: NFT creation and management
+- [NEP-11 queries and simulations](../neo-cli/README.md#nep-11-nfts)
 - **[DeFi Integration](./guide/defi-integration.md)**: DeFi protocol interaction
 
 ### 🔧 Developer Documentation

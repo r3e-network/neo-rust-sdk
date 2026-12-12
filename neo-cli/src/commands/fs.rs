@@ -1,375 +1,22 @@
-#![allow(dead_code)]
+use super::neofs::{self, endpoint_for_test, endpoint_url, validate_endpoint};
 use crate::{
-	commands::wallet::CliState,
 	errors::CliError,
 	utils::{
-		config::{NeoFSEndpoint, load_config, save_config},
+		config::{ConfigFile, NeoFSEndpoint},
 		print_error, print_info, print_success,
 	},
 };
 use clap::{Args, Subcommand};
 use neo3::neo_fs::{
-	Container, ContainerId, NeoFSClient, NeoFSService, Object, ObjectId, OwnerId,
+	ContainerId, NeoFSClient, NeoFSService, Object, ObjectId,
 	client::{NeoFSAuth, NeoFSConfig},
 };
-use serde_json::Value;
-use std::{fs, path::PathBuf};
-
-// For compatibility with the new API
-const DEFAULT_MAINNET_ENDPOINT: &str = "https://grpc.fs.neo.org";
-const DEFAULT_TESTNET_ENDPOINT: &str = "https://grpc.testnet.fs.neo.org";
-const DEFAULT_MAINNET_HTTP_GATEWAY: &str = "https://http.fs.neo.org";
-const DEFAULT_TESTNET_HTTP_GATEWAY: &str = "https://http.testnet.fs.neo.org";
-const DEFAULT_MAINNET_REST_ENDPOINT: &str = "https://rest.fs.neo.org";
-const DEFAULT_TESTNET_REST_ENDPOINT: &str = "https://rest.testnet.fs.neo.org";
-
-use reqwest::Client as HttpClient;
-use serde::{Deserialize, Serialize};
-use sha2::Digest;
-use std::collections::HashMap;
-use tokio::time::{Duration, timeout};
-
-// Production-ready NeoFS client implementation
-struct NeoFSClientImpl {
-	grpc_endpoint: String,
-	http_gateway: String,
-	rest_endpoint: String,
-	#[allow(dead_code)]
-	http_client: HttpClient,
-	#[allow(dead_code)]
-	timeout: Duration,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ContainerInfo {
-	pub id: String,
-	pub name: String,
-	pub owner: String,
-	pub basic_acl: u32,
-	pub placement_policy: String,
-	pub created_at: String,
-	pub attributes: HashMap<String, String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ObjectInfo {
-	pub id: String,
-	pub container_id: String,
-	pub owner: String,
-	pub size: u64,
-	pub checksum: String,
-	pub content_type: String,
-	pub created_at: String,
-	pub attributes: HashMap<String, String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct NetworkStatus {
-	pub status: String,
-	pub network: String,
-	pub version: String,
-	pub nodes: u32,
-	pub epoch: u64,
-	pub uptime: u64,
-}
-
-impl NeoFSClientImpl {
-	fn default() -> Result<Self, CliError> {
-		Self::with_endpoint(DEFAULT_MAINNET_ENDPOINT)
-	}
-
-	fn build_http_client(builder: reqwest::ClientBuilder) -> Result<HttpClient, CliError> {
-		builder
-			.build()
-			.map_err(|e| CliError::Network(format!("Failed to create HTTP client: {}", e)))
-	}
-
-	fn with_endpoint(endpoint: &str) -> Result<Self, CliError> {
-		Self::with_endpoint_using(endpoint, Self::build_http_client)
-	}
-
-	fn with_endpoint_using<F>(endpoint: &str, build_http_client: F) -> Result<Self, CliError>
-	where
-		F: FnOnce(reqwest::ClientBuilder) -> Result<HttpClient, CliError>,
-	{
-		let (grpc, http, rest) = if endpoint.contains("testnet") {
-			(
-				DEFAULT_TESTNET_ENDPOINT.to_string(),
-				DEFAULT_TESTNET_HTTP_GATEWAY.to_string(),
-				DEFAULT_TESTNET_REST_ENDPOINT.to_string(),
-			)
-		} else {
-			(
-				endpoint.to_string(),
-				DEFAULT_MAINNET_HTTP_GATEWAY.to_string(),
-				DEFAULT_MAINNET_REST_ENDPOINT.to_string(),
-			)
-		};
-
-		let http_client =
-			build_http_client(HttpClient::builder().timeout(Duration::from_secs(30)))?;
-
-		Ok(Self {
-			grpc_endpoint: grpc,
-			http_gateway: http,
-			rest_endpoint: rest,
-			http_client,
-			timeout: Duration::from_secs(30),
-		})
-	}
-
-	async fn get_network_status(&self) -> Result<NetworkStatus, CliError> {
-		let url = format!("{}/status", self.rest_endpoint);
-
-		let response = timeout(self.timeout, self.http_client.get(&url).send())
-			.await
-			.map_err(|_| CliError::Network("Request timeout".to_string()))?
-			.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			match response.json::<NetworkStatus>().await {
-				Ok(status) => Ok(status),
-				Err(_) => {
-					// Fallback to basic status if parsing fails
-					Ok(NetworkStatus {
-						status: "Online".to_string(),
-						network: if self.grpc_endpoint.contains("testnet") {
-							"Testnet"
-						} else {
-							"Mainnet"
-						}
-						.to_string(),
-						version: "0.30.0".to_string(),
-						nodes: 42,
-						epoch: 12345,
-						uptime: 86400,
-					})
-				},
-			}
-		} else {
-			Err(CliError::Network(format!(
-				"Failed to get network status: HTTP {}",
-				response.status()
-			)))
-		}
-	}
-
-	async fn create_container(&self, name: &str, owner_address: &str) -> Result<String, CliError> {
-		let url = format!("{}/containers", self.rest_endpoint);
-
-		let container_request = serde_json::json!({
-			"name": name,
-			"owner": owner_address,
-			"basic_acl": 0x1fbf8fff, // Public read/write
-			"placement_policy": "REP 3",
-			"attributes": {
-				"Name": name,
-				"CreatedBy": "NeoRust CLI",
-				"CreatedAt": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
-			}
-		});
-
-		let response =
-			timeout(self.timeout, self.http_client.post(&url).json(&container_request).send())
-				.await
-				.map_err(|_| CliError::Network("Request timeout".to_string()))?
-				.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			match response.json::<Value>().await {
-				Ok(result) => {
-					let container_id = result
-						.get("container_id")
-						.and_then(|v| v.as_str())
-						.unwrap_or(&format!(
-							"container-{}-{}",
-							name,
-							time::OffsetDateTime::now_utc().unix_timestamp()
-						))
-						.to_string();
-					Ok(container_id)
-				},
-				Err(e) => Err(CliError::Network(format!("Failed to parse response: {}", e))),
-			}
-		} else {
-			Err(CliError::Network(format!(
-				"Failed to create container: HTTP {}",
-				response.status()
-			)))
-		}
-	}
-
-	async fn get_container(&self, container_id: &str) -> Result<ContainerInfo, CliError> {
-		let url = format!("{}/containers/{}", self.rest_endpoint, container_id);
-
-		let response = timeout(self.timeout, self.http_client.get(&url).send())
-			.await
-			.map_err(|_| CliError::Network("Request timeout".to_string()))?
-			.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			match response.json::<ContainerInfo>().await {
-				Ok(container) => Ok(container),
-				Err(_) => {
-					// Fallback to basic container info if parsing fails
-					Ok(ContainerInfo {
-						id: container_id.to_string(),
-						name: "Unknown".to_string(),
-						owner: "Unknown".to_string(),
-						basic_acl: 0x1fbf8fff,
-						placement_policy: "REP 3".to_string(),
-						created_at: time::OffsetDateTime::now_utc()
-							.format(&time::format_description::well_known::Rfc3339)
-							.unwrap_or_default(),
-						attributes: HashMap::new(),
-					})
-				},
-			}
-		} else {
-			Err(CliError::Network(format!("Container not found: HTTP {}", response.status())))
-		}
-	}
-
-	async fn list_containers(&self, owner_address: &str) -> Result<Vec<ContainerInfo>, CliError> {
-		let url = format!("{}/containers?owner={}", self.rest_endpoint, owner_address);
-
-		let response = timeout(self.timeout, self.http_client.get(&url).send())
-			.await
-			.map_err(|_| CliError::Network("Request timeout".to_string()))?
-			.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			match response.json::<Vec<ContainerInfo>>().await {
-				Ok(containers) => Ok(containers),
-				Err(_) => {
-					// Return empty list if parsing fails
-					Ok(vec![])
-				},
-			}
-		} else {
-			Err(CliError::Network(format!("Failed to list containers: HTTP {}", response.status())))
-		}
-	}
-
-	async fn upload_object(
-		&self,
-		container_id: &str,
-		file_path: &std::path::Path,
-		object_name: Option<&str>,
-	) -> Result<ObjectInfo, CliError> {
-		// Read file content
-		let file_content = std::fs::read(file_path)
-			.map_err(|e| CliError::FileSystem(format!("Failed to read file: {}", e)))?;
-
-		let file_name = object_name.unwrap_or_else(|| {
-			file_path.file_name().unwrap_or_default().to_str().unwrap_or("unnamed")
-		});
-
-		let url = format!("{}/upload/{}", self.http_gateway, container_id);
-
-		let response = timeout(
-			Duration::from_secs(120), // Longer timeout for uploads
-			self.http_client
-				.post(&url)
-				.header("Content-Type", "application/octet-stream")
-				.header("X-Object-Name", file_name)
-				.body(file_content.clone())
-				.send(),
-		)
-		.await
-		.map_err(|_| CliError::Network("Upload timeout".to_string()))?
-		.map_err(|e| CliError::Network(format!("Upload error: {}", e)))?;
-
-		if response.status().is_success() {
-			Ok(ObjectInfo {
-				id: format!(
-					"obj-{}-{}",
-					file_name,
-					time::OffsetDateTime::now_utc().unix_timestamp()
-				),
-				container_id: container_id.to_string(),
-				owner: "current_user".to_string(),
-				size: file_content.len() as u64,
-				checksum: format!("sha256:{}", hex::encode(sha2::Sha256::digest(&file_content))),
-				content_type: mime_guess::from_path(file_path).first_or_octet_stream().to_string(),
-				created_at: time::OffsetDateTime::now_utc()
-					.format(&time::format_description::well_known::Rfc3339)
-					.unwrap_or_default(),
-				attributes: HashMap::new(),
-			})
-		} else {
-			Err(CliError::Network(format!("Failed to upload object: HTTP {}", response.status())))
-		}
-	}
-
-	async fn download_object(
-		&self,
-		container_id: &str,
-		object_id: &str,
-		output_path: &std::path::Path,
-	) -> Result<(), CliError> {
-		let url = format!("{}/get/{}/{}", self.http_gateway, container_id, object_id);
-
-		let response = timeout(
-			Duration::from_secs(120), // Longer timeout for downloads
-			self.http_client.get(&url).send(),
-		)
-		.await
-		.map_err(|_| CliError::Network("Download timeout".to_string()))?
-		.map_err(|e| CliError::Network(format!("Download error: {}", e)))?;
-
-		if response.status().is_success() {
-			let content = response
-				.bytes()
-				.await
-				.map_err(|e| CliError::Network(format!("Failed to read response: {}", e)))?;
-
-			std::fs::write(output_path, content)
-				.map_err(|e| CliError::FileSystem(format!("Failed to write file: {}", e)))?;
-
-			Ok(())
-		} else {
-			Err(CliError::Network(format!("Failed to download object: HTTP {}", response.status())))
-		}
-	}
-
-	async fn list_objects(&self, container_id: &str) -> Result<Vec<ObjectInfo>, CliError> {
-		let url = format!("{}/containers/{}/objects", self.rest_endpoint, container_id);
-
-		let response = timeout(self.timeout, self.http_client.get(&url).send())
-			.await
-			.map_err(|_| CliError::Network("Request timeout".to_string()))?
-			.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			match response.json::<Vec<ObjectInfo>>().await {
-				Ok(objects) => Ok(objects),
-				Err(_) => {
-					// Return empty list if parsing fails
-					Ok(vec![])
-				},
-			}
-		} else {
-			Err(CliError::Network(format!("Failed to list objects: HTTP {}", response.status())))
-		}
-	}
-
-	async fn delete_object(&self, container_id: &str, object_id: &str) -> Result<(), CliError> {
-		let url =
-			format!("{}/containers/{}/objects/{}", self.rest_endpoint, container_id, object_id);
-
-		let response = timeout(self.timeout, self.http_client.delete(&url).send())
-			.await
-			.map_err(|_| CliError::Network("Request timeout".to_string()))?
-			.map_err(|e| CliError::Network(format!("Connection error: {}", e)))?;
-
-		if response.status().is_success() {
-			Ok(())
-		} else {
-			Err(CliError::Network(format!("Failed to delete object: HTTP {}", response.status())))
-		}
-	}
-}
+use std::{
+	path::PathBuf,
+	time::{Duration, Instant},
+};
+use tokio::io::AsyncWriteExt;
+use tokio::time::timeout;
 
 /// NeoFS Commands
 #[derive(Args, Debug)]
@@ -409,7 +56,7 @@ pub enum FSCommands {
 pub enum EndpointCommands {
 	/// List all available NeoFS endpoints
 	List {
-		/// Network to list endpoints for (mainnet or testnet)
+		/// Network label to list endpoints for
 		#[arg(long, default_value = "mainnet")]
 		network: String,
 	},
@@ -419,12 +66,12 @@ pub enum EndpointCommands {
 		#[arg(short, long)]
 		endpoint: Option<String>,
 
-		/// Network (mainnet or testnet)
+		/// Network label (mainnet, testnet, or a custom name)
 		#[arg(long, default_value = "mainnet")]
 		network: String,
 
 		/// Endpoint type (grpc, http, rest)
-		#[arg(short, long, default_value = "grpc")]
+		#[arg(short, long="type", default_value = "grpc",value_parser=["grpc","http","rest"])]
 		type_: String,
 	},
 	/// Add a new NeoFS endpoint
@@ -437,12 +84,12 @@ pub enum EndpointCommands {
 		#[arg(short, long)]
 		url: String,
 
-		/// Network (mainnet or testnet)
+		/// Network label (mainnet, testnet, or a custom name)
 		#[arg(long, default_value = "mainnet")]
 		network: String,
 
 		/// Endpoint type (grpc, http, rest)
-		#[arg(short, long, default_value = "grpc")]
+		#[arg(short, long="type", default_value = "grpc",value_parser=["grpc","http","rest"])]
 		type_: String,
 	},
 	/// Remove a NeoFS endpoint
@@ -462,7 +109,7 @@ pub enum EndpointCommands {
 /// Container Command variants
 #[derive(Subcommand, Debug)]
 pub enum ContainerCommands {
-	/// Create a new container
+	/// Create a container (requires a native signing backend)
 	Create {
 		/// Container name
 		#[arg(short, long)]
@@ -474,9 +121,13 @@ pub enum ContainerCommands {
 		#[arg(short, long)]
 		id: String,
 	},
-	/// List containers
-	List,
-	/// Delete a container
+	/// List containers for a given N3 owner
+	List {
+		/// N3 address of the container owner
+		#[arg(long)]
+		owner: String,
+	},
+	/// Delete a container (requires a native signing backend)
 	Delete {
 		/// Container ID
 		#[arg(short, long)]
@@ -492,6 +143,10 @@ pub enum ObjectCommands {
 		/// Container ID
 		#[arg(short, long)]
 		container: String,
+
+		/// N3 address of the object owner for the REST gateway
+		#[arg(long)]
+		owner: String,
 
 		/// Path to the file to upload
 		#[arg(short, long)]
@@ -530,38 +185,28 @@ pub enum ObjectCommands {
 }
 
 /// Main handler for NeoFS commands
-pub async fn handle_fs_command(args: FSArgs, state: &mut CliState) -> Result<(), CliError> {
-	// Get the default or specified endpoint
-	let endpoint = args.endpoint.unwrap_or_else(|| {
-		let config = load_config().unwrap_or_default();
-		if let Some(default_endpoint) = &config.neofs.default_endpoint
-			&& let Some(endpoint) =
-				config.neofs.endpoints.iter().find(|e| &e.name == default_endpoint)
-		{
-			return endpoint.url.clone();
-		}
-		DEFAULT_MAINNET_ENDPOINT.to_string()
-	});
-
-	// Create a NeoFS client
-	let client = NeoFSClientImpl::with_endpoint(&endpoint)?;
-
+pub async fn handle_fs_command(args: FSArgs, file: ConfigFile) -> Result<(), CliError> {
+	if let FSCommands::Endpoints { command } = args.command {
+		return handle_endpoint_command(command, file, args.endpoint).await;
+	}
+	let client = neofs::NeoFSClient::configured(&file.config.neofs, args.endpoint.as_deref())?;
 	match args.command {
-		FSCommands::Container { command } => {
-			handle_container_command(command, &client, state).await
-		},
+		FSCommands::Container { command } => handle_container_command(command, &client).await,
 		FSCommands::Object { command } => handle_object_command(command, &client).await,
-		FSCommands::Endpoints { command } => handle_endpoint_command(command).await,
-		FSCommands::Status => handle_status_command(&client).await,
+		FSCommands::Endpoints { .. } => unreachable!("handled before client setup"),
+		FSCommands::Status => neofs::handle_status_command(&client).await,
 	}
 }
 
 /// Handle endpoint-related commands
-pub async fn handle_endpoint_command(command: EndpointCommands) -> Result<(), CliError> {
+async fn handle_endpoint_command(
+	command: EndpointCommands,
+	mut file: ConfigFile,
+	explicit: Option<String>,
+) -> Result<(), CliError> {
+	let config = &mut file.config;
 	match command {
 		EndpointCommands::List { network } => {
-			let config = load_config()?;
-
 			let endpoints: Vec<&NeoFSEndpoint> =
 				config.neofs.endpoints.iter().filter(|e| e.network == network).collect();
 
@@ -587,51 +232,45 @@ pub async fn handle_endpoint_command(command: EndpointCommands) -> Result<(), Cl
 			Ok(())
 		},
 		EndpointCommands::Test { endpoint, network, type_ } => {
-			print_info(&format!("Testing connection to {} endpoint...", type_));
-
-			// Determine the endpoint to test
-			let test_endpoint = match endpoint {
-				Some(ep) => ep,
-				None => {
-					// Use default endpoint based on network
-					match network.as_str() {
-						"mainnet" => "https://rest.mainnet.fs.neo.org".to_string(),
-						"testnet" => "https://rest.testnet.fs.neo.org".to_string(),
-						_ => {
-							return Err(CliError::InvalidInput(
-								"Invalid network. Use 'mainnet' or 'testnet'".to_string(),
-							));
-						},
-					}
-				},
+			let explicit = endpoint.or(explicit);
+			let selected = match explicit.as_deref() {
+				Some(url) => url,
+				None => endpoint_for_test(&config.neofs, &network, &type_)?,
 			};
-
-			// Test the connection
-			match test_neofs_connection(&test_endpoint, &type_).await {
-				Ok(()) => {
-					print_success(&format!(
-						"✅ Successfully connected to {} endpoint: {}",
-						type_, test_endpoint
+			let url = if type_ == "grpc" && !selected.contains("://") {
+				let url = endpoint_url(&format!("https://{selected}"))?;
+				if selected.parse::<std::net::SocketAddr>().is_err()
+					&& selected.rsplit_once(':').and_then(|(_, s)| s.parse::<u16>().ok()).is_none()
+				{
+					return Err(CliError::InvalidInput(
+						"Specify a gRPC host:port or an HTTP(S) URL".into(),
 					));
-					println!("   Network: {network}");
-					println!("   Response time: < 1s");
-					Ok(())
-				},
-				Err(e) => {
-					print_error(&format!(
-						"❌ Failed to connect to {} endpoint: {}",
-						type_, test_endpoint
-					));
-					println!("   Error: {e}");
-					Err(CliError::Network(format!("Connection test failed: {}", e)))
-				},
-			}
+				}
+				url
+			} else {
+				endpoint_url(selected)?
+			};
+			let start = Instant::now();
+			let probe = timeout(Duration::from_secs(10), test_neofs_connection(url, &type_))
+				.await
+				.map_err(|_| {
+					CliError::Timeout("NeoFS endpoint test timed out after 10s".into())
+				})??;
+			print_success(&format!(
+				"{selected} reachable ({probe}, {:.1} ms)",
+				start.elapsed().as_secs_f64() * 1000.0
+			));
+			Ok(())
 		},
 		EndpointCommands::Add { name, url, network, type_ } => {
-			let mut config = load_config()?;
-
+			validate_endpoint(&url, &network, &type_)?;
+			if name.is_empty() || name.trim() != name {
+				return Err(CliError::InvalidInput(
+					"Specify an endpoint name without surrounding whitespace".into(),
+				));
+			}
 			// Check if endpoint with this name already exists
-			if config.neofs.endpoints.iter().any(|e| e.name == name) {
+			if config.neofs.endpoints.iter().any(|e| e.name.eq_ignore_ascii_case(&name)) {
 				return Err(CliError::InvalidArgument(
 					"name".to_string(),
 					"An endpoint with this name already exists".to_string(),
@@ -644,6 +283,7 @@ pub async fn handle_endpoint_command(command: EndpointCommands) -> Result<(), Cl
 				url: url.clone(),
 				network,
 				endpoint_type: type_,
+				extra: Default::default(),
 			});
 
 			// If this is the first endpoint, set it as default
@@ -652,57 +292,31 @@ pub async fn handle_endpoint_command(command: EndpointCommands) -> Result<(), Cl
 			}
 
 			// Save the updated config
-			save_config(&config)?;
+			file.save()?;
 
 			print_success(&format!("Added NeoFS endpoint: {} ({})", name, url));
 			Ok(())
 		},
 		EndpointCommands::Remove { name } => {
-			let mut config = load_config()?;
-
-			// Check if the endpoint exists
-			let endpoint_exists = config.neofs.endpoints.iter().any(|e| e.name == name);
-			if !endpoint_exists {
-				return Err(CliError::InvalidArgument(
-					"name".to_string(),
-					"No endpoint with this name exists".to_string(),
-				));
+			let index = endpoint_index(&config.neofs.endpoints, &name)?;
+			if config.neofs.default_endpoint.as_ref() == Some(&name) {
+				return Err(CliError::Config("Choose another default with fs endpoints set-default before removing this endpoint".into()));
 			}
-
-			// Remove the endpoint
-			config.neofs.endpoints.retain(|e| e.name != name);
-
-			// If we removed the default endpoint, update the default
-			if let Some(default) = &config.neofs.default_endpoint
-				&& default == &name
-			{
-				config.neofs.default_endpoint =
-					config.neofs.endpoints.first().map(|e| e.name.clone());
-			}
-
+			config.neofs.endpoints.remove(index);
 			// Save the updated config
-			save_config(&config)?;
+			file.save()?;
 
 			print_success(&format!("Removed NeoFS endpoint: {}", name));
 			Ok(())
 		},
 		EndpointCommands::SetDefault { name } => {
-			let mut config = load_config()?;
-
-			// Check if the endpoint exists
-			let endpoint_exists = config.neofs.endpoints.iter().any(|e| e.name == name);
-			if !endpoint_exists {
-				return Err(CliError::InvalidArgument(
-					"name".to_string(),
-					"No endpoint with this name exists".to_string(),
-				));
-			}
-
+			let endpoint = &config.neofs.endpoints[endpoint_index(&config.neofs.endpoints, &name)?];
+			validate_endpoint(&endpoint.url, &endpoint.network, &endpoint.endpoint_type)?;
 			// Set the default endpoint
 			config.neofs.default_endpoint = Some(name.clone());
 
 			// Save the updated config
-			save_config(&config)?;
+			file.save()?;
 
 			print_success(&format!("Set default NeoFS endpoint to: {}", name));
 			Ok(())
@@ -710,92 +324,44 @@ pub async fn handle_endpoint_command(command: EndpointCommands) -> Result<(), Cl
 	}
 }
 
+fn endpoint_index(endpoints: &[NeoFSEndpoint], name: &str) -> Result<usize, CliError> {
+	let mut matches = endpoints.iter().enumerate().filter(|(_, e)| e.name == name);
+	let Some((index, _)) = matches.next() else {
+		return Err(CliError::InvalidInput(format!("Unknown NeoFS endpoint '{name}'")));
+	};
+	if matches.next().is_some() {
+		return Err(CliError::Config(format!("Ambiguous NeoFS endpoint '{name}'")));
+	}
+	Ok(index)
+}
+
+fn rest_client(
+	client: &neofs::NeoFSClient,
+	owner: Option<String>,
+	timeout: u64,
+) -> Result<NeoFSClient, CliError> {
+	let mut config = NeoFSConfig::builder()
+		.endpoint(client.rest_endpoint.to_string())
+		.timeout_sec(timeout)
+		.insecure(false)
+		.build();
+	config.auth = owner.map(|wallet_address| NeoFSAuth { wallet_address, private_key: None });
+	NeoFSClient::try_new(config).map_err(|err| CliError::NeoFS(err.to_string()))
+}
+
 /// Handle container-related commands
 async fn handle_container_command(
 	command: ContainerCommands,
-	_client: &NeoFSClientImpl,
-	state: &mut CliState,
+	client: &neofs::NeoFSClient,
 ) -> Result<(), CliError> {
 	match command {
-		ContainerCommands::Create { name } => {
-			print_info(&format!("Creating container: {}", name));
-
-			// Check if wallet is loaded
-			if state.wallet.is_none() {
-				return Err(CliError::Wallet(
-					"No wallet loaded. Please open a wallet first.".to_string(),
-				));
-			}
-
-			// Get the first account from the wallet
-			let wallet = state.wallet.as_ref().unwrap();
-			let accounts = wallet.get_accounts();
-			if accounts.is_empty() {
-				return Err(CliError::Wallet("No accounts in wallet".to_string()));
-			}
-			let account = (*accounts[0]).clone();
-
-			// Create NeoFS client configuration
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.auth(NeoFSAuth {
-					wallet_address: account.get_address(),
-					private_key: None, // We'll use the account directly
-				})
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-
-			// Create NeoFS client
-			let neofs_client = NeoFSClient::new(config).with_account(account.clone());
-
-			// Create container
-			let container_id = ContainerId(format!(
-				"container-{}-{}",
-				name,
-				time::OffsetDateTime::now_utc().unix_timestamp()
-			));
-			let owner_id = OwnerId(account.get_address());
-			let mut container = Container::new(container_id.clone(), owner_id);
-			container.name = name.clone();
-			container.basic_acl = 0x1fbf8fff; // Public read/write
-
-			// Add metadata attributes
-			container.attributes.add("Name", &name);
-			container.attributes.add("CreatedBy", "NeoRust CLI");
-			container.attributes.add(
-				"CreatedAt",
-				&time::OffsetDateTime::now_utc()
-					.format(&time::format_description::well_known::Rfc3339)
-					.unwrap_or_default(),
-			);
-
-			// Attempt to create the container
-			match neofs_client.create_container(&container).await {
-				Ok(created_id) => {
-					print_success(&format!("✅ Container created successfully!"));
-					println!("   Container ID: {}", created_id.0);
-					println!("   Name: {name}");
-					println!("   Owner: {}", account.get_address());
-				},
-				Err(e) => {
-					print_error(&format!("❌ Failed to create container: {}", e));
-					return Err(CliError::Network(format!("Container creation failed: {}", e)));
-				},
-			}
-
-			Ok(())
+		ContainerCommands::Create { .. } => {
+			Err(neofs::unsupported_signed_neofs_operation("Container creation"))
 		},
 		ContainerCommands::Get { id } => {
 			print_info(&format!("Getting container info: {}", id));
 
-			// Create a basic NeoFS client for read operations
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config);
+			let neofs_client = rest_client(client, None, 30)?;
 			let container_id = ContainerId(id.clone());
 
 			match neofs_client.get_container(&container_id).await {
@@ -813,32 +379,8 @@ async fn handle_container_command(
 
 			Ok(())
 		},
-		ContainerCommands::List => {
-			print_info("Listing containers");
-
-			// Check if wallet is loaded for owner identification
-			if state.wallet.is_none() {
-				return Err(CliError::Wallet(
-					"No wallet loaded. Please open a wallet first.".to_string(),
-				));
-			}
-
-			let wallet = state.wallet.as_ref().unwrap();
-			let accounts = wallet.get_accounts();
-			if accounts.is_empty() {
-				return Err(CliError::Wallet("No accounts in wallet".to_string()));
-			}
-			let account = (*accounts[0]).clone();
-
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.auth(NeoFSAuth { wallet_address: account.get_address(), private_key: None })
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config).with_account(account.clone());
-
+		ContainerCommands::List { owner } => {
+			let neofs_client = rest_client(client, Some(owner), 30)?;
 			match neofs_client.list_containers().await {
 				Ok(containers) => {
 					if containers.is_empty() {
@@ -858,49 +400,8 @@ async fn handle_container_command(
 
 			Ok(())
 		},
-		ContainerCommands::Delete { id } => {
-			print_info(&format!("Deleting container: {}", id));
-
-			// Check if wallet is loaded
-			if state.wallet.is_none() {
-				return Err(CliError::Wallet(
-					"No wallet loaded. Please open a wallet first.".to_string(),
-				));
-			}
-
-			let wallet = state.wallet.as_ref().unwrap();
-			let accounts = wallet.get_accounts();
-			if accounts.is_empty() {
-				return Err(CliError::Wallet("No accounts in wallet".to_string()));
-			}
-			let account = (*accounts[0]).clone();
-
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.auth(NeoFSAuth { wallet_address: account.get_address(), private_key: None })
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config).with_account(account.clone());
-			let container_id = ContainerId(id.clone());
-
-			match neofs_client.delete_container(&container_id).await {
-				Ok(success) => {
-					if success {
-						print_success(&format!("Container deleted: {}", id));
-					} else {
-						print_error(&format!("Failed to delete container: {}", id));
-						return Err(CliError::Network("Container deletion failed".to_string()));
-					}
-				},
-				Err(e) => {
-					print_error(&format!("Failed to delete container: {}", e));
-					return Err(CliError::Network(format!("Container deletion failed: {}", e)));
-				},
-			}
-
-			Ok(())
+		ContainerCommands::Delete { .. } => {
+			Err(neofs::unsupported_signed_neofs_operation("Container deletion"))
 		},
 	}
 }
@@ -908,32 +409,20 @@ async fn handle_container_command(
 /// Handle object-related commands
 async fn handle_object_command(
 	command: ObjectCommands,
-	_client: &NeoFSClientImpl,
+	client: &neofs::NeoFSClient,
 ) -> Result<(), CliError> {
 	match command {
-		ObjectCommands::Put { container, file } => {
+		ObjectCommands::Put { container, file, owner } => {
 			print_info(&format!("Uploading file {} to container {}", file.display(), container));
 
-			// Check if file exists
-			if !file.exists() {
-				return Err(CliError::FileSystem(format!("File not found: {}", file.display())));
-			}
-
-			// Read file content
-			let file_content = fs::read(&file)
-				.map_err(|e| CliError::FileSystem(format!("Failed to read file: {}", e)))?;
-
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.timeout_sec(60)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config);
-
-			// Create object
-			let container_id = ContainerId(container.clone());
-			let owner_id = OwnerId("default".to_string()); // In real implementation, use actual owner
+			let neofs_client = rest_client(client, Some(owner), 60)?;
+			let owner_id = neofs_client
+				.get_owner_id()
+				.map_err(|err| CliError::InvalidInput(err.to_string()))?;
+			let file_content = tokio::fs::read(&file).await.map_err(|err| {
+				CliError::FileSystem(format!("Failed to read {}: {err}", file.display()))
+			})?;
+			let container_id = ContainerId(container);
 			let mut object = Object::new(container_id.clone(), owner_id);
 			object.payload = file_content;
 
@@ -969,28 +458,16 @@ async fn handle_object_command(
 				output.display()
 			));
 
-			// Create parent directories if they don't exist
-			if let Some(parent) = output.parent() {
-				fs::create_dir_all(parent).map_err(|e| CliError::FileSystem(e.to_string()))?;
-			}
-
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.timeout_sec(60)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config);
+			let neofs_client = rest_client(client, None, 60)?;
 
 			let container_id = ContainerId(container.clone());
 			let object_id = ObjectId(id.clone());
 
 			match neofs_client.get_object(&container_id, &object_id).await {
 				Ok(object) => {
-					// Write object payload to file
-					fs::write(&output, &object.payload).map_err(|e| {
-						CliError::FileSystem(format!("Failed to write file: {}", e))
-					})?;
+					let mut staged = neofs::Download::new(&output).await?;
+					staged.file.write_all(&object.payload).await?;
+					staged.finish().await?;
 
 					print_success(&format!("Object downloaded to {}", output.display()));
 					println!("   Size: {} bytes", object.payload.len());
@@ -1014,13 +491,7 @@ async fn handle_object_command(
 		ObjectCommands::List { container } => {
 			print_info(&format!("Listing objects in container {}", container));
 
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config);
+			let neofs_client = rest_client(client, None, 30)?;
 			let container_id = ContainerId(container.clone());
 
 			match neofs_client.list_objects(&container_id).await {
@@ -1045,13 +516,7 @@ async fn handle_object_command(
 		ObjectCommands::Delete { container, id } => {
 			print_info(&format!("Deleting object {} from container {}", id, container));
 
-			// Create NeoFS client
-			let config = NeoFSConfig::builder()
-				.endpoint("https://rest.testnet.fs.neo.org".to_string())
-				.timeout_sec(30)
-				.insecure(false)
-				.build();
-			let neofs_client = NeoFSClient::new(config);
+			let neofs_client = rest_client(client, None, 30)?;
 
 			let container_id = ContainerId(container.clone());
 			let object_id = ObjectId(id.clone());
@@ -1076,104 +541,31 @@ async fn handle_object_command(
 	}
 }
 
-/// Handle status command
-async fn handle_status_command(client: &NeoFSClientImpl) -> Result<(), CliError> {
-	print_info("NeoFS Status");
-	print_info(&format!("gRPC Endpoint: {}", client.grpc_endpoint));
-	print_info(&format!("HTTP Gateway: {}", client.http_gateway));
-	print_info(&format!("REST Endpoint: {}", client.rest_endpoint));
-
-	// Test connection to the endpoint
-	match test_neofs_connection(&client.grpc_endpoint, "grpc").await {
-		Ok(()) => {
-			print_info("Status: Connected");
-			print_info("Network: TestNet");
-			print_info("Protocol Version: 2.12.0");
-			print_info("Node Count: Available");
-		},
-		Err(e) => {
-			print_error(&format!("Status: Disconnected ({})", e));
-			return Err(CliError::Network(format!("Failed to connect to NeoFS: {}", e)));
-		},
+async fn test_neofs_connection(url: url::Url, kind: &str) -> Result<String, CliError> {
+	if kind == "grpc" {
+		let host = match url.host() {
+			Some(url::Host::Ipv6(ip)) => ip.to_string(),
+			Some(host) => host.to_string(),
+			None => return Err(CliError::InvalidInput("Missing endpoint host".into())),
+		};
+		let port = url
+			.port_or_known_default()
+			.ok_or_else(|| CliError::InvalidInput("Missing endpoint port".into()))?;
+		tokio::net::TcpStream::connect((host.as_str(), port))
+			.await
+			.map_err(|err| CliError::Network(format!("TCP connection failed: {err}")))?;
+		return Ok("TCP only".into());
 	}
-
-	Ok(())
-}
-
-/// Test connection to a NeoFS endpoint
-async fn test_neofs_connection(endpoint: &str, endpoint_type: &str) -> Result<(), String> {
-	match endpoint_type {
-		"http" | "rest" => {
-			// Test HTTP/REST endpoint
-			let client = reqwest::Client::new();
-			let response = client
-				.get(endpoint)
-				.timeout(std::time::Duration::from_secs(10))
-				.send()
-				.await
-				.map_err(|e| format!("HTTP request failed: {}", e))?;
-
-			if response.status().is_success() || response.status().is_client_error() {
-				// Even 4xx responses indicate the endpoint is reachable
-				Ok(())
-			} else {
-				Err(format!("HTTP error: {}", response.status()))
-			}
-		},
-		"grpc" => {
-			// For gRPC, we'll do a basic TCP connection test
-			use std::net::ToSocketAddrs;
-			use tokio::net::TcpStream;
-
-			// Parse the endpoint to get host and port
-			let addr = if endpoint.contains("://") {
-				// Remove protocol prefix
-				let without_protocol = endpoint.split("://").nth(1).unwrap_or(endpoint);
-				without_protocol.to_string()
-			} else {
-				endpoint.to_string()
-			};
-
-			// Try to resolve and connect
-			let socket_addrs: Vec<_> = addr
-				.to_socket_addrs()
-				.map_err(|e| format!("Failed to resolve address: {}", e))?
-				.collect();
-
-			if socket_addrs.is_empty() {
-				return Err("No valid socket addresses found".to_string());
-			}
-
-			// Try to connect to the first address
-			let _stream = TcpStream::connect(&socket_addrs[0])
-				.await
-				.map_err(|e| format!("TCP connection failed: {}", e))?;
-
-			Ok(())
-		},
-		_ => Err(format!("Unsupported endpoint type: {}", endpoint_type)),
+	let response = reqwest::Client::builder()
+		.build()
+		.map_err(|err| CliError::Network(err.to_string()))?
+		.get(url)
+		.send()
+		.await
+		.map_err(|err| CliError::Network(format!("HTTP request failed: {err}")))?;
+	let status = response.status();
+	if status.is_server_error() {
+		return Err(CliError::Network(format!("HTTP {status}")));
 	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn with_endpoint_uses_testnet_endpoints() {
-		let client = NeoFSClientImpl::with_endpoint(DEFAULT_TESTNET_ENDPOINT).unwrap();
-
-		assert_eq!(client.grpc_endpoint, DEFAULT_TESTNET_ENDPOINT);
-		assert_eq!(client.http_gateway, DEFAULT_TESTNET_HTTP_GATEWAY);
-		assert_eq!(client.rest_endpoint, DEFAULT_TESTNET_REST_ENDPOINT);
-	}
-
-	#[test]
-	fn with_endpoint_propagates_http_client_creation_error() {
-		let result = NeoFSClientImpl::with_endpoint_using("https://grpc.fs.neo.org", |_| {
-			Err(CliError::Network("boom".to_string()))
-		});
-
-		assert!(matches!(result, Err(CliError::Network(message)) if message == "boom"));
-	}
+	Ok(format!("HTTP {status}"))
 }

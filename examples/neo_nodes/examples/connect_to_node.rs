@@ -1,8 +1,7 @@
-use neo3::neo_clients::APITrait;
-use std::{
-	str::FromStr,
-	time::{Duration, Instant},
-};
+mod support;
+
+use neo3::{neo_clients::APITrait, sdk::DecimalAmount};
+use std::time::{Duration, Instant};
 
 /// This example demonstrates comprehensive Neo N3 node connectivity and blockchain querying.
 /// It includes connection handling, failover, performance monitoring, and various RPC operations.
@@ -13,43 +12,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 1. Multi-endpoint connection with failover
 	println!("📡 1. Establishing connection with failover support...");
-	let testnet_endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
-		"http://seed1t5.neo.org:20332",
-		"http://seed2t5.neo.org:20332",
-		"http://seed3t5.neo.org:20332",
-	];
-
-	let client = connect_with_failover(testnet_endpoints).await?;
-	println!("   ✅ Connected successfully!");
+	let client = support::connect_testnet().await?;
 
 	// 2. Get comprehensive node information
 	println!("\n📊 2. Retrieving node information...");
-	let start = Instant::now();
-
-	// Get version info
-	let version = client.get_version().await?;
+	let version = client.get_node_version().await?;
 	println!("   🏷️  Node version: {}", version.user_agent);
-	if let Some(protocol) = &version.protocol {
-		println!("   🌐 Network: {}", protocol.network);
-		println!("   ⏱️  Block time: {}ms", protocol.ms_per_block);
-		println!("   📦 Max traceable blocks: {}", protocol.max_traceable_blocks);
-		println!("   🔢 Address version: {}", protocol.address_version);
-	}
-
-	println!("   ⚡ Response time: {}ms", start.elapsed().as_millis());
+	let protocol = &version.protocol;
+	println!("   🌐 Network: {}", protocol.network);
+	println!("   ⏱️  Block time: {}ms", protocol.milliseconds_per_block);
+	println!("   📦 Max traceable blocks: {}", protocol.max_traceable_blocks);
+	println!("   🔢 Address version: {}", protocol.address_version);
 
 	// 3. Query current blockchain state
 	println!("\n🔗 3. Querying blockchain state...");
 
-	// Get block count
-	let block_count = client.get_block_count().await?;
-	println!("   📦 Current block height: {block_count}");
+	let height = client.get_block_height().await?;
+	println!("   📦 Current block height: {height}");
 
 	// Get best block hash
 	let best_hash = client.get_best_block_hash().await?;
-	println!("   🔝 Best block hash: 0x{best_hash}");
+	println!("   🔝 Best block hash: {best_hash:#x}");
 
 	// Get state height
 	match client.get_state_height().await {
@@ -62,14 +45,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 4. Examine latest block details
 	println!("\n📦 4. Examining latest block...");
-	let latest_block = client.get_block_by_index(block_count - 1, true).await?;
+	let latest_block = client.get_block_by_index(height, true).await?;
 
 	println!("   🔢 Block #{}", latest_block.index);
-	println!("   📅 Timestamp: {} (Unix timestamp)", latest_block.time);
+	println!("   📅 Timestamp: {} (milliseconds since Unix epoch)", latest_block.time);
 	println!("   📏 Size: {} bytes", latest_block.size);
-	println!("   🔐 Hash: 0x{}", latest_block.hash);
-	println!("   ⬅️  Previous: 0x{}", latest_block.prev_block_hash);
-	println!("   🌳 Merkle root: 0x{}", latest_block.merkle_root_hash);
+	println!("   🔐 Hash: {:#x}", latest_block.hash);
+	println!("   ⬅️  Previous: {:#x}", latest_block.prev_block_hash);
+	println!("   🌳 Merkle root: {:#x}", latest_block.merkle_root_hash);
 
 	if let Some(witnesses) = &latest_block.witnesses {
 		println!("   ✍️  Witnesses: {} signatures", witnesses.len());
@@ -81,15 +64,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		if !transactions.is_empty() {
 			println!("\n   📋 Sample transactions:");
 			for (idx, tx) in transactions.iter().take(3).enumerate() {
-				println!("      {}. Hash: 0x{}", idx + 1, tx.hash);
+				println!("      {}. Hash: {:#x}", idx + 1, tx.hash);
 				println!("         Size: {} bytes", tx.size);
 				println!(
 					"         Network fee: {} GAS",
-					tx.net_fee.parse::<f64>().unwrap_or(0.0) / 100_000_000.0
+					DecimalAmount::try_from_raw(tx.net_fee.clone(), 8)?.to_fixed_string()
 				);
 				println!(
 					"         System fee: {} GAS",
-					tx.sys_fee.parse::<f64>().unwrap_or(0.0) / 100_000_000.0
+					DecimalAmount::try_from_raw(tx.sys_fee.clone(), 8)?.to_fixed_string()
 				);
 			}
 		}
@@ -122,7 +105,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 				for (idx, tx_hash) in
 					mempool.verified.iter().chain(mempool.unverified.iter()).take(3).enumerate()
 				{
-					println!("      {}. 0x{}", idx + 1, tx_hash);
+					println!(
+						"      {}. {:#x}",
+						idx + 1,
+						neo3::neo_types::h256_from_uint256(tx_hash)
+					);
 				}
 			}
 		},
@@ -131,38 +118,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 7. Native contract states
 	println!("\n📜 7. Querying native contracts...");
-	let native_contracts = [
-		("ContractManagement", "fffdc93764dbaddd97c48f252a53ea4643faa3fd"),
-		("NeoToken", "ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5"),
-		("GasToken", "d2a4cff31913016155e38e474a2c06d08be276cf"),
-		("PolicyContract", "cc5e4edd9f5f8dba8bb65734541df7a1c081c67b"),
-		("RoleManagement", "49cf4e5378ffcd4dec034fd98a174c5491e395e2"),
-		("Oracle", "fe924b7cfe89ddd271abaf7210a80a7e11178758"),
-		("NameService", "50ac1c37690cc2cfc594472833cf57505d5f46de"),
-	];
-
-	for (name, hash) in native_contracts {
-		match client.get_contract_state(neo3::neo_types::ScriptHash::from_str(hash)?).await {
-			Ok(state) => {
+	match client.get_native_contracts().await {
+		Ok(contracts) => {
+			for contract in contracts {
 				println!(
-					"   ✅ {}: v{}",
-					name,
-					state
-						.manifest
-						.extra
-						.as_ref()
-						.and_then(|e| e.get("version"))
-						.and_then(|v| v.as_str())
-						.unwrap_or("unknown")
+					"   {}  {}  {:#x}",
+					contract.id,
+					contract.manifest().name,
+					contract.hash()
 				);
-			},
-			Err(_) => println!("   ❌ {name} not found"),
-		}
+			}
+		},
+		Err(err) => eprintln!("Native contract list unavailable ({err})"),
 	}
 
 	// 8. Performance benchmarking
 	println!("\n⚡ 8. Performance benchmarking...");
-	let iterations = 10;
+	let iterations = 3u32;
 	let mut total_time = Duration::ZERO;
 
 	for i in 0..iterations {
@@ -176,30 +148,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		}
 	}
 
-	let avg_time = total_time / iterations as u32;
+	let avg_time = total_time / iterations;
 	println!("   ⏱️  Average response time: {}ms", avg_time.as_millis());
-	println!("   📊 Requests per second: {:.1}", 1000.0 / avg_time.as_millis() as f64);
+	if !avg_time.is_zero() {
+		println!("   Sequential requests per second: {:.1}", avg_time.as_secs_f64().recip());
+	}
 
 	// 9. Test multiple networks
 	println!("\n🌍 9. Testing multiple networks...");
 
 	// Test MainNet
 	print!("   🔷 MainNet: ");
-	match test_network("https://mainnet1.neo.org:443/").await {
+	match test_mainnet().await {
 		Ok((height, time)) => println!("✅ Height: {height}, Response: {time}ms"),
 		Err(e) => println!("❌ Failed: {e}"),
 	}
 
 	// Test TestNet (already connected)
 	print!("   🔶 TestNet: ");
-	println!("✅ Height: {block_count}, Connected");
-
-	// Test local node (if available)
-	print!("   💻 Local node: ");
-	match test_network("http://localhost:10332").await {
-		Ok((height, time)) => println!("✅ Height: {height}, Response: {time}ms"),
-		Err(_) => println!("❌ Not available"),
-	}
+	println!("✅ Height: {height}, Connected");
 
 	// 10. Advanced RPC operations
 	println!("\n🔧 10. Advanced RPC operations...");
@@ -230,39 +197,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	Ok(())
 }
 
-/// Connect to nodes with automatic failover
-async fn connect_with_failover(
-	endpoints: Vec<&str>,
-) -> Result<neo3::providers::RpcClient<neo3::providers::HttpProvider>, Box<dyn std::error::Error>> {
-	for (idx, endpoint) in endpoints.iter().enumerate() {
-		print!("   Trying {}: {} ... ", idx + 1, endpoint);
-
-		match neo3::providers::HttpProvider::new(*endpoint) {
-			Ok(provider) => {
-				let client = neo3::providers::RpcClient::new(provider);
-
-				// Test the connection
-				match client.get_block_count().await {
-					Ok(_) => {
-						println!("✅ Connected!");
-						return Ok(client);
-					},
-					Err(_) => println!("❌ Failed"),
-				}
-			},
-			Err(_) => println!("❌ Invalid endpoint"),
-		}
-	}
-
-	Err("Failed to connect to any endpoint".into())
-}
-
-/// Test network connectivity and measure response time
-async fn test_network(endpoint: &str) -> Result<(u32, u128), Box<dyn std::error::Error>> {
+/// Include network verification in the connection time.
+async fn test_mainnet() -> Result<(u32, u128), Box<dyn std::error::Error>> {
 	let start = Instant::now();
-	let provider = neo3::providers::HttpProvider::new(endpoint)?;
-	let client = neo3::providers::RpcClient::new(provider);
-	let height = client.get_block_count().await?;
-	let elapsed = start.elapsed().as_millis();
-	Ok((height, elapsed))
+	let height = tokio::time::timeout(Duration::from_secs(10), async {
+		neo3::sdk::Neo::mainnet().await?.get_block_height().await
+	})
+	.await??;
+	Ok((height, start.elapsed().as_millis()))
 }

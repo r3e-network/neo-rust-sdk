@@ -1,14 +1,13 @@
-#![allow(dead_code)]
 use crate::{
-	commands::wallet::CliState,
 	errors::CliError,
-	utils::config::{NeoFSEndpoint, load_config, save_config},
+	utils::config::{ConfigFile, NeoFSConfig, NeoFSEndpoint},
 	utils::{print_info, print_success},
 };
 use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 // NeoFS endpoint constants
@@ -22,11 +21,99 @@ const DEFAULT_TESTNET_REST_ENDPOINT: &str = "https://rest.testnet.fs.neo.org";
 use reqwest::{Client as HttpClient, Response};
 use serde::{Deserialize, Serialize};
 
-// Production-ready NeoFS client
-struct NeoFSClient {
-	grpc_endpoint: String,
-	http_gateway: String,
-	rest_endpoint: String,
+const GATEWAYS: [(&str, [&str; 3]); 2] = [
+	(
+		"mainnet",
+		[DEFAULT_MAINNET_ENDPOINT, DEFAULT_MAINNET_HTTP_GATEWAY, DEFAULT_MAINNET_REST_ENDPOINT],
+	),
+	(
+		"testnet",
+		[DEFAULT_TESTNET_ENDPOINT, DEFAULT_TESTNET_HTTP_GATEWAY, DEFAULT_TESTNET_REST_ENDPOINT],
+	),
+];
+const KINDS: [&str; 3] = ["grpc", "http", "rest"];
+
+pub(super) fn endpoint_url(endpoint: &str) -> Result<Url, CliError> {
+	let url = Url::parse(endpoint)
+		.map_err(|err| CliError::InvalidInput(format!("Invalid NeoFS endpoint URL: {err}")))?;
+	if !matches!(url.scheme(), "http" | "https")
+		|| !url.has_host()
+		|| url.fragment().is_some()
+		|| endpoint.trim() != endpoint
+	{
+		return Err(CliError::InvalidInput(
+			"Expected an HTTP(S) NeoFS endpoint with a host and no fragment".into(),
+		));
+	}
+	Ok(url)
+}
+
+fn builtin(url: &Url) -> Option<(&'static str, [&'static str; 3], &'static str)> {
+	let base = url.as_str().strip_suffix('/').unwrap_or(url.as_str());
+	GATEWAYS.into_iter().find_map(|(network, urls)| {
+		urls.iter().position(|u| *u == base).map(|i| (network, urls, KINDS[i]))
+	})
+}
+
+pub(super) fn validate_endpoint(endpoint: &str, network: &str, kind: &str) -> Result<(), CliError> {
+	let url = endpoint_url(endpoint)?;
+	if network.trim().is_empty() || network.trim() != network || !KINDS.contains(&kind) {
+		return Err(CliError::InvalidInput(
+			"Specify a network name and a type (grpc, http, rest)".into(),
+		));
+	}
+	if let Some((env, _, protocol)) = builtin(&url)
+		&& (network != env || kind != protocol)
+	{
+		return Err(CliError::InvalidInput(format!("This built-in endpoint is {env} {protocol}")));
+	}
+	Ok(())
+}
+
+pub(super) fn endpoint_for_test<'a>(
+	config: &'a NeoFSConfig,
+	network: &str,
+	kind: &str,
+) -> Result<&'a str, CliError> {
+	let mut candidates = config
+		.endpoints
+		.iter()
+		.filter(|e| e.network == network && e.endpoint_type == kind);
+	if let Some(default) =
+		candidates.clone().find(|e| Some(&e.name) == config.default_endpoint.as_ref())
+	{
+		return Ok(&default.url);
+	}
+	if let Some(endpoint) = candidates.next() {
+		if candidates.next().is_some() {
+			return Err(CliError::Config(format!(
+				"Multiple {network} {kind} endpoints. Specify --endpoint"
+			)));
+		}
+		return Ok(&endpoint.url);
+	}
+	GATEWAYS
+		.into_iter()
+		.find(|(name, _)| *name == network)
+		.and_then(|(_, urls)| KINDS.iter().position(|k| *k == kind).map(|i| urls[i]))
+		.ok_or_else(|| CliError::Config(format!("No {network} {kind} endpoint configured")))
+}
+
+fn gateway_path(base: &Url, parts: &[&str]) -> Result<Url, CliError> {
+	if parts.iter().any(|p| matches!(p.trim(), "" | "." | "..")) {
+		return Err(CliError::InvalidInput("Expected a non-empty NeoFS identifier".into()));
+	}
+	let mut url = base.clone();
+	url.path_segments_mut()
+		.map_err(|_| CliError::InvalidInput("Invalid gateway URL".into()))?
+		.pop_if_empty()
+		.extend(parts);
+	Ok(url)
+}
+
+pub(super) struct NeoFSClient {
+	http_gateway: Url,
+	pub(super) rest_endpoint: Url,
 	http_client: HttpClient,
 }
 
@@ -78,45 +165,49 @@ struct NetworkStatus {
 }
 
 impl NeoFSClient {
-	fn default() -> Self {
-		Self {
-			grpc_endpoint: DEFAULT_MAINNET_ENDPOINT.to_string(),
-			http_gateway: DEFAULT_MAINNET_HTTP_GATEWAY.to_string(),
-			rest_endpoint: DEFAULT_MAINNET_REST_ENDPOINT.to_string(),
-			http_client: HttpClient::new(),
-		}
+	pub(super) fn configured(
+		config: &NeoFSConfig,
+		override_url: Option<&str>,
+	) -> Result<Self, CliError> {
+		let endpoint = if let Some(url) = override_url {
+			url
+		} else if let Some(name) = &config.default_endpoint {
+			let mut matches = config.endpoints.iter().filter(|e| e.name == *name);
+			let Some(endpoint) = matches.next() else {
+				return Err(CliError::Config(format!(
+					"Default NeoFS endpoint '{name}' is not present in the configured endpoint list"
+				)));
+			};
+			if matches.next().is_some() {
+				return Err(CliError::Config(format!("Ambiguous NeoFS endpoint '{name}'")));
+			}
+			validate_endpoint(&endpoint.url, &endpoint.network, &endpoint.endpoint_type)?;
+			&endpoint.url
+		} else if config.endpoints.is_empty() {
+			DEFAULT_MAINNET_ENDPOINT
+		} else {
+			return Err(CliError::Config("Choose a default NeoFS endpoint with fs endpoints set-default or supply --endpoint".into()));
+		};
+		Self::with_endpoint_using(endpoint, |builder| {
+			builder
+				.build()
+				.map_err(|err| CliError::Network(format!("Cannot create NeoFS HTTP client: {err}")))
+		})
 	}
 
-	fn with_endpoint(endpoint: &str) -> Self {
-		let is_testnet = endpoint.contains("testnet");
-		let (mut grpc, mut http, mut rest) = if is_testnet {
-			(
-				DEFAULT_TESTNET_ENDPOINT.to_string(),
-				DEFAULT_TESTNET_HTTP_GATEWAY.to_string(),
-				DEFAULT_TESTNET_REST_ENDPOINT.to_string(),
-			)
-		} else {
-			(
-				endpoint.to_string(),
-				DEFAULT_MAINNET_HTTP_GATEWAY.to_string(),
-				DEFAULT_MAINNET_REST_ENDPOINT.to_string(),
-			)
+	fn with_endpoint_using(
+		endpoint: &str,
+		build: impl FnOnce(reqwest::ClientBuilder) -> Result<HttpClient, CliError>,
+	) -> Result<Self, CliError> {
+		let url = endpoint_url(endpoint)?;
+		// Only the exact built-in gateways have known sibling services. A custom
+		// gateway can include a reverse-proxy prefix and must stay on that URL.
+		let (http_gateway, rest_endpoint) = match builtin(&url) {
+			Some((_, [_, http, rest], _)) => (endpoint_url(http)?, endpoint_url(rest)?),
+			None => (url.clone(), url),
 		};
-
-		if endpoint.contains("rest.") {
-			rest = endpoint.to_string();
-		} else if endpoint.contains("http.") {
-			http = endpoint.to_string();
-		} else {
-			grpc = endpoint.to_string();
-		}
-
-		Self {
-			grpc_endpoint: grpc,
-			http_gateway: http,
-			rest_endpoint: rest,
-			http_client: HttpClient::new(),
-		}
+		let http_client = build(HttpClient::builder().timeout(std::time::Duration::from_secs(60)))?;
+		Ok(Self { http_gateway, rest_endpoint, http_client })
 	}
 
 	async fn parse_json<T: DeserializeOwned>(
@@ -138,27 +229,27 @@ impl NeoFSClient {
 	}
 
 	async fn get_network_status(&self) -> Result<NetworkStatus, CliError> {
-		let url = format!("{}/status", self.rest_endpoint);
+		let url = gateway_path(&self.rest_endpoint, &["status"])?;
 
-		match self.http_client.get(&url).send().await {
+		match self.http_client.get(url).send().await {
 			Ok(response) => Self::parse_json(response, "Failed to get NeoFS network status").await,
 			Err(e) => Err(CliError::Network(format!("Connection error: {}", e))),
 		}
 	}
 
 	async fn list_containers(&self) -> Result<Vec<ContainerInfo>, CliError> {
-		let url = format!("{}/containers", self.rest_endpoint);
+		let url = gateway_path(&self.rest_endpoint, &["containers"])?;
 
-		match self.http_client.get(&url).send().await {
+		match self.http_client.get(url).send().await {
 			Ok(response) => Self::parse_json(response, "Failed to list NeoFS containers").await,
 			Err(e) => Err(CliError::Network(format!("Connection error: {}", e))),
 		}
 	}
 
 	async fn get_container(&self, container_id: &str) -> Result<ContainerInfo, CliError> {
-		let url = format!("{}/containers/{}", self.rest_endpoint, container_id);
+		let url = gateway_path(&self.rest_endpoint, &["containers", container_id])?;
 
-		match self.http_client.get(&url).send().await {
+		match self.http_client.get(url).send().await {
 			Ok(response) => Self::parse_json(response, "Failed to get NeoFS container").await,
 			Err(e) => Err(CliError::Network(format!("Connection error: {}", e))),
 		}
@@ -169,12 +260,12 @@ impl NeoFSClient {
 		container_id: &str,
 		prefix: Option<&str>,
 	) -> Result<Vec<ObjectInfo>, CliError> {
-		let mut url = format!("{}/containers/{}/objects", self.rest_endpoint, container_id);
+		let mut url = gateway_path(&self.rest_endpoint, &["containers", container_id, "objects"])?;
 		if let Some(prefix) = prefix {
-			url = format!("{}?prefix={}", url, prefix);
+			url.query_pairs_mut().append_pair("prefix", prefix);
 		}
 
-		match self.http_client.get(&url).send().await {
+		match self.http_client.get(url).send().await {
 			Ok(response) => Self::parse_json(response, "Failed to list NeoFS objects").await,
 			Err(e) => Err(CliError::Network(format!("Connection error: {}", e))),
 		}
@@ -182,114 +273,159 @@ impl NeoFSClient {
 
 	async fn upload_object(
 		&self,
-		file_path: &PathBuf,
+		file_path: &Path,
 		container_id: &str,
 		object_path: Option<&str>,
 	) -> Result<UploadedObjectInfo, CliError> {
-		// Read file content
-		let file_content = match std::fs::read(file_path) {
-			Ok(content) => content,
-			Err(e) => return Err(CliError::FileSystem(format!("Failed to read file: {}", e))),
-		};
-
+		let url = gateway_path(&self.http_gateway, &["upload", container_id])?;
 		let file_name = file_path.file_name().unwrap_or_default().to_string_lossy();
 		let upload_path = object_path.unwrap_or(&file_name);
-		if upload_path.contains(['\r', '\n']) {
+		if upload_path.trim().is_empty() || upload_path.chars().any(char::is_control) {
 			return Err(CliError::InvalidInput(
-				"Object upload path must not contain CR or LF characters".to_string(),
+				"Object path must be non-empty and free of control characters".into(),
 			));
 		}
 		let content_type = mime_guess::from_path(file_path)
 			.first_or_octet_stream()
 			.essence_str()
 			.to_string();
-		let size = file_content.len() as u64;
-		let checksum = format!("sha256:{}", hex::encode(Sha256::digest(&file_content)));
+		let mut file = tokio::fs::File::open(file_path).await?;
+		let metadata = file.metadata().await?;
+		if !metadata.is_file() {
+			return Err(CliError::InvalidInput("Expected a regular file".into()));
+		}
+		let size = metadata.len();
 		let boundary = format!("neo-cli-{}", uuid::Uuid::new_v4());
-		let header_filename = upload_path.replace('"', "%22");
-		let mut body = Vec::with_capacity(file_content.len() + 512);
-		body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-		body.extend_from_slice(
-			format!(
-				"Content-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\n",
-				header_filename
-			)
-			.as_bytes(),
-		);
-		body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", content_type).as_bytes());
-		body.extend_from_slice(&file_content);
-		body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
-
-		let url = format!("{}/upload/{}", self.http_gateway, container_id);
-
-		match self
+		let name = upload_path.replace('\\', "\\\\").replace('"', "%22");
+		let prefix=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n").into_bytes();
+		let suffix = format!("\r\n--{boundary}--\r\n").into_bytes();
+		let length = size
+			.checked_add((prefix.len() + suffix.len()) as u64)
+			.ok_or_else(|| CliError::InvalidInput("Upload length overflow".into()))?;
+		// Hash the same bytes that go over the wire. The closing boundary is
+		// emitted only once the file has supplied all advertised bytes.
+		let (sender, mut digest) = tokio::sync::oneshot::channel();
+		let body = reqwest::Body::wrap_stream(async_stream::stream! {
+			yield Ok::<_,std::io::Error>(prefix);
+			let mut hash=Sha256::new();
+			let mut remaining=size;
+			while remaining>0{
+				let mut chunk=vec![0;remaining.min(64*1024) as usize];
+				if let Err(err)=file.read_exact(&mut chunk).await{
+					yield Err(err);
+					return;
+				}
+				hash.update(&chunk);
+				remaining-=chunk.len() as u64;
+				yield Ok(chunk);
+			}
+			let _=sender.send(hash.finalize());
+			yield Ok(suffix);
+		});
+		let response = self
 			.http_client
-			.post(&url)
-			.header("Content-Type", format!("multipart/form-data; boundary={}", boundary))
+			.post(url)
+			.header(
+				reqwest::header::CONTENT_TYPE,
+				format!("multipart/form-data; boundary={boundary}"),
+			)
+			.header(reqwest::header::CONTENT_LENGTH, length)
 			.body(body)
 			.send()
 			.await
-		{
-			Ok(response) => {
-				let upload: UploadResponse =
-					Self::parse_json(response, "Failed to upload NeoFS object").await?;
-				Ok(UploadedObjectInfo {
-					id: upload.object_id,
-					container_id: upload.container_id,
-					size,
-					checksum,
-					content_type,
-				})
-			},
-			Err(e) => Err(CliError::Network(format!("Upload error: {}", e))),
+			.map_err(|err| CliError::Network(format!("Upload error: {err}")))?;
+		let upload: UploadResponse =
+			Self::parse_json(response, "Failed to upload NeoFS object").await?;
+		if upload.object_id.trim().is_empty() || upload.container_id.trim().is_empty() {
+			return Err(CliError::Network(
+				"Empty object or container ID in upload response".into(),
+			));
 		}
+		let hash = digest.try_recv().map_err(|_| {
+			CliError::Network("Gateway responded before the upload completed".into())
+		})?;
+		Ok(UploadedObjectInfo {
+			id: upload.object_id,
+			container_id: upload.container_id,
+			size,
+			checksum: format!("sha256:{}", hex::encode(hash)),
+			content_type,
+		})
 	}
 
 	async fn download_object(
 		&self,
 		container_id: &str,
 		object_id: &str,
-		output_path: Option<&PathBuf>,
+		output_path: &Path,
 	) -> Result<(), CliError> {
-		let url = format!("{}/get/{}/{}", self.http_gateway, container_id, object_id);
-
-		match self.http_client.get(&url).send().await {
-			Ok(response) => {
-				if response.status().is_success() {
-					let content = match response.bytes().await {
-						Ok(bytes) => bytes,
-						Err(e) => {
-							return Err(CliError::Network(format!(
-								"Failed to read response: {}",
-								e
-							)));
-						},
-					};
-
-					let file_path = match output_path {
-						Some(path) => path.clone(),
-						None => PathBuf::from(format!("downloaded_{}", object_id)),
-					};
-
-					match std::fs::write(&file_path, content) {
-						Ok(_) => {
-							print_success(&format!(
-								"Object downloaded to: {}",
-								file_path.display()
-							));
-							Ok(())
-						},
-						Err(e) => Err(CliError::FileSystem(format!("Failed to write file: {}", e))),
-					}
-				} else {
-					Err(CliError::Network(format!(
-						"Failed to download object: HTTP {}",
-						response.status()
-					)))
-				}
-			},
-			Err(e) => Err(CliError::Network(format!("Download error: {}", e))),
+		let mut parts = vec!["get", container_id];
+		parts.extend(object_id.split('/'));
+		let url = gateway_path(&self.http_gateway, &parts)?;
+		let mut response = self
+			.http_client
+			.get(url)
+			.send()
+			.await
+			.map_err(|err| CliError::Network(format!("Download error: {err}")))?;
+		if response.status() != reqwest::StatusCode::OK {
+			return Err(CliError::Network(format!(
+				"Expected a complete object, received HTTP {}",
+				response.status()
+			)));
 		}
+		let mut output = Download::new(output_path).await?;
+		while let Some(chunk) = response
+			.chunk()
+			.await
+			.map_err(|err| CliError::Network(format!("Incomplete download: {err}")))?
+		{
+			output.file.write_all(&chunk).await?;
+		}
+		output.finish().await
+	}
+}
+
+/// Stage downloads beside the destination so incomplete responses or write
+/// failures leave an existing file intact. TempPath removes abandoned data.
+pub(super) struct Download {
+	pub(super) file: tokio::fs::File,
+	temp: tempfile::TempPath,
+	destination: PathBuf,
+}
+
+impl Download {
+	pub(super) async fn new(destination: &Path) -> Result<Self, CliError> {
+		let destination = if destination.is_symlink() {
+			tokio::fs::canonicalize(destination).await?
+		} else {
+			destination.to_path_buf()
+		};
+		let dir = destination
+			.parent()
+			.filter(|path| !path.as_os_str().is_empty())
+			.unwrap_or(Path::new("."));
+		tokio::fs::create_dir_all(dir).await?;
+		let (file, temp) = tempfile::NamedTempFile::new_in(dir)?.into_parts();
+		match tokio::fs::metadata(&destination).await {
+			Ok(metadata) if !metadata.is_file() || metadata.permissions().readonly() => {
+				return Err(CliError::FileSystem(format!(
+					"Cannot replace '{}'",
+					destination.display()
+				)));
+			},
+			Ok(metadata) => file.set_permissions(metadata.permissions())?,
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+			Err(err) => return Err(err.into()),
+		}
+		Ok(Self { file: tokio::fs::File::from_std(file), temp, destination })
+	}
+	pub(super) async fn finish(mut self) -> Result<(), CliError> {
+		self.file.flush().await?;
+		self.file.sync_all().await?;
+		drop(self.file);
+		self.temp.persist(&self.destination).map_err(|e| CliError::Io(e.error))?;
+		Ok(())
 	}
 }
 
@@ -466,9 +602,12 @@ pub enum ConfigCommands {
 		#[arg(short, long)]
 		url: String,
 
-		/// Environment (mainnet, testnet)
+		/// Network label (mainnet, testnet, or a custom name)
 		#[arg(short, long)]
 		env: Option<String>,
+		/// Protocol of the configured gateway
+		#[arg(long="type",value_parser=["grpc","http","rest"])]
+		kind: Option<String>,
 	},
 
 	/// Get current configuration
@@ -476,44 +615,23 @@ pub enum ConfigCommands {
 }
 
 /// Handle NeoFS commands
-pub async fn handle_neofs_command(args: NeoFSArgs, _state: &mut CliState) -> Result<(), CliError> {
-	let client = match args.endpoint {
-		Some(endpoint) => NeoFSClient::with_endpoint(&endpoint),
-		None => configured_neofs_client()?,
-	};
-
+pub async fn handle_neofs_command(args: NeoFSArgs, file: ConfigFile) -> Result<(), CliError> {
+	if let NeoFSCommands::Config { command } = args.command {
+		return handle_config_command(command, file);
+	}
+	let client = NeoFSClient::configured(&file.config.neofs, args.endpoint.as_deref())?;
 	match args.command {
 		NeoFSCommands::Container { command } => handle_container_command(command, &client).await,
 		NeoFSCommands::Object { command } => handle_object_command(command, &client).await,
 		NeoFSCommands::Acl { command } => handle_acl_command(command, &client).await,
-		NeoFSCommands::Config { command } => handle_config_command(command).await,
+		NeoFSCommands::Config { .. } => unreachable!("handled before client setup"),
 		NeoFSCommands::Status => handle_status_command(&client).await,
 	}
 }
 
-fn configured_neofs_client() -> Result<NeoFSClient, CliError> {
-	let config = load_config()?;
-	let Some(default_name) = config.neofs.default_endpoint else {
-		return Ok(NeoFSClient::default());
-	};
-
-	let Some(endpoint) =
-		config.neofs.endpoints.iter().find(|endpoint| endpoint.name == default_name)
-	else {
-		return Err(CliError::Config(format!(
-			"Default NeoFS endpoint '{}' is not present in the configured endpoint list",
-			default_name
-		)));
-	};
-
-	Ok(NeoFSClient::with_endpoint(&endpoint.url))
-}
-
-fn unsupported_signed_neofs_operation(operation: &str) -> CliError {
+pub(super) fn unsupported_signed_neofs_operation(operation: &str) -> CliError {
 	CliError::InvalidOperation(format!(
-		"{operation} requires NeoFS native signed API support. The built-in HTTP gateway client \
-		 supports object upload and download only, so the CLI refuses to report success for this \
-		 operation without a signed NeoFS backend."
+		"{operation} requires NeoFS native signed API support. Use a native NeoFS client for this operation."
 	))
 }
 
@@ -546,7 +664,7 @@ async fn handle_container_command(
 								"{:<32} | {:<20} | {:<20} | {}",
 								container.id,
 								container.name,
-								&container.owner[..20.min(container.owner.len())],
+								container.owner.chars().take(20).collect::<String>(),
 								container.created_at
 							);
 						}
@@ -623,25 +741,25 @@ async fn handle_object_command(
 			}
 		},
 		ObjectCommands::Get { container, object, output } => {
-			let output_str = match &output {
-				Some(path) => path.display().to_string(),
-				None => format!("downloaded_{}", object),
+			let output = match output {
+				Some(path) => path,
+				None => {
+					let name = object.rsplit(['/', '\\']).next().unwrap_or_default();
+					if name.is_empty() || name.contains(':') {
+						return Err(CliError::InvalidInput(
+							"Specify a local filename with --output".into(),
+						));
+					}
+					PathBuf::from(format!("downloaded_{name}"))
+				},
 			};
 			print_info(&format!(
-				"Downloading object {} from container {} to {}...",
-				object, container, output_str
+				"Downloading object {object} from container {container} to {}...",
+				output.display()
 			));
-
-			match client.download_object(&container, &object, output.as_ref()).await {
-				Ok(_) => {
-					print_success("Object downloaded successfully!");
-					Ok(())
-				},
-				Err(e) => {
-					eprintln!("Failed to download object: {e}");
-					Err(e)
-				},
-			}
+			client.download_object(&container, &object, &output).await?;
+			print_success(&format!("Object downloaded to {}", output.display()));
+			Ok(())
 		},
 		ObjectCommands::List { container, prefix } => {
 			let prefix_str = prefix.as_deref().unwrap_or("");
@@ -700,58 +818,48 @@ async fn handle_acl_command(command: AclCommands, client: &NeoFSClient) -> Resul
 }
 
 /// Handle configuration commands
-async fn handle_config_command(command: ConfigCommands) -> Result<(), CliError> {
+fn handle_config_command(command: ConfigCommands, mut file: ConfigFile) -> Result<(), CliError> {
+	let config = &mut file.config;
 	match command {
-		ConfigCommands::SetEndpoint { url, env } => {
-			let parsed = Url::parse(&url)
-				.map_err(|e| CliError::InvalidInput(format!("Invalid NeoFS endpoint URL: {e}")))?;
-			let scheme = parsed.scheme();
-			if scheme != "http" && scheme != "https" {
-				return Err(CliError::InvalidInput(
-					"NeoFS endpoint URL must use http or https".to_string(),
-				));
-			}
-
-			let network = env.unwrap_or_else(|| {
-				if url.contains("testnet") { "testnet".to_string() } else { "mainnet".to_string() }
-			});
-			let endpoint_type = if url.contains("rest.") {
-				"rest"
-			} else if url.contains("http.") {
-				"http"
+		ConfigCommands::SetEndpoint { url, env, kind } => {
+			let parsed = endpoint_url(&url)?;
+			let (network, protocol) = builtin(&parsed)
+				.map(|(env, _, kind)| (env, kind))
+				.unwrap_or(("mainnet", "grpc"));
+			let network = env.unwrap_or_else(|| network.into());
+			let endpoint_type = kind.unwrap_or_else(|| protocol.into());
+			validate_endpoint(&url, &network, &endpoint_type)?;
+			let name = format!("{network}-{endpoint_type}");
+			let mut matches =
+				config.neofs.endpoints.iter_mut().filter(|e| e.name.eq_ignore_ascii_case(&name));
+			if let Some(existing) = matches.next() {
+				if matches.next().is_some() || existing.name != name {
+					return Err(CliError::Config(format!("Ambiguous NeoFS endpoint '{name}'")));
+				}
+				existing.url = url.clone();
+				existing.network = network;
+				existing.endpoint_type = endpoint_type;
 			} else {
-				"grpc"
-			};
-			let name = format!("{}-{}", network, endpoint_type);
-
-			let mut config = load_config()?;
-			let endpoint = NeoFSEndpoint {
-				name: name.clone(),
-				url: url.clone(),
-				network,
-				endpoint_type: endpoint_type.to_string(),
-			};
-			if let Some(existing) =
-				config.neofs.endpoints.iter_mut().find(|existing| existing.name == name)
-			{
-				*existing = endpoint;
-			} else {
-				config.neofs.endpoints.push(endpoint);
+				config.neofs.endpoints.push(NeoFSEndpoint {
+					name: name.clone(),
+					url: url.clone(),
+					network,
+					endpoint_type,
+					extra: Default::default(),
+				});
 			}
 			config.neofs.default_endpoint = Some(name.clone());
-			save_config(&config)?;
-
+			file.save()?;
 			print_success(&format!("Default NeoFS endpoint set to '{}' ({})", name, url));
 			Ok(())
 		},
 		ConfigCommands::Get => {
-			let config = load_config()?;
 			print_info("Current NeoFS configuration:");
 			println!(
 				"Default Endpoint: {}",
 				config.neofs.default_endpoint.as_deref().unwrap_or("<none>")
 			);
-			for endpoint in config.neofs.endpoints {
+			for endpoint in &config.neofs.endpoints {
 				println!(
 					"- {} [{} {}]: {}",
 					endpoint.name, endpoint.network, endpoint.endpoint_type, endpoint.url
@@ -763,8 +871,8 @@ async fn handle_config_command(command: ConfigCommands) -> Result<(), CliError> 
 }
 
 /// Handle status command
-async fn handle_status_command(client: &NeoFSClient) -> Result<(), CliError> {
-	print_info(&format!("Checking NeoFS status on endpoint: {}", client.grpc_endpoint));
+pub(super) async fn handle_status_command(client: &NeoFSClient) -> Result<(), CliError> {
+	print_info(&format!("Checking NeoFS status on endpoint: {}", client.rest_endpoint));
 	let status = client.get_network_status().await?;
 	println!("Status: {}", status.status);
 	println!("Network: {}", status.network);
@@ -772,4 +880,28 @@ async fn handle_status_command(client: &NeoFSClient) -> Result<(), CliError> {
 	println!("Nodes: {}", status.nodes);
 	println!("Epoch: {}", status.epoch);
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn with_endpoint_uses_testnet_endpoints() {
+		let client =
+			NeoFSClient::configured(&NeoFSConfig::default(), Some(DEFAULT_TESTNET_ENDPOINT))
+				.unwrap();
+
+		assert_eq!(client.http_gateway, endpoint_url(DEFAULT_TESTNET_HTTP_GATEWAY).unwrap());
+		assert_eq!(client.rest_endpoint, endpoint_url(DEFAULT_TESTNET_REST_ENDPOINT).unwrap());
+	}
+
+	#[test]
+	fn with_endpoint_propagates_http_client_creation_error() {
+		let result = NeoFSClient::with_endpoint_using("https://grpc.fs.neo.org", |_| {
+			Err(CliError::Network("boom".to_string()))
+		});
+
+		assert!(matches!(result, Err(CliError::Network(message)) if message == "boom"));
+	}
 }

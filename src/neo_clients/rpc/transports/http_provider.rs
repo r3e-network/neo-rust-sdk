@@ -21,6 +21,8 @@ use super::common::{JsonRpcError, MAX_PROVIDER_RETRY_AFTER, Request, Response};
 use crate::neo_clients::{Authorization, JsonRpcProvider, ProviderError};
 use neo3::config::NeoConstants;
 
+mod batch;
+
 const MAX_ERROR_TEXT_BYTES: usize = 4 * 1024;
 
 /// A low-level JSON-RPC Client over HTTP.
@@ -133,32 +135,11 @@ impl JsonRpcProvider for HttpProvider {
 		method: &str,
 		params: T,
 	) -> Result<R, ClientError> {
-		let next_id = self.id.fetch_add(1, Ordering::SeqCst);
+		let next_id = self.reserve_ids(1)?;
 		let payload = Request::new(next_id, method, params);
+		let HttpReply { body, status_error, retry_after } = self.post(&payload).await?;
 
-		let mut request = self.client.post(self.url.as_ref()).json(&payload);
-		if let Some(timeout) = NeoConstants::rpc_request_timeout() {
-			request = request.timeout(timeout);
-		}
-		let res = request
-			.send()
-			.await
-			.map_err(|error| ClientError::ReqwestError(error.without_url()))?;
-		let status_error = res.error_for_status_ref().err().map(reqwest::Error::without_url);
-		let retry_after = parse_retry_after(res.headers());
-		let max_response_size = NeoConstants::max_rpc_message_size();
-		let body = match collect_body_with_limit(
-			res.content_length(),
-			res.bytes_stream(),
-			max_response_size,
-		)
-		.await
-		{
-			Ok(body) => body,
-			Err(error) => return Err(status_error.map_or(error, ClientError::ReqwestError)),
-		};
-
-		let raw = match serde_json::from_slice(&body) {
+		let raw = match Response::for_request(&body, next_id) {
 			Ok(Response::Error { mut error, .. }) => {
 				attach_retry_after(&mut error, retry_after);
 				return Err(error.into());
@@ -168,7 +149,7 @@ impl JsonRpcProvider for HttpProvider {
 					status_error.expect("status error checked above"),
 				));
 			},
-			Ok(Response::Success { result, .. }) => result.to_owned(),
+			Ok(Response::Success { result, .. }) => result,
 			Ok(_) => {
 				let err = ClientError::SerdeJson {
 					err: serde::de::Error::custom("unexpected notification over HTTP transport"),
@@ -196,6 +177,55 @@ impl JsonRpcProvider for HttpProvider {
 		})?;
 
 		Ok(res)
+	}
+
+	async fn fetch_batch<T: Serialize + Send + Sync, R: DeserializeOwned + Send>(
+		&self,
+		calls: &[(&str, T)],
+	) -> Result<crate::neo_clients::BatchResults<R>, ProviderError> {
+		self.send_batch(calls).await
+	}
+}
+
+struct HttpReply {
+	body: Vec<u8>,
+	status_error: Option<ReqwestError>,
+	retry_after: Option<Duration>,
+}
+
+impl HttpProvider {
+	fn reserve_ids(&self, count: u64) -> Result<u64, ClientError> {
+		self.id
+			.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(count))
+			.map_err(|_| ClientError::SerdeJson {
+				err: serde::de::Error::custom("JSON-RPC request ID range exhausted"),
+				text: String::new(),
+			})
+	}
+
+	async fn post(&self, payload: &(impl Serialize + Sync)) -> Result<HttpReply, ClientError> {
+		let mut request = self.client.post(self.url.as_ref()).json(payload);
+		if let Some(timeout) = NeoConstants::rpc_request_timeout() {
+			request = request.timeout(timeout);
+		}
+		let res = request
+			.send()
+			.await
+			.map_err(|error| ClientError::ReqwestError(error.without_url()))?;
+		let status_error = res.error_for_status_ref().err().map(reqwest::Error::without_url);
+		let retry_after = parse_retry_after(res.headers());
+		let max_response_size = NeoConstants::max_rpc_message_size();
+		let body = match collect_body_with_limit(
+			res.content_length(),
+			res.bytes_stream(),
+			max_response_size,
+		)
+		.await
+		{
+			Ok(body) => body,
+			Err(error) => return Err(status_error.map_or(error, ClientError::ReqwestError)),
+		};
+		Ok(HttpReply { body, status_error, retry_after })
 	}
 }
 
@@ -298,6 +328,12 @@ impl Default for HttpProvider {
 }
 
 impl HttpProvider {
+	#[cfg(test)]
+	pub(crate) fn loopback(url: Url) -> Self {
+		// Keep local test requests independent of system proxy settings.
+		Self::new_with_client(url, Client::builder().no_proxy().build().unwrap())
+	}
+
 	/// Initializes a new HTTP Client
 	///
 	/// # Example
@@ -394,7 +430,7 @@ mod tests {
 	};
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-	async fn provider_returning_status(status: &str, body: &str) -> HttpProvider {
+	pub(super) async fn provider_returning_status(status: &str, body: &str) -> HttpProvider {
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let address = listener.local_addr().unwrap();
 		let status = status.to_string();
@@ -411,7 +447,7 @@ mod tests {
 			stream.write_all(response.as_bytes()).await.unwrap();
 		});
 
-		HttpProvider::new(Url::parse(&format!("http://{address}")).unwrap()).unwrap()
+		HttpProvider::loopback(Url::parse(&format!("http://{address}")).unwrap())
 	}
 
 	async fn provider_returning_response(response: String, path: &str) -> HttpProvider {
@@ -424,7 +460,7 @@ mod tests {
 			stream.write_all(response.as_bytes()).await.unwrap();
 		});
 
-		HttpProvider::new(Url::parse(&format!("http://{address}{path}")).unwrap()).unwrap()
+		HttpProvider::loopback(Url::parse(&format!("http://{address}{path}")).unwrap())
 	}
 
 	#[test]
@@ -439,6 +475,28 @@ mod tests {
 		for secret in ["user", "password", "private", "api_key", "secret"] {
 			assert!(!debug.contains(secret), "debug output exposed {secret}: {debug}");
 		}
+	}
+
+	#[tokio::test]
+	async fn rejects_unrelated_http_response_ids() {
+		for response in [
+			r#"{"jsonrpc":"2.0","id":2,"result":99}"#,
+			r#"{"jsonrpc":"2.0","id":0,"error":{"code":429,"message":"slow down"}}"#,
+			r#"{"jsonrpc":"2.0","result":1,"id":1} {}"#,
+		] {
+			let provider = provider_returning_status("200 OK", response).await;
+			let result = provider.fetch::<_, u32>("getblockcount", ()).await;
+			assert!(matches!(result, Err(ClientError::SerdeJson { .. })), "{result:?}");
+		}
+	}
+
+	#[tokio::test]
+	async fn accepts_an_error_with_null_id_when_no_request_could_be_identified() {
+		let response =
+			r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}"#;
+		let provider = provider_returning_status("400 Bad Request", response).await;
+		let error = provider.fetch::<_, u32>("getblockcount", ()).await.unwrap_err();
+		assert!(matches!(error, ClientError::JsonRpcError(JsonRpcError { code: -32600, .. })));
 	}
 
 	#[tokio::test]
@@ -518,8 +576,7 @@ mod tests {
 				.unwrap();
 		});
 
-		let provider =
-			HttpProvider::new(Url::parse(&format!("http://{address}")).unwrap()).unwrap();
+		let provider = HttpProvider::loopback(Url::parse(&format!("http://{address}")).unwrap());
 		let error = provider
 			.fetch::<_, serde_json::Value>("getblockcount", Vec::<u8>::new())
 			.await

@@ -5,5 +5,6 @@ pub mod fs_tests;
 pub mod generate_tests;
 pub mod init_tests;
 pub mod network_tests;
+pub mod nft_tests;
 pub mod utils;
 pub mod wallet_tests;

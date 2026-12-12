@@ -1,10 +1,10 @@
-//! The Http transport is used to send JSON-RPC requests over HTTP to an Neo node.
+//! The Http transport is used to send JSON-RPC requests over HTTP to a Neo node.
 //! This is the most basic connection to a node.
 
 use neo3::neo_clients::APITrait;
 use std::sync::Arc;
 
-const RPC_URL: &str = "https://testnet1.neo.org:443/";
+const RPC_URL: &str = neo3::sdk::Network::TestNet.rpc_url();
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
@@ -19,11 +19,11 @@ async fn create_instance() -> eyre::Result<()> {
 	let client = neo3::neo_clients::RpcClient::new(provider);
 
 	// The client can be used to make RPC calls
-	let block_count = client.get_block_count().await?;
-	println!("Current block count: {block_count}");
+	let height = client.get_block_height().await?;
+	println!("Latest block height: {height}");
 
 	// Get the latest block hash
-	let latest_block_hash = client.get_block_hash(block_count - 1).await?;
+	let latest_block_hash = client.get_block_hash(height).await?;
 	println!("Latest block hash: {latest_block_hash:?}");
 
 	Ok(())
@@ -37,12 +37,12 @@ async fn share_providers_across_tasks() -> eyre::Result<()> {
 	let client_1 = Arc::new(client);
 	let client_2 = Arc::clone(&client_1);
 
-	let handle1 = tokio::spawn(async move { client_1.get_block_count().await.unwrap_or(0) });
+	let handle1 = tokio::spawn(async move { client_1.get_block_count().await });
 
-	let handle2 = tokio::spawn(async move { client_2.get_block_count().await.unwrap_or(0) });
+	let handle2 = tokio::spawn(async move { client_2.get_block_count().await });
 
-	let block1: u32 = handle1.await?;
-	let block2: u32 = handle2.await?;
+	let (block1, block2) = tokio::try_join!(handle1, handle2)?;
+	let (block1, block2) = (block1?, block2?);
 
 	println!("Block count from client 1: {block1}");
 	println!("Block count from client 2: {block2}");

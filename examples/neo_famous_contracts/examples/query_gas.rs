@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Connect to Neo N3 TestNet
 	println!("\n📡 Connecting to Neo N3 TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())
 		.map_err(|e| format!("Failed to create provider: {e}"))?;
 	let client = RpcClient::new(provider);
 	println!("   ✅ Connected successfully");
@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 2. Create a test account and check its balance
 	println!("\n2️⃣ Creating test account...");
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate()?;
 	let account = Account::from_key_pair(key_pair, None, None)?;
 	println!("   🆔 Account Address: {}", account.get_address());
 	println!("   #️⃣  Script Hash: 0x{}", hex::encode(account.get_script_hash().0));

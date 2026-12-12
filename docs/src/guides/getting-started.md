@@ -1,45 +1,19 @@
 # Getting Started with NeoRust SDK
 
-This guide will help you get started with the NeoRust SDK for interacting with the Neo N3 blockchain.
+Follow the [installation guide](installation.md) to configure the SDK and Tokio. For an offline smoke test, run the decimal conversion example there.
 
-## Prerequisites
+## Read the latest TestNet block height
 
-- Rust 1.91.0 or later
-- Cargo package manager
-- Basic knowledge of the Neo blockchain
+This example needs a reachable TestNet RPC endpoint. The genesis block has index zero. Use `get_block_count()` to retrieve the total including genesis.
 
-## Installation
-
-Add the NeoRust SDK to your Cargo.toml:
-
-```toml
-[dependencies]
-neo3 = { git = "https://github.com/r3e-network/neo-rust-sdk" }
-```
-
-Or if you prefer to use a specific version:
-
-```toml
-[dependencies]
-neo3 = "0.1.0"
-```
-
-## Basic Usage
-
-Here's a simple example of connecting to a Neo N3 node and getting the current block height:
-
-```rust,edition2021
-use neo3::prelude::*;
+```rust
+use neo3::sdk::Neo;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Get the current block height
-    let block_count = provider.get_block_count().await?;
-    println!("Current block height: {}", block_count);
-    
+    let neo = Neo::testnet().await?;
+    let height = neo.get_block_height().await?;
+    println!("Latest block index: {height}");
     Ok(())
 }
 ```

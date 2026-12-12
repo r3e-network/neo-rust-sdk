@@ -12,6 +12,41 @@ mod sdk_tests {
 	use neo3::neo_error::unified::{ErrorRecovery, NeoError};
 	use neo3::sdk::{Balance, DecimalAmount, Neo, Network, Token};
 
+	#[test]
+	fn offline_multisig_context_matches_independent_wire_vector() {
+		use neo3::{
+			builder::{ContractParametersContext, TransactionSigningContext, WitnessVerification},
+			neo_clients::HttpProvider,
+		};
+		use sha2::{Digest, Sha256};
+
+		// Independent Python struct/hashlib + cryptography (deterministic ECDSA)
+		// vector. The 2-of-3 script contains public points 2G, G, 3G in that
+		// order. The first and third points sign. The JSON slots are reversed
+		// relative to the invocation, which is covered by the full wire digest.
+		let json = include_str!("fixtures/neo_multisig_context.json");
+		let input: ContractParametersContext = serde_json::from_str(json).unwrap();
+		let context = TransactionSigningContext::from_context(&input, 42).unwrap();
+		assert!(context.is_complete());
+		assert_eq!(
+			serde_json::to_value(context.to_context()).unwrap(),
+			serde_json::from_str::<serde_json::Value>(json).unwrap()
+		);
+		let tx = context.finish::<HttpProvider>().unwrap();
+		assert_eq!(format!("{:#x}", tx.tx_id().unwrap()), input.hash);
+		assert_eq!(
+			tx.verify_witnesses(42).unwrap(),
+			[WitnessVerification::MultiSignature { threshold: 2, participants: 3 }]
+		);
+		assert!(tx.verify_witnesses(43).is_err());
+		let raw = tx.try_to_array().unwrap();
+		assert_eq!(raw.len(), 297);
+		assert_eq!(
+			hex::encode(Sha256::digest(raw)),
+			"5b4f3d473b447853d3605e4b71fa3464618efa51d1fe02ceda9251112ceda1c9"
+		);
+	}
+
 	#[tokio::test]
 	async fn test_builder_pattern() {
 		// Test that builder pattern correctly configures the SDK

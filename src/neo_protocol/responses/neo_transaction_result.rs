@@ -1,6 +1,5 @@
 use crate::{
 	builder::{TransactionAttribute, TransactionSigner, WitnessRule, WitnessScope, hash_rules},
-	deserialize_h256, deserialize_h256_option,
 	neo_protocol::NeoWitness,
 	serialize_h256, serialize_h256_option,
 };
@@ -13,7 +12,7 @@ use std::hash::{Hash, Hasher};
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TransactionResult {
 	#[serde(serialize_with = "serialize_h256")]
-	#[serde(deserialize_with = "deserialize_h256")]
+	#[serde(deserialize_with = "super::deserialize_rpc_hash")]
 	pub hash: H256,
 	pub size: i32,
 	pub version: i32,
@@ -29,9 +28,9 @@ pub struct TransactionResult {
 	pub attributes: Vec<TransactionAttribute>,
 	pub script: String,
 	pub witnesses: Vec<NeoWitness>,
-	#[serde(rename = "blockhash")]
+	#[serde(default, rename = "blockhash")]
 	#[serde(serialize_with = "serialize_h256_option")]
-	#[serde(deserialize_with = "deserialize_h256_option")]
+	#[serde(deserialize_with = "super::optional_rpc_hash")]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub block_hash: Option<H256>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -65,5 +64,30 @@ impl Hash for NeoTransactionSigner {
 		if let Some(rules) = &self.rules {
 			hash_rules(rules, state);
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use serde_json::json;
+	#[test]
+	fn optional_block_hash_on_unconfirmed_transactions() {
+		let hash = H256::repeat_byte(0x13);
+		let mut wire = json!({
+			"hash":hash,"size":100,"version":0,"nonce":1,"sender":"sender",
+			"sysfee":"100","netfee":"123","validuntilblock":42,"signers":[],
+			"attributes":[],"script":"EA==","witnesses":[]
+		});
+		let result: TransactionResult = serde_json::from_value(wire.clone()).unwrap();
+		assert_eq!(result.block_hash, None);
+		assert!(json!(result).get("blockhash").is_none());
+		for expected in [None, Some(hash)] {
+			wire["blockhash"] = json!(expected);
+			let parsed: TransactionResult = serde_json::from_value(wire.clone()).unwrap();
+			assert_eq!(parsed.block_hash, expected);
+		}
+		wire["blockhash"] = json!("bad");
+		assert!(serde_json::from_value::<TransactionResult>(wire).is_err());
 	}
 }

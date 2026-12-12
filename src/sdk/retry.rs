@@ -14,25 +14,19 @@ use crate::{neo_clients::ProviderError, neo_error::unified::NeoError};
 /// Default base delay between retries used by the high-level SDK.
 pub(crate) const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-/// Upper bound for the exponentially growing retry backoff.
-const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(60);
-
-/// Exponential backoff with ±25% random jitter.
-///
-/// `delay = min(base * 2^(attempt-1), 60s) ± 25%`, so a fleet of clients never
-/// retries in lockstep (mirrors the WebSocket reconnect loop).
-fn backoff_delay(base: Duration, attempt: u32) -> Duration {
+/// Exponential backoff with up to 25% jitter and a hard 60-second ceiling.
+pub(super) fn backoff_delay(base: Duration, attempt: u32) -> Duration {
+	use crate::neo_clients::{MAX_PROVIDER_RETRY_AFTER, retry_backoff};
 	use rand::Rng;
 
-	let exponent = attempt.saturating_sub(1).min(6);
-	let backoff = base.saturating_mul(1u32 << exponent).min(MAX_RETRY_BACKOFF);
-	let jitter_range = (backoff.as_millis() / 4).max(1) as u64;
-	let jitter = rand::rng().random_range(0..=jitter_range);
-	if rand::rng().random_bool(0.5) {
-		backoff + Duration::from_millis(jitter)
-	} else {
-		backoff.saturating_sub(Duration::from_millis(jitter))
+	let nominal = retry_backoff(base, attempt);
+	let jitter = nominal / 4;
+	if jitter.is_zero() {
+		return nominal;
 	}
+	let low = nominal - jitter;
+	let high = (nominal + jitter).min(MAX_PROVIDER_RETRY_AFTER);
+	Duration::from_nanos(rand::rng().random_range(low.as_nanos() as u64..=high.as_nanos() as u64))
 }
 
 /// Retry an asynchronous, fallible operation up to `attempts` total times.
@@ -89,28 +83,24 @@ mod tests {
 
 	#[test]
 	fn backoff_grows_exponentially_and_stays_bounded() {
-		let base = Duration::from_millis(100);
-
-		// Every sampled delay for a given attempt stays within ±25% of the
-		// nominal exponential schedule, and never exceeds the 60s cap.
-		for attempt in 1..=8u32 {
-			let nominal = base.saturating_mul(1u32 << (attempt - 1).min(6)).min(MAX_RETRY_BACKOFF);
-			let low = (nominal.as_millis() / 4) as u64;
-			let high = nominal.as_millis() as u64 + nominal.as_millis() as u64 / 4;
+		for (base, attempt, nominal) in [
+			(Duration::ZERO, u32::MAX, Duration::ZERO),
+			(Duration::from_nanos(1), 1, Duration::from_nanos(1)),
+			(Duration::from_micros(40), 2, Duration::from_micros(80)),
+			(Duration::from_millis(100), 8, Duration::from_millis(12_800)),
+			(DEFAULT_RETRY_DELAY, 9, Duration::from_secs(60)),
+			(Duration::MAX, u32::MAX, Duration::from_secs(60)),
+		] {
+			let low = nominal - nominal / 4;
+			let high = (nominal + nominal / 4).min(Duration::from_secs(60));
 			for _ in 0..25 {
-				let sampled = backoff_delay(base, attempt).as_millis() as u64;
-				assert!(sampled >= low.min(high), "sampled {sampled}ms below floor {low}ms");
+				let sampled = backoff_delay(base, attempt);
 				assert!(
-					sampled <= high.max(low),
-					"sampled {sampled}ms above ceiling {high}ms for attempt {attempt}"
+					(low..=high).contains(&sampled),
+					"unexpected delay {sampled:?} for attempt {attempt}"
 				);
 			}
 		}
-
-		// A very late attempt with a large base hits the cap: 2s * 2^6 = 128s
-		// exceeds the 60s ceiling, so the sampled delay stays within 60s ±25%.
-		let capped = backoff_delay(Duration::from_secs(2), 10).as_millis() as u64;
-		assert!((45_000..=75_000).contains(&capped), "capped delay out of range: {capped}ms");
 	}
 
 	#[tokio::test]

@@ -40,13 +40,16 @@
 //! use neo3::neo_protocol::NEP2;
 //!
 //! // Create a key pair and encrypt with NEP-2
-//! let key_pair = KeyPair::new_random();
+//! let key_pair = KeyPair::generate().unwrap();
 //! let password = "your_secure_password_here";
 //! let nep2_string = NEP2::encrypt(password, &key_pair).unwrap();
 //!
 //! // Decrypt a NEP-2 string back to a key pair
 //! let decrypted = NEP2::decrypt(password, &nep2_string).unwrap();
 //! ```
+
+/// Canonical N3 wire payloads, distinct from verbose JSON RPC responses.
+pub use neo3_protocol::payloads::{Block as WireBlock, Header as WireHeader};
 
 pub use account::*;
 pub use nep2::*;

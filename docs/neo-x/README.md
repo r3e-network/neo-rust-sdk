@@ -1,105 +1,55 @@
-# Neo X
+# Neo X with Alloy
 
-## Overview
+The SDK uses Alloy for Neo X. `EcosystemClient` provides one interface for a Neo N3 wallet or a Neo X wallet. The wallet type determines the chain and the destination format.
 
-Neo X is an EVM-compatible chain maintained by Neo, enabling developers to leverage Ethereum compatibility while benefiting from Neo's infrastructure and security. The Neo X module in NeoRust provides interfaces for interacting with this EVM-compatible environment using Alloy.
+## Read a balance
 
-## Key Features
+Pass an HTTP or HTTPS RPC endpoint for the intended network. This read-only example uses a fresh wallet.
 
-- **EVM Compatibility Layer**: Interact with Neo X as an Ethereum-compatible chain via Alloy
-- **Unified Ecosystem Client**: Seamlessly write code that operates across Neo N3 and Neo X
-- **Protected RPC Routing**: Optionally route requests through a third-party Anti-MEV endpoint; the service may mitigate MEV exposure but does not guarantee prevention
-- **Bridge Functionality**: Transfer tokens seamlessly between Neo N3 and Neo X natively
-- **Transaction Support**: Create, sign, and send EVM transactions on Neo X
+```rust,no_run
+use neo3::neo_x::{NeoXProvider, NeoXWallet};
+use neo3::sdk::unified::EcosystemClient;
 
-## Components
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let endpoint = std::env::var("NEOX_RPC_URL")?;
+    let provider = NeoXProvider::new(&endpoint, None);
+    let client = EcosystemClient::new_neox(NeoXWallet::create_random(), provider);
+    println!("Balance is {} GAS", client.get_balance().await?);
+    Ok(())
+}
+```
 
-### Unified Ecosystem Client
+`EcosystemClient::get_balance` returns decimal GAS on both chains. The lower-level `NeoXClient::get_balance` returns the integer balance in wei. `NeoXProvider::get_gas_price_exact` returns the full gas quote as a `u128`.
 
-The `EcosystemClient` is the recommended way to interact with Neo X. It provides a standard interface to both N3 and Neo X, reducing the need for duplicate logic when your application touches both ecosystems.
+## Submit a transfer
+
+Pass a funded client, a recipient and a decimal GAS amount. A value of `"1.5"` means 1.5 GAS. Neo X accepts 18 decimals and N3 accepts 8.
 
 ```rust,no_run
 use neo3::sdk::unified::EcosystemClient;
-use neo3::neo_x::NeoXWallet;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Create a new randomized EVM Wallet (or load from PK)
-    let evm_wallet = NeoXWallet::create_random();
-
-    // Route requests through the configured third-party protected RPC endpoint
-    let client = EcosystemClient::new_neox_anti_mev(evm_wallet);
-
-    // Get Balance directly via the Unified Interface
-    let balance = client.get_balance().await?;
-    println!("Neo X Balance: {} Wei", balance);
-
+async fn pay(
+    client: &EcosystemClient<'_>,
+    recipient: &str,
+    gas_amount: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let hash = client.transfer(recipient, gas_amount).await?;
+    println!("Source transaction {hash:#x}");
     Ok(())
 }
 ```
 
-### Neo X Provider & Wallet
+On Neo X, the unified client checks the signed hash, the node's broadcast response and the mined receipt. It requires an explicit successful execution status and waits up to 120 seconds for a receipt after broadcast. The N3 path returns after broadcast. Use `Neo::wait_for_tx` to confirm execution on N3.
 
-If you need deeper access, you can work directly with the `NeoXProvider` and `NeoXWallet`. The `NeoXProvider` exposes an Alloy `RootProvider` for executing low-level EVM requests.
+For low-level EVM requests, `NeoXClient::send_transaction_request_checked` accepts a receipt timeout. The raw `send_transaction_request` and `send_transaction` methods also return mined receipts for failed executions so applications can inspect them. A timeout does not undo a broadcast. When `NeoError::Transaction` contains a hash, check it before retrying.
 
-```rust,no_run
-use neo3::neo_clients::{HttpProvider, RpcClient};
-use neo3::neo_x::{NeoXProvider, NeoXWallet, NeoXClient};
+## Endpoint selection
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let neo_x_provider: NeoXProvider<'_, HttpProvider> = NeoXProvider::new("https://rpc.neo-x.org", None);
-    
-    // Extract the Alloy provider if you need native EVM interactions
-    let _raw_evm = neo_x_provider.evm_provider().unwrap();
-    let chain_id = neo_x_provider.chain_id().await?;
+`NeoXProvider::new_anti_mev` and `EcosystemClient::new_neox_anti_mev` route traffic to a third-party endpoint. Any mitigation depends on the endpoint operator. To inspect the underlying Alloy provider use `NeoXProvider::evm_provider`. Deserializing a provider restores the HTTP transport from its URL. A borrowed N3 client is local to the process.
 
-    let wallet = NeoXWallet::create_random();
-    let client = NeoXClient::new(wallet, neo_x_provider);
-    
-    Ok(())
-}
-```
+## Bridge native GAS
 
-### Neo X Bridge
+Use `bridge_with_max_fee(destination, total_gas, maximum_bridge_fee)` to cap the fee. Both values are decimal GAS on the source chain. The total includes the bridge fee. The source wallet also pays network fees. For withdrawals from Neo X, set `NEOX_BRIDGE_EVM_ADDRESS` to the verified bridge proxy for the network. A source transaction hash does not confirm destination delivery.
 
-The bridge facilitates token transfers between Neo N3 and Neo X. The unified client abstracts this complex process so you can trigger a cross-chain transfer directly:
-
-```rust,no_run
-use neo3::sdk::unified::EcosystemClient;
-use neo3::neo_x::NeoXWallet;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let wallet = NeoXWallet::create_random();
-    let client = EcosystemClient::new_neox_anti_mev(wallet);
-
-    // Bridge funds from Neo X back to an N3 address
-    // Parameters: destination_address (N3), amount (Wei)
-    let tx_hash = client.bridge_to_other_chain("NXX...YourN3Address", "1000000000").await?;
-    println!("Bridge Tx: {}", tx_hash);
-
-    Ok(())
-}
-```
-
-## Integration with Ethereum Tools
-
-Neo X's EVM compatibility enables integration with popular Ethereum development tools:
-
-- **Alloy**: NeoRust uses Alloy for EVM providers, signing, transaction types, and RPC interoperability.
-- **Metamask**: Connect Metamask to Neo X by adding it as a custom network.
-- **Hardhat/Foundry**: Deploy Solidity contracts to Neo X.
-- **Web3.js/ethers.js**: Interact with Neo X using JavaScript libraries.
-
-## Considerations
-
-- **Gas Costs**: Neo X uses a gas model similar to Ethereum. Transactions cost native GAS token.
-- **Cross-Chain Operations**: Bridge operations require network confirmations and may take a few minutes to finalize.
-- **Security**: The optional Anti-MEV mode routes through a third-party protected RPC endpoint. Its effectiveness depends on that service and does not guarantee prevention of front-running or sandwich attacks.
-
-## Related Documentation
-
-- [Neo X EVM Code Examples](../../examples/neo_x/examples/)
-- [Bridge Operations](bridge.md)
-- [EVM Contracts](evm-contracts.md)
+See the [bridge guide](https://docs.rs/neo3/latest/neo3/neo_x/bridge/) for address formats, amount limits and offline transaction construction.

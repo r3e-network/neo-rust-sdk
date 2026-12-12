@@ -14,9 +14,9 @@ use hex;
 use neo3::{
 	NeoVMStateType,
 	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_crypto::Secp256r1PublicKey,
+	neo_crypto::{KeyPairExt, Secp256r1PublicKey},
 	neo_protocol::{Account, AccountTrait},
-	neo_types::AddressExtension,
+	neo_types::{AddressExtension, ScriptHashExtension},
 	neo_wallets::{Wallet, WalletBackup, WalletTrait},
 };
 use std::path::PathBuf;
@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use neo3::sdk::transaction_simulator::{StateChanges, TransactionSimulator};
 
 pub struct CliState {
+	pub json_output: bool,
 	pub wallet: Option<Wallet>,
 	pub wallet_path: Option<PathBuf>,
 	// Cached password for the current CLI session only.
@@ -37,6 +38,7 @@ pub struct CliState {
 impl Default for CliState {
 	fn default() -> Self {
 		Self {
+			json_output: false,
 			wallet: None,
 			wallet_path: None,
 			wallet_password: None,
@@ -63,11 +65,26 @@ impl CliState {
 		})
 	}
 
+	/// Verify a saved network before using its node for a sensitive read or write.
+	pub async fn checked_rpc_client(&self) -> Result<&RpcClient<HttpProvider>, CliError> {
+		let client = self.get_rpc_client()?;
+		if let Some(network) = &self.current_network
+			&& network.chain_id != 0
+		{
+			super::network::check_chain_id(
+				network,
+				client.get_node_version().await?.protocol.network,
+			)?;
+		}
+		Ok(client)
+	}
+
 	pub fn get_account(&self) -> Result<Account, CliError> {
-		let wallet = self
-			.wallet
-			.as_ref()
-			.ok_or_else(|| CliError::Wallet("No wallet open. Open a wallet first.".to_string()))?;
+		let wallet = self.wallet.as_ref().ok_or_else(|| {
+			CliError::Wallet(
+				"No wallet open. Use 'wallet --file PATH' before the subcommand.".to_string(),
+			)
+		})?;
 
 		if let Some(default_account) = wallet.default_account() {
 			return Ok(default_account.clone());
@@ -83,8 +100,29 @@ impl CliState {
 
 #[derive(Args, Debug)]
 pub struct WalletArgs {
+	/// Use this NEP-6 wallet for this command only
+	#[arg(long, visible_alias = "wallet")]
+	pub file: Option<PathBuf>,
+
+	/// Password for --file (prompted when required)
+	#[arg(long, requires = "file")]
+	pub password: Option<String>,
+
 	#[command(subcommand)]
 	pub command: WalletCommands,
+}
+
+impl WalletArgs {
+	pub fn requires_network(&self) -> bool {
+		matches!(
+			self.command,
+			WalletCommands::Send { .. }
+				| WalletCommands::Balance { .. }
+				| WalletCommands::Gas { .. }
+				| WalletCommands::Subscribe { .. }
+				| WalletCommands::Simulate { .. }
+		)
+	}
 }
 
 #[derive(Subcommand, Debug)]
@@ -133,7 +171,7 @@ pub enum WalletCommands {
 	#[command(about = "Create new addresses in the wallet")]
 	CreateAddress {
 		/// Number of addresses to create
-		#[arg(short, long, default_value = "1", help = "Number of addresses to create")]
+		#[arg(short, long, default_value = "1", value_parser=clap::value_parser!(u16).range(1..), help = "Number of addresses to create")]
 		count: u16,
 
 		/// Label for the address
@@ -248,13 +286,17 @@ pub enum WalletCommands {
 		#[arg(short = 'm', long, help = "Amount to transfer")]
 		amount: String,
 
-		/// Sender address (if not specified, uses the first account)
+		/// Sender address (defaults to the wallet default account)
 		#[arg(short, long, help = "Sender address")]
 		from: Option<String>,
 
 		/// Extra network fee in GAS
 		#[arg(long, help = "Additional network fee in GAS")]
 		fee: Option<String>,
+
+		/// Simulate using the sender address without signing or broadcasting
+		#[arg(long)]
+		dry_run: bool,
 	},
 
 	/// Show wallet balance
@@ -314,14 +356,16 @@ pub enum WalletCommands {
 	},
 
 	/// Subscribe to blockchain events via WebSocket
-	#[command(about = "Subscribe to real-time blockchain events")]
+	#[command(
+		about = "Subscribe via a custom WebSocket gateway. For NeoGo use blockchain subscribe"
+	)]
 	Subscribe {
 		/// WebSocket URL
 		#[arg(short, long, help = "WebSocket endpoint URL")]
 		url: Option<String>,
 
 		/// Event types to subscribe (block, transaction, notification, etc.)
-		#[arg(short, long, help = "Event types to subscribe")]
+		#[arg(short, long, value_delimiter = ',', value_parser = ["block", "transaction", "notification"], help = "Event types to subscribe")]
 		events: Vec<String>,
 
 		/// Filter by contract hash
@@ -348,6 +392,37 @@ pub enum WalletCommands {
 
 /// Handle wallet command with comprehensive functionality
 pub async fn handle_wallet_command(args: WalletArgs, state: &mut CliState) -> Result<(), CliError> {
+	if let Some(path) = args.file {
+		let load_without_verification = match &args.command {
+			WalletCommands::List
+			| WalletCommands::Info
+			| WalletCommands::Balance { .. }
+			| WalletCommands::Gas { .. } => args.password.is_none(),
+			// Sign only the selected account and use its password once.
+			WalletCommands::SignMessage { .. } | WalletCommands::Send { dry_run: true, .. } => true,
+			WalletCommands::Open { .. }
+			| WalletCommands::Create { .. }
+			| WalletCommands::Close
+			| WalletCommands::Restore { .. }
+			| WalletCommands::HDWallet { .. }
+			| WalletCommands::Subscribe { .. }
+			| WalletCommands::Simulate { .. } => {
+				return Err(CliError::InvalidInput(
+					"This command does not use a current wallet. Omit --file".into(),
+				));
+			},
+			_ => false,
+		};
+		if load_without_verification {
+			state.wallet = Some(Wallet::load_from_file(&path).map_err(|err| {
+				CliError::Wallet(format!("Cannot read wallet '{}': {err}", path.display()))
+			})?);
+			state.wallet_path = Some(path);
+			state.wallet_password = args.password;
+		} else {
+			handle_open_wallet(path, args.password, state).await?;
+		}
+	}
 	match args.command {
 		WalletCommands::Create { path, name, password } => {
 			handle_create_wallet(path, name, password, state).await
@@ -377,8 +452,8 @@ pub async fn handle_wallet_command(args: WalletArgs, state: &mut CliState) -> Re
 		},
 		WalletCommands::Gas { address } => handle_show_gas(address, state).await,
 		WalletCommands::Password => handle_change_password(state).await,
-		WalletCommands::Send { asset, to, amount, from, fee } => {
-			handle_transfer(asset, to, amount, from, fee, state).await
+		WalletCommands::Send { asset, to, amount, from, fee, dry_run } => {
+			handle_transfer(asset, to, amount, from, fee, dry_run, state).await
 		},
 		WalletCommands::Balance { address, token, detailed } => {
 			handle_balance(address, token, detailed, state).await
@@ -443,7 +518,8 @@ async fn handle_create_wallet(
 	};
 
 	let wallet = with_loading("Creating wallet...", async {
-		let mut wallet = Wallet::new();
+		let mut wallet = Wallet::try_new()
+			.map_err(|err| CliError::Wallet(format!("Cannot create wallet: {err}")))?;
 		wallet.name = wallet_name.clone();
 		wallet
 			.encrypt_accounts(&password)
@@ -474,7 +550,10 @@ async fn handle_create_wallet(
 	]);
 
 	println!("{table}");
-	print_info("💡 Use 'neo-cli wallet create-address' to create your first address");
+	print_info(&format!(
+		"List accounts with neo-cli wallet --file \"{}\" list",
+		wallet_path.display()
+	));
 
 	Ok(())
 }
@@ -533,10 +612,11 @@ async fn handle_close_wallet(state: &mut CliState) -> Result<(), CliError> {
 
 /// List all addresses in the wallet
 async fn handle_list_addresses(state: &CliState) -> Result<(), CliError> {
-	let wallet = state
-		.wallet
-		.as_ref()
-		.ok_or_else(|| CliError::Wallet("No wallet open".to_string()))?;
+	let wallet = state.wallet.as_ref().ok_or_else(|| {
+		CliError::Wallet(
+			"No wallet open. Use wallet --file PATH before the subcommand.".to_string(),
+		)
+	})?;
 
 	print_section_header("Wallet Addresses");
 
@@ -555,8 +635,7 @@ async fn handle_list_addresses(state: &CliState) -> Result<(), CliError> {
 		Cell::new("Status").fg(Color::Cyan),
 	]);
 
-	let mut accounts: Vec<Account> = wallet.accounts();
-	accounts.sort_by_key(|a| a.get_address());
+	let accounts = wallet.get_accounts();
 
 	for (index, account) in accounts.iter().enumerate() {
 		let label = account.label.clone().unwrap_or_else(|| "-".to_string());
@@ -564,7 +643,11 @@ async fn handle_list_addresses(state: &CliState) -> Result<(), CliError> {
 		let status = if account.encrypted_private_key().is_some() {
 			format!("{} Encrypted", status_indicator("success"))
 		} else {
-			format!("{} Unencrypted", status_indicator("warning"))
+			if account.key_pair().is_some() {
+				format!("{} Unencrypted", status_indicator("warning"))
+			} else {
+				"Watch-only".into()
+			}
 		};
 		table.add_row(vec![
 			Cell::new((index + 1).to_string()).fg(Color::Yellow),
@@ -583,10 +666,11 @@ async fn handle_list_addresses(state: &CliState) -> Result<(), CliError> {
 
 /// Show detailed wallet information
 async fn handle_wallet_info(state: &CliState) -> Result<(), CliError> {
-	let wallet = state
-		.wallet
-		.as_ref()
-		.ok_or_else(|| CliError::Wallet("No wallet open".to_string()))?;
+	let wallet = state.wallet.as_ref().ok_or_else(|| {
+		CliError::Wallet(
+			"No wallet open. Use wallet --file PATH before the subcommand.".to_string(),
+		)
+	})?;
 
 	print_section_header("Wallet Information");
 
@@ -615,10 +699,6 @@ async fn handle_wallet_info(state: &CliState) -> Result<(), CliError> {
 		Cell::new(wallet.version()).fg(Color::Green),
 	]);
 	table.add_row(vec![
-		Cell::new("Network").fg(Color::Cyan),
-		Cell::new(state.get_network_type_string()).fg(Color::Green),
-	]);
-	table.add_row(vec![
 		Cell::new("Status").fg(Color::Cyan),
 		Cell::new(format!("{} Open", status_indicator("success"))).fg(Color::Green),
 	]);
@@ -634,10 +714,14 @@ async fn handle_create_address(
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	let password = match state.wallet_password.clone() {
@@ -692,10 +776,14 @@ async fn handle_import_key(
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	let password = match state.wallet_password.clone() {
@@ -773,10 +861,14 @@ async fn handle_import_address(
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	address
@@ -818,10 +910,14 @@ async fn handle_create_multisig(
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	if pubkeys.is_empty() {
@@ -886,10 +982,14 @@ async fn handle_create_multisig(
 
 async fn handle_set_default(address: String, state: &mut CliState) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	let script_hash = address
@@ -915,34 +1015,39 @@ async fn handle_sign_message(
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_ref().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
-	let mut account =
-		if let Some(address) = address {
-			let script_hash = address.address_to_script_hash().map_err(|e| {
-				CliError::InvalidInput(format!("Invalid Neo address '{address}': {e}"))
-			})?;
-			wallet.accounts.get(&script_hash).cloned().ok_or_else(|| {
-				CliError::Wallet(format!("Address not found in wallet: {address}"))
-			})?
-		} else {
-			state.get_account()?
-		};
-
-	if account.is_multi_sig() {
-		return Err(CliError::InvalidInput(
-			"Multi-signature accounts require transaction-specific multi-signing".to_string(),
-		));
-	}
-	if account.key_pair().is_none() {
-		let password = password
-			.or_else(|| state.wallet_password.clone())
-			.ok_or_else(|| CliError::Authentication("Wallet password is required".to_string()))?;
-		account
-			.decrypt_private_key(&password)
-			.map_err(|e| CliError::WalletOperation(format!("Failed to decrypt account: {e}")))?;
-	}
+	let hash = match address {
+		Some(address) => address.address_to_script_hash().map_err(|err| {
+			CliError::InvalidInput(format!("Invalid Neo address '{address}': {err}"))
+		})?,
+		None => wallet
+			.default_account()
+			.ok_or_else(|| CliError::Wallet("No default account".into()))?
+			.get_script_hash(),
+	};
+	let account = wallet
+		.get_account(&hash)
+		.ok_or_else(|| CliError::Wallet("Address not found in wallet".into()))?;
+	let prompted;
+	let password = match password.as_deref().or(state.wallet_password.as_deref()) {
+		Some(password) => password,
+		None if account.key_pair().is_none()
+			&& account.encrypted_private_key().is_some()
+			&& !account.is_locked
+			&& !account.is_multi_sig() =>
+		{
+			prompted = prompt_password("Enter wallet password").map_err(CliError::Io)?;
+			&prompted
+		},
+		None => "",
+	};
+	let account = wallet
+		.account_for_signing(&hash, password)
+		.map_err(|err| CliError::WalletOperation(err.to_string()))?;
 
 	let key_pair = account
 		.key_pair()
@@ -963,7 +1068,7 @@ async fn handle_sign_message(
 	]);
 	table.add_row(vec![
 		Cell::new("Signature").fg(Color::Cyan),
-		Cell::new(hex::encode(signature.to_bytes())).fg(Color::Blue),
+		Cell::new(hex::encode(&signature)).fg(Color::Blue),
 	]);
 	println!("{table}");
 	Ok(())
@@ -976,7 +1081,9 @@ async fn handle_export_key(
 	state: &CliState,
 ) -> Result<(), CliError> {
 	let wallet = state.wallet.as_ref().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	let format = format.to_lowercase();
@@ -1118,7 +1225,9 @@ async fn handle_export_key(
 
 async fn handle_show_gas(address: Option<String>, state: &CliState) -> Result<(), CliError> {
 	let wallet = state.wallet.as_ref().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let rpc_client = state.get_rpc_client()?;
 
@@ -1154,10 +1263,14 @@ async fn handle_show_gas(address: Option<String>, state: &CliState) -> Result<()
 
 async fn handle_change_password(state: &mut CliState) -> Result<(), CliError> {
 	let wallet = state.wallet.as_mut().ok_or_else(|| {
-		CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+		CliError::WalletNotLoaded(
+			"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 	let wallet_path = state.wallet_path.clone().ok_or_else(|| {
-		CliError::Config("Wallet path unknown. Re-open the wallet with 'wallet open'.".into())
+		CliError::Config(
+			"Wallet path unknown. Specify 'wallet --file PATH' before the subcommand.".into(),
+		)
 	})?;
 
 	print_section_header("Change Wallet Password");
@@ -1191,6 +1304,7 @@ async fn handle_transfer(
 	amount: String,
 	from: Option<String>,
 	fee: Option<String>,
+	dry_run: bool,
 	state: &mut CliState,
 ) -> Result<(), CliError> {
 	let extra_network_fee = fee
@@ -1205,44 +1319,91 @@ async fn handle_transfer(
 		})
 		.transpose()?;
 
-	let original_default = state
-		.wallet
-		.as_ref()
-		.and_then(|w| w.default_account().map(|a| a.get_script_hash()));
-
-	if let Some(from_address) = from.as_deref() {
-		let from_hash = from_address.address_to_script_hash().map_err(|e| {
-			CliError::InvalidInput(format!("Invalid sender address '{from_address}': {e}"))
-		})?;
-
-		let wallet = state.wallet.as_mut().ok_or_else(|| {
-			CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
-		})?;
-		if !wallet.accounts.contains_key(&from_hash) {
-			return Err(CliError::Wallet(format!(
-				"Sender address not found in wallet: {from_address}"
-			)));
-		}
-
-		wallet.set_default_account(from_hash);
-	}
-
-	let result = crate::commands::defi::tokens::transfer_token_with_fee(
+	let sender = from
+		.as_deref()
+		.map(|address| {
+			address.address_to_script_hash().map_err(|err| {
+				CliError::InvalidInput(format!("Invalid sender address '{address}': {err}"))
+			})
+		})
+		.transpose()?;
+	use crate::commands::defi::tokens::{TransferOptions, transfer_token};
+	transfer_token(
 		&asset,
 		&to,
 		&amount,
-		extra_network_fee,
+		TransferOptions { extra_network_fee, sender, dry_run, ..Default::default() },
 		state,
 	)
-	.await;
+	.await
+}
 
-	if let Some(hash) = original_default
-		&& let Some(wallet) = state.wallet.as_mut()
-	{
-		wallet.set_default_account(hash);
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct RawNep17Balances {
+	address: String,
+	#[serde(rename = "balance")]
+	balances: Vec<RawNep17Balance>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct RawNep17Balance {
+	#[serde(rename = "assethash")]
+	asset_hash: neo3::neo_types::ScriptHash,
+	symbol: Option<String>,
+	#[serde(default, deserialize_with = "balance_precision")]
+	decimals: Option<String>,
+	amount: String,
+	#[serde(rename = "lastupdatedblock", default)]
+	last_updated_block: u64,
+}
+
+fn balance_precision<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<Option<String>, D::Error> {
+	use serde::Deserialize;
+	#[derive(Deserialize)]
+	#[serde(untagged)]
+	enum Precision {
+		Text(String),
+		Number(u64),
+	}
+	Ok(Option::<Precision>::deserialize(deserializer)?.map(|value| match value {
+		Precision::Text(text) => text,
+		Precision::Number(number) => number.to_string(),
+	}))
+}
+
+impl RawNep17Balance {
+	// A display label from a node is not an asset identity.
+	fn metadata(&self) -> (&str, Option<&str>) {
+		use neo3::sdk::Token;
+		match self.asset_hash.0 {
+			Token::NEO_HASH => return ("NEO", Some("0")),
+			Token::GAS_HASH => return ("GAS", Some("8")),
+			_ => {},
+		}
+		let symbol = match self.symbol.as_deref() {
+			Some(s) if s.eq_ignore_ascii_case("NEO") => "NEO (custom)",
+			Some(s) if s.eq_ignore_ascii_case("GAS") => "GAS (custom)",
+			Some(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()) => s,
+			_ => "<unknown>",
+		};
+		(symbol, self.decimals.as_deref())
 	}
 
-	result
+	fn formatted_amount(&self, decimals: Option<&str>) -> Result<String, CliError> {
+		let scale = decimals.unwrap_or("0").parse::<u8>().map_err(|err| {
+			CliError::Rpc(format!("Invalid decimals for token {:#x}: {err}", self.asset_hash))
+		})?;
+		let amount =
+			neo3::sdk::DecimalAmount::try_from_raw(&self.amount, scale).map_err(|err| {
+				CliError::Rpc(format!("Invalid balance for token {:#x}: {err}", self.asset_hash))
+			})?;
+		if decimals.is_none() {
+			return Ok(format!("{} base units", amount.raw()));
+		}
+		Ok(amount.to_fixed_string())
+	}
 }
 
 async fn handle_balance(
@@ -1259,7 +1420,9 @@ async fn handle_balance(
 		vec![addr]
 	} else {
 		let wallet = state.wallet.as_ref().ok_or_else(|| {
-			CliError::WalletNotLoaded("No wallet open. Use 'wallet open' first.".into())
+			CliError::WalletNotLoaded(
+				"No wallet open. Use 'wallet --file PATH' before the subcommand.".into(),
+			)
 		})?;
 		wallet.accounts().into_iter().map(|a| a.get_address()).collect()
 	};
@@ -1276,18 +1439,23 @@ async fn handle_balance(
 			.address_to_script_hash()
 			.map_err(|e| CliError::InvalidInput(format!("Invalid address '{address}': {e}")))?;
 
-		let balances = rpc_client
-			.get_nep17_balances(script_hash)
+		let response: serde_json::Value = rpc_client
+			.request("getnep17balances", [script_hash.to_address()])
 			.await
 			.map_err(|e| CliError::Network(format!("Failed to query balances: {e}")))?;
+		let balances: RawNep17Balances = serde_json::from_value(response)
+			.map_err(|e| CliError::Rpc(format!("Invalid NEP-17 balance response: {e}")))?;
+		if balances.address != address {
+			return Err(CliError::Rpc(
+				"Balance response does not match the requested address".into(),
+			));
+		}
 
 		println!();
-		print_info(&format!("Address: {}", balances.address));
+		print_info(&format!("Address: {address}"));
 
-		let token_filter = token.as_deref().map(|t| t.trim().to_string());
-		let token_filter_upper = token_filter.as_deref().map(|t| t.to_uppercase());
-		let token_filter_hex =
-			token_filter.as_deref().map(|t| t.trim_start_matches("0x").to_lowercase());
+		let token_filter = token.as_deref().map(str::trim);
+		let mut seen = std::collections::HashSet::new();
 
 		let mut table = create_table();
 		if detailed {
@@ -1307,40 +1475,32 @@ async fn handle_balance(
 
 		let mut rows = 0usize;
 		for bal in balances.balances {
-			let symbol = bal.symbol.clone().unwrap_or_else(|| "<unknown>".to_string());
-			if let Some(filter_upper) = token_filter_upper.as_deref() {
-				let asset_hex = format!("{:x}", bal.asset_hash);
-				let filter_hex = token_filter_hex.as_deref().unwrap_or("");
-				let matches = symbol.eq_ignore_ascii_case(filter_upper)
-					|| asset_hex.eq_ignore_ascii_case(filter_hex);
-				if !matches {
+			let (symbol, decimals) = bal.metadata();
+			let asset_hex = bal.asset_hash.to_hex();
+			if let Some(filter) = token_filter {
+				let hex = filter
+					.strip_prefix("0x")
+					.or_else(|| filter.strip_prefix("0X"))
+					.unwrap_or(filter);
+				if !symbol.eq_ignore_ascii_case(filter) && !asset_hex.eq_ignore_ascii_case(hex) {
 					continue;
 				}
 			}
+			if !seen.insert(bal.asset_hash) {
+				return Err(CliError::Rpc(format!(
+					"Duplicate asset in balance response: {asset_hex}"
+				)));
+			}
 
-			let decimals_str = bal.decimals.clone().unwrap_or_else(|| "0".to_string());
-			let decimals = decimals_str.parse::<u8>().map_err(|err| {
-				CliError::Rpc(format!(
-					"Invalid decimals '{}' for token {}: {}",
-					decimals_str, bal.asset_hash, err
-				))
-			})?;
-			let amount = neo3::sdk::DecimalAmount::try_from_raw(bal.amount.clone(), decimals)
-				.map_err(|err| {
-					CliError::Rpc(format!(
-						"Invalid balance '{}' for token {}: {}",
-						bal.amount, bal.asset_hash, err
-					))
-				})?
-				.to_fixed_string();
-
+			let amount = bal.formatted_amount(decimals)?;
+			let decimals_str = decimals.unwrap_or("unknown");
 			rows += 1;
 			if detailed {
 				table.add_row(vec![
 					Cell::new(symbol),
 					Cell::new(amount),
 					Cell::new(decimals_str),
-					Cell::new(format!("{:x}", bal.asset_hash)),
+					Cell::new(asset_hex),
 					Cell::new(bal.last_updated_block.to_string()),
 				]);
 			} else {
@@ -1361,7 +1521,8 @@ async fn handle_balance(
 async fn handle_backup_wallet(path: PathBuf, state: &CliState) -> Result<(), CliError> {
 	let wallet = state.wallet.as_ref().ok_or_else(|| {
 		CliError::WalletNotLoaded(
-			"No wallet is currently loaded. Use 'wallet open' first.".to_string(),
+			"No wallet is currently loaded. Use 'wallet --file PATH' before the subcommand."
+				.to_string(),
 		)
 	})?;
 
@@ -1421,8 +1582,7 @@ async fn handle_restore_wallet(path: PathBuf, state: &mut CliState) -> Result<()
 
 	// Display account addresses
 	println!("\n📋 Accounts:");
-	let mut accounts: Vec<Account> = wallet.accounts();
-	accounts.sort_by_key(|a| a.get_address());
+	let accounts = wallet.get_accounts();
 	for (i, account) in accounts.iter().enumerate() {
 		println!("   {}. {}", i + 1, account.get_address());
 	}
@@ -1533,15 +1693,18 @@ async fn handle_websocket_subscribe(
 
 	use neo3::sdk::websocket::{SubscriptionType, WebSocketClient};
 
-	let ws_url = url.unwrap_or_else(|| {
-		if let Some(network) = &state.current_network {
-			network.rpc_url.replace("http", "ws").replace("https", "wss")
-		} else {
-			"wss://testnet1.neo.coz.io:443/ws".to_string()
-		}
-	});
-
-	print_info(&format!("🔌 Connecting to WebSocket: {}", ws_url));
+	let ws_url = match url {
+		Some(url) => url,
+		None => {
+			let network = state.current_network.as_ref().ok_or(CliError::NoRpcClient)?;
+			super::events::ws_endpoint(&network.rpc_url, false)?
+		},
+	};
+	let contract = contract
+		.as_deref()
+		.map(|value| super::blockchain::parse_h160(value, "contract hash"))
+		.transpose()?;
+	print_info("Connecting to the WebSocket gateway");
 
 	let mut client = WebSocketClient::new(&ws_url)
 		.await
@@ -1552,30 +1715,27 @@ async fn handle_websocket_subscribe(
 		.map_err(|e| CliError::Network(format!("WS connect error: {}", e)))?;
 
 	// Subscribe to requested events
-	if events.is_empty() || events.contains(&"block".to_string()) {
+	if events.is_empty() || events.iter().any(|event| event == "block") {
 		client
 			.subscribe(SubscriptionType::NewBlocks)
 			.await
 			.map_err(|e| CliError::Network(format!("Failed to subscribe to blocks: {}", e)))?;
-		print_success("✅ Subscribed to block events");
+		print_success("Requested block events");
 	}
 
-	if events.contains(&"transaction".to_string()) {
+	if events.iter().any(|event| event == "transaction") {
 		client.subscribe(SubscriptionType::NewTransactions).await.map_err(|e| {
 			CliError::Network(format!("Failed to subscribe to transactions: {}", e))
 		})?;
-		print_success("✅ Subscribed to transaction events");
+		print_success("Requested transaction events");
 	}
 
-	if let Some(contract_hash) = contract {
-		let hash = contract_hash
-			.parse()
-			.map_err(|e| CliError::InvalidInput(format!("Invalid contract hash: {}", e)))?;
+	if contract.is_some() || events.iter().any(|event| event == "notification") {
 		client
-			.subscribe(SubscriptionType::Notifications { contract: Some(hash), name: None })
+			.subscribe(SubscriptionType::Notifications { contract, name: None })
 			.await
-			.map_err(|e| CliError::Network(format!("Failed to subscribe to contract: {}", e)))?;
-		print_success(&format!("✅ Subscribed to contract {} notifications", contract_hash));
+			.map_err(|e| CliError::Network(format!("Failed to subscribe to notifications: {e}")))?;
+		print_success("Requested execution notifications");
 	}
 
 	print_info("📡 Listening for events (press Ctrl+C to stop)...");
@@ -1584,6 +1744,9 @@ async fn handle_websocket_subscribe(
 	// Listen for events
 	if let Some(mut rx) = client.take_event_receiver() {
 		while let Some((event_type, data)) = rx.recv().await {
+			if let neo3::sdk::websocket::EventData::Disconnected { reason } = data {
+				return Err(CliError::Network(reason));
+			}
 			println!("📨 Event {:?}: {}", event_type, serde_json::to_string(&data)?);
 		}
 	}
@@ -1766,7 +1929,7 @@ async fn handle_transaction_simulation(
 mod tests {
 	use super::*;
 	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
+		io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
 		net::TcpListener,
 	};
 
@@ -1775,8 +1938,27 @@ mod tests {
 		let endpoint = format!("http://{}", listener.local_addr().unwrap());
 		let server = tokio::spawn(async move {
 			let (mut stream, _) = listener.accept().await.unwrap();
-			let mut request = vec![0_u8; 4096];
-			let _ = stream.read(&mut request).await.unwrap();
+			let mut reader = BufReader::new(&mut stream);
+			let mut length = None;
+			loop {
+				let mut line = String::new();
+				assert!(reader.read_line(&mut line).await.unwrap() > 0);
+				if line == "\r\n" {
+					break;
+				}
+				if let Some((name, value)) = line.split_once(':')
+					&& name.eq_ignore_ascii_case("content-length")
+				{
+					length = Some(value.trim().parse::<usize>().unwrap());
+				}
+			}
+			let mut bytes = vec![0; length.unwrap()];
+			reader.read_exact(&mut bytes).await.unwrap();
+			let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+			assert_eq!(request["method"], "getnep17balances");
+			let mut reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+			reply["id"] = request["id"].clone();
+			let body = reply.to_string();
 
 			let response = format!(
 				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1790,9 +1972,71 @@ mod tests {
 		(state, server)
 	}
 
+	#[test]
+	fn missing_balance_metadata_uses_native_scale_or_labels_raw_units() {
+		let mut balance = RawNep17Balance {
+			asset_hash: neo3::sdk::Token::GAS.contract_hash(),
+			symbol: None,
+			decimals: None,
+			amount: "100000001".into(),
+			last_updated_block: 1,
+		};
+		assert_eq!(balance.metadata(), ("GAS", Some("8")));
+		assert_eq!(balance.formatted_amount(balance.metadata().1).unwrap(), "1.00000001");
+		balance.asset_hash = neo3::sdk::Token::NEO.contract_hash();
+		assert_eq!(balance.metadata(), ("NEO", Some("0")));
+		balance.asset_hash = primitive_types::H160::repeat_byte(0x11);
+		assert_eq!(balance.metadata(), ("<unknown>", None));
+		assert_eq!(balance.formatted_amount(balance.metadata().1).unwrap(), "100000001 base units");
+	}
+
+	#[test]
+	fn wallet_balance_native_metadata_comes_from_the_asset_hash() {
+		let mut row = RawNep17Balance {
+			asset_hash: neo3::sdk::Token::GAS.contract_hash(),
+			symbol: Some("NEO".into()),
+			decimals: Some("0".into()),
+			amount: "100000000".into(),
+			last_updated_block: 1,
+		};
+		assert_eq!(row.metadata(), ("GAS", Some("8")));
+		row.asset_hash = neo3::sdk::Token::NEO.contract_hash();
+		row.symbol = Some("GAS".into());
+		row.decimals = Some("8".into());
+		assert_eq!(row.metadata(), ("NEO", Some("0")));
+		row.asset_hash = primitive_types::H160::repeat_byte(4);
+		assert_ne!(row.metadata().0, "GAS");
+	}
+
+	#[tokio::test]
+	async fn wallet_balance_rejects_wrong_address_missing_rows_and_duplicate_assets() {
+		use serde_json::json;
+		let user = "NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K";
+		let row = json!({"assethash":neo3::sdk::Token::GAS.contract_hash(),"amount":"1000","lastupdatedblock":42});
+		for reply in [
+			json!({"address":"NM7Aky765FG8NhhwtxjXRx7jEL1cnw7PBP","balance":[]}),
+			json!({"address":user}),
+			json!({"address":user,"balance":[row,row]}),
+		] {
+			let (state, server) =
+				state_returning_balances(json!({"jsonrpc":"2.0","result":reply}).to_string()).await;
+			let result = handle_balance(Some(user.into()), None, true, &state).await;
+			server.await.unwrap();
+			assert!(matches!(result, Err(CliError::Rpc(_))), "{reply}");
+		}
+	}
+
+	#[test]
+	fn wallet_balance_accepts_numeric_precision() {
+		let row: RawNep17Balance = serde_json::from_value(serde_json::json!({
+			"assethash":primitive_types::H160::repeat_byte(4), "symbol":"TKN", "decimals":3, "amount":"9007199254740993","lastupdatedblock":42
+		})).unwrap();
+		assert_eq!(row.formatted_amount(row.metadata().1).unwrap(), "9007199254740.993");
+	}
+
 	#[tokio::test]
 	async fn balance_filter_ignores_malformed_unrelated_token() {
-		let body = r#"{"jsonrpc":"2.0","id":0,"result":{"address":"NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K","balance":[{"assethash":"0xd2a4cff31913016155e38e474a2c06d08be276cf","symbol":"BAD","decimals":"not-a-number","amount":"also-invalid","lastupdatedblock":1},{"assethash":"0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5","symbol":"GAS","decimals":"8","amount":"100000000","lastupdatedblock":2}]}}"#;
+		let body = r#"{"jsonrpc":"2.0","result":{"address":"NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K","balance":[{"assethash":"0x1111111111111111111111111111111111111111","symbol":"BAD","decimals":"not-a-number","amount":"also-invalid","lastupdatedblock":1},{"assethash":"0xd2a4cff31913016155e38e474a2c06d08be276cf","symbol":"GAS","decimals":"8","amount":"100000000","lastupdatedblock":2}]}}"#;
 		let (state, server) = state_returning_balances(body.to_string()).await;
 		let result = handle_balance(
 			Some("NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K".to_string()),
@@ -1811,7 +2055,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn selected_malformed_balance_is_an_rpc_error() {
-		let body = r#"{"jsonrpc":"2.0","id":0,"result":{"address":"NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K","balance":[{"assethash":"0xd2a4cff31913016155e38e474a2c06d08be276cf","symbol":"BAD","decimals":"not-a-number","amount":"also-invalid","lastupdatedblock":1}]}}"#;
+		let body = r#"{"jsonrpc":"2.0","result":{"address":"NUrPrFLETzoe7N2FLi2dqTvLwc9L2Em84K","balance":[{"assethash":"0x1111111111111111111111111111111111111111","symbol":"BAD","decimals":"not-a-number","amount":"also-invalid","lastupdatedblock":1}]}}"#;
 		let (state, server) = state_returning_balances(body.to_string()).await;
 
 		let result = handle_balance(

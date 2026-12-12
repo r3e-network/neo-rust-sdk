@@ -10,7 +10,8 @@ use comfy_table::{Cell, Color};
 use neo3::{
 	neo_clients::{public_key_to_address, public_key_to_script_hash},
 	neo_crypto::{
-		Secp256r1PublicKey, Secp256r1Signature, base58check_encode, try_base58check_decode,
+		Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature, base58check_encode,
+		try_base58check_decode,
 	},
 	neo_types::{AddressExtension, ScriptHash, ScriptHashExtension},
 };

@@ -15,7 +15,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 1. Connect to Neo N3 TestNet
 	println!("\n📡 1. Connecting to Neo N3 TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())
 		.map_err(|e| format!("Failed to create provider: {e}"))?;
 	let client = RpcClient::new(provider);
 	println!("   ✅ Connected successfully");
@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender_hash),
 			ContractParameter::h160(&recipient_hash),
-			ContractParameter::integer(gas_transfer_amount as i64),
+			ContractParameter::integer((gas_transfer_amount as i64).into()),
 			ContractParameter::any(),
 		],
 		None,
@@ -127,7 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender_hash),
 			ContractParameter::h160(&recipient_hash),
-			ContractParameter::integer(neo_transfer_amount as i64),
+			ContractParameter::integer((neo_transfer_amount as i64).into()),
 			ContractParameter::any(),
 		],
 		None,
@@ -151,7 +151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender_hash),
 			ContractParameter::h160(&recipient_hash),
-			ContractParameter::integer(50_000_000), // 0.5 GAS
+			ContractParameter::integer(50_000_000i64.into()), // 0.5 GAS
 			ContractParameter::any(),
 		],
 		None,
@@ -164,7 +164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			ContractParameter::h160(&sender_hash),
 			ContractParameter::h160(&recipient_hash),
-			ContractParameter::integer(1), // 1 NEO
+			ContractParameter::integer(1i64.into()), // 1 NEO
 			ContractParameter::any(),
 		],
 		None,
@@ -279,10 +279,11 @@ async fn get_token_balance(
 	match client.get_nep17_balances(*account_hash).await {
 		Ok(balances) => {
 			// Find the specific token balance
+			let token_u160 = neo3::neo_types::uint160_from_script_hash(token_hash);
 			if let Some(balance_info) =
-				balances.balances.iter().find(|b| b.asset_hash == *token_hash)
+				balances.balances.iter().find(|b| b.asset_hash == token_u160)
 			{
-				let balance_value = balance_info.amount.parse::<u64>().unwrap_or(0);
+				let balance_value = u64::try_from(balance_info.amount.clone()).unwrap_or(0);
 				let formatted_balance = balance_value as f64 / 10f64.powi(decimals as i32);
 				Ok(formatted_balance)
 			} else {

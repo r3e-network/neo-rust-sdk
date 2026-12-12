@@ -1,162 +1,48 @@
-/*!
-# NEP-91 Account Events - Basic Usage Examples
+//! Query recent TestNet account events without revisiting earlier pages.
+//! Pass a public N3 address and, optionally, an emitting contract hash.
+//! Each block and each transaction log costs a separate RPC request.
 
-This example demonstrates how to query account events using the NEP-91
-`AccountEventQuery` builder. It covers:
+mod network;
 
-- Basic event queries scanning a block range (`execute`)
-- The compatibility query entry point (`execute_fast`)
-- Pagination through large result sets (`offset` + `page_size`)
-- Filtering by contract and event name
+use neo3::{neo_contract::AccountEventQuery, neo_types::ScriptHash, sdk::Network};
+use std::time::Duration;
 
-## Notes:
-- Both query entry points scan every transaction in every block of the range.
-  Keep ranges narrow and use a result cap.
-- All queries below run against public TestNet endpoints and print results;
-  they do not require a funded wallet.
-*/
-
-use neo3::{
-	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_contract::AccountEventQuery,
-	neo_types::ScriptHash,
-};
-use std::str::FromStr;
+const SAMPLE_ADDRESS: &str = "NM7Aky765FG8NhhwtxjXRx7jEL1cnw7PBP";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
-	let client = RpcClient::new(provider);
-
-	// The GAS token is a NEP-17 contract whose notifications can be filtered.
-	let gas_token = ScriptHash::from_str("0xd2a4cff31913016155e38e474a2c06d08be276cf")?;
-
-	// A sample account address (Base58Check `N...`). Replace with your own.
-	let account_address = "NgPkjjLTNcQad99iRYeXRUuowE4gxLAnDL";
-
-	// Confirm the node is reachable before issuing queries.
-	match client.get_block_count().await {
-		Ok(height) => println!("🟢 Connected to TestNet (height: {height})\n"),
-		Err(e) => {
-			eprintln!("❌ Cannot reach node: {e}");
-			return Ok(());
-		},
+	let mut args = std::env::args().skip(1);
+	let address = args.next().unwrap_or_else(|| SAMPLE_ADDRESS.to_owned());
+	let mut query = AccountEventQuery::address(&address)?.event_name("Transfer");
+	if let Some(contract) = args.next() {
+		query = query.contract(contract.parse::<ScriptHash>()?);
 	}
 
-	basic_transfer_scan(&client, account_address).await;
-	compatibility_entry_point(&client, account_address, gas_token).await;
-	paginated_scan(&client, account_address).await;
-	filter_by_contract_and_event(&client, account_address, gas_token).await;
-
-	println!("\nTip: keep account-event block ranges narrow; both entry points scan blocks.");
-	Ok(())
-}
-
-/// Pattern 1: scan a block range for every `Transfer` referencing the account.
-async fn basic_transfer_scan(client: &RpcClient<HttpProvider>, account_address: &str) {
-	println!("📋 Pattern 1 — block-range scan (execute):");
-
-	// `address(..)` decodes a Base58Check `N...` address into a script hash.
-	let query = match AccountEventQuery::address(account_address) {
-		Ok(q) => q.event_name("Transfer").block_range(0, 50).limit(10),
-		Err(e) => {
-			eprintln!("   invalid address: {e}");
-			return;
-		},
-	};
-
-	match query.execute(client).await {
-		Ok(events) => {
-			println!("   found {} event(s)", events.len());
-			for e in events.iter().take(3) {
-				println!("   • block {} tx {:?}", e.block_index, e.tx_hash);
-			}
-		},
-		Err(e) => println!("   error: {e}"),
+	if args.next().is_some() {
+		return Err("Pass an address and an optional contract hash".into());
 	}
-}
+	let neo = network::connect(Network::TestNet).await?;
+	let tip = neo.get_block_height().await?;
+	let start = tip.saturating_sub(9);
+	println!("Transfer events for {address} in blocks {start} through {tip}");
 
-/// Pattern 2: use the compatibility entry point for an existing caller.
-async fn compatibility_entry_point(
-	client: &RpcClient<HttpProvider>,
-	account_address: &str,
-	token: ScriptHash,
-) {
-	println!("\nPattern 2 - execute_fast compatibility entry point:");
-
-	let query = match AccountEventQuery::address(account_address) {
-		Ok(q) => q.contract(token).event_name("Transfer").block_range(0, 50).limit(10),
-		Err(e) => {
-			eprintln!("   invalid address: {e}");
-			return;
-		},
-	};
-
-	match query.execute_fast(client).await {
-		Ok(events) => {
-			println!("   found {} transfer(s)", events.len());
-			for e in events.iter().take(3) {
-				println!("   • block {} token {:?}", e.block_index, e.contract);
-			}
-		},
-		Err(e) => println!("   error: {e}"),
-	}
-}
-
-/// Pattern 3: page through a wide range with `offset` + `page_size`.
-async fn paginated_scan(client: &RpcClient<HttpProvider>, account_address: &str) {
-	println!("\n📄 Pattern 3 — pagination (offset + page_size):");
-
-	let page_size = 25usize;
-	for page in 0..3usize {
-		let offset = page * page_size;
-		let query = match AccountEventQuery::address(account_address) {
-			Ok(q) => q
-				.event_name("Transfer")
-				.block_range(0, 100)
-				.offset(offset)
-				.page_size(page_size)
-				.limit(page_size),
-			Err(e) => {
-				eprintln!("   invalid address: {e}");
-				return;
-			},
-		};
-
-		match query.execute(client).await {
-			Ok(events) if !events.is_empty() => {
-				println!("   page {} (offset {}): {} result(s)", page + 1, offset, events.len());
-			},
-			Ok(_) => {
-				println!("   page {} (offset {}): no more results", page + 1, offset);
-				break;
-			},
-			Err(e) => {
-				println!("   page {} error: {e}", page + 1);
-				break;
-			},
+	// Limit the whole scan to 30 events, delivered in pages of up to ten.
+	let mut cursor = query.block_range(start, tip).page_size(10).limit(30).cursor(neo.client())?;
+	let mut total = 0;
+	loop {
+		let page = tokio::time::timeout(Duration::from_secs(30), cursor.next_records()).await??;
+		if page.is_empty() {
+			break;
+		}
+		total += page.len();
+		for record in page {
+			let (tx, execution, notification) = record.position();
+			println!(
+				"Block {} tx {tx:#x} execution {execution} notification {notification} contract {:#x} log successful {}",
+				record.event.block_index, record.event.contract, record.log_successful
+			);
 		}
 	}
-}
-
-/// Pattern 4: filter by both emitting contract and event name.
-async fn filter_by_contract_and_event(
-	client: &RpcClient<HttpProvider>,
-	account_address: &str,
-	token: ScriptHash,
-) {
-	println!("\n🔍 Pattern 4 — dual filter (contract + event name):");
-
-	let query = match AccountEventQuery::address(account_address) {
-		Ok(q) => q.contract(token).event_name("Transfer").block_range(0, 100).limit(20),
-		Err(e) => {
-			eprintln!("   invalid address: {e}");
-			return;
-		},
-	};
-
-	match query.execute(client).await {
-		Ok(events) => println!("   found {} matching event(s)", events.len()),
-		Err(e) => println!("   error: {e}"),
-	}
+	println!("Received {total} matching events");
+	Ok(())
 }

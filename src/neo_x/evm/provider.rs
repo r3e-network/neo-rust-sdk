@@ -15,13 +15,36 @@ pub const NEO_X_MAINNET_MEV_RPC: &str = "https://mainnet-1.rpc.banelabs.org";
 /// Neo X EVM provider for interacting with the Neo X EVM-compatible chain.
 ///
 /// The EVM side is powered by alloy (the maintained successor to ethers-rs).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct NeoXProvider<'a, P: JsonRpcProvider> {
 	rpc_url: String,
 	#[serde(skip)]
 	provider: Option<&'a RpcClient<P>>,
 	#[serde(skip)]
 	evm_provider: Option<Arc<RootProvider>>,
+}
+
+fn http_provider(endpoint: &str) -> Option<Arc<RootProvider>> {
+	let url = url::Url::parse(endpoint).ok()?;
+	if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+		return None;
+	}
+	Some(Arc::new(RootProvider::new_http(url)))
+}
+
+// The serialized configuration contains the EVM endpoint only. Rebuild the
+// transport without making a network request. The borrowed N3 client is local.
+impl<'de, P: JsonRpcProvider> Deserialize<'de> for NeoXProvider<'_, P> {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Config {
+			rpc_url: String,
+		}
+		let Config { rpc_url } = Config::deserialize(deserializer)?;
+		let evm_provider = http_provider(&rpc_url)
+			.ok_or_else(|| serde::de::Error::custom("Expected a Neo X HTTP or HTTPS endpoint"))?;
+		Ok(Self { rpc_url, provider: None, evm_provider: Some(evm_provider) })
+	}
 }
 
 impl<'a, P: JsonRpcProvider + 'static> NeoXProvider<'a, P> {
@@ -36,7 +59,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXProvider<'a, P> {
 	///
 	/// A new NeoXProvider instance
 	pub fn new(rpc_url: &str, provider: Option<&'a RpcClient<P>>) -> Self {
-		let evm_provider = rpc_url.parse().ok().map(RootProvider::new_http).map(Arc::new);
+		let evm_provider = http_provider(rpc_url);
 		Self { rpc_url: rpc_url.to_string(), provider, evm_provider }
 	}
 
@@ -63,7 +86,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXProvider<'a, P> {
 	/// * `rpc_url` - The new RPC URL
 	pub fn set_rpc_url(&mut self, rpc_url: &str) {
 		self.rpc_url = rpc_url.to_string();
-		self.evm_provider = rpc_url.parse().ok().map(RootProvider::new_http).map(Arc::new);
+		self.evm_provider = http_provider(rpc_url);
 	}
 
 	/// Returns the underlying alloy provider for advanced EVM operations
@@ -82,10 +105,16 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXProvider<'a, P> {
 	/// Returns ContractError if the RPC call fails or if no provider is configured
 	pub async fn chain_id(&self) -> Result<u64, ContractError> {
 		// Prefer standard EVM RPC if evm_provider is available
-		if let Some(evm) = &self.evm_provider
-			&& let Ok(id) = evm.get_chain_id().await
-		{
-			return Ok(id);
+		if let Some(evm) = &self.evm_provider {
+			match evm.get_chain_id().await {
+				Ok(id) => return Ok(id),
+				Err(err) if self.provider.is_none() => {
+					return Err(ContractError::InvalidStateError(format!(
+						"Neo X chain ID query failed: {err}"
+					)));
+				},
+				Err(_) => {},
+			}
 		}
 
 		let provider = self.provider.ok_or_else(|| {
@@ -110,6 +139,23 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXProvider<'a, P> {
 		})?;
 		evm.get_balance(address).await.map_err(|e| {
 			ContractError::InvalidStateError(format!("alloy balance query failed: {e}"))
+		})
+	}
+
+	/// Gets the current gas price in wei. Returns an error on overflow.
+	/// Use [Self::get_gas_price_exact] for the full provider value.
+	pub async fn get_gas_price(&self) -> Result<u64, ContractError> {
+		u64::try_from(self.get_gas_price_exact().await?)
+			.map_err(|_| ContractError::InvalidStateError("Neo X gas price exceeds u64".into()))
+	}
+
+	/// Returns the full gas price in wei supplied by the EVM provider.
+	pub async fn get_gas_price_exact(&self) -> Result<u128, ContractError> {
+		let evm = self.evm_provider.as_ref().ok_or_else(|| {
+			ContractError::ProviderNotSet("EVM provider required for gas price query".to_string())
+		})?;
+		evm.get_gas_price().await.map_err(|e| {
+			ContractError::InvalidStateError(format!("alloy gas price query failed: {e}"))
 		})
 	}
 

@@ -4,7 +4,7 @@
     "methods": [
       {
         "name": "main",
-        "offset": "0",
+        "offset": 0,
         "safe": false,
         "parameters": [
           {

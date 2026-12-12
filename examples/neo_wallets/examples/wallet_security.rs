@@ -1,4 +1,5 @@
 use neo3::{
+	neo_crypto::KeyPairExt,
 	neo_protocol::{Account, AccountTrait},
 	neo_types::ScriptHash,
 };

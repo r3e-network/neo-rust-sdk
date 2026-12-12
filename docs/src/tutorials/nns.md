@@ -1,358 +1,193 @@
-# Neo Name Service (NNS)
+# Neo Name Service
 
-This tutorial covers working with the Neo Name Service (NNS) on the Neo N3 blockchain using the NeoRust SDK.
+Use `NeoNameService` to query a deployed NeoNS contract and prepare changes to
+its records. Start with a trusted RPC endpoint and the resolver hash for that
+network. Check the deployment against the [NeoNS documentation](https://docs.neo.org/docs/n3/Advances/neons/index.html).
+The SDK does not discover a resolver by querying the network.
 
-## Understanding NNS
+## Connect and read a registration
 
-The Neo Name Service (NNS) is a distributed, open-source naming system based on the Neo blockchain. It maps human-readable names to machine-readable identifiers such as Neo addresses, contract script hashes, and more. This makes it easier to work with blockchain addresses and resources.
-
-## Key Concepts
-
-- **Domain**: A human-readable name registered in the NNS (e.g., `example.neo`)
-- **Record**: Data associated with a domain (e.g., address, text record, etc.)
-- **TTL**: Time-to-live for a domain record
-- **Owner**: The account that owns a domain and can manage its records
-- **Resolver**: Contract that translates between domain names and addresses/resources
-
-## Creating an NNS Instance
-
-To interact with the NNS, you first need to create an NNS instance:
+`RpcClient::with_nns_resolver` sets the resolver for a client and its clones.
+It also applies to token transfers addressed to a domain. If omitted,
+`NeoNameService::new` uses the SDK configuration, which defaults to MainNet.
+`NeoNameService::with_script_hash` overrides the hash for a single contract wrapper.
 
 ```rust,no_run
-use neo3::prelude::*;
+use neo3::{
+    neo_clients::{HttpProvider, RpcClient},
+    neo_contract::{ContractError, NeoNameService},
+    neo_types::{NNSName, RecordType, ScriptHash},
+};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    Ok(())
-}
-```
-
-## Checking Domain Availability
-
-Before registering a domain, you should check if it's available:
-
-```rust,no_run
-use neo3::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Check if a domain is available
-    let domain = "example.neo";
-    let is_available = nns.is_available(domain).await?;
-    
-    if is_available {
-        println!("Domain {} is available for registration", domain);
-    } else {
-        println!("Domain {} is already registered", domain);
+async fn inspect(url: &str, resolver: ScriptHash, domain: &str)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    NNSName::validate(domain, false)?;
+    let client = RpcClient::new(HttpProvider::new(url)?).with_nns_resolver(resolver);
+    let nns = NeoNameService::new(Some(&client))?;
+    let quote = nns.get_registration_quote(domain).await?;
+    if quote.requires_committee() {
+        println!("{domain} requires committee approval. Ownership is unknown.");
+        return Ok(());
     }
-    
-    Ok(())
-}
-```
-
-## Registering a Domain
-
-If a domain is available, you can register it:
-
-```rust,no_run
-use neo3::prelude::*;
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that will register the domain
-    let account = wallet.default_account()?;
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Check if a domain is available
-    let domain = "example.neo";
-    let is_available = nns.is_available(domain).await?;
-    
-    if is_available {
-        // Register the domain
-        let registration_period = 1; // in years
-        let txid = nns.register(account, domain, registration_period).await?;
-        
-        println!("Domain registration initiated with transaction ID: {}", txid);
-        
-        // Wait for the transaction to be confirmed
-        let receipt = provider.wait_for_transaction(&txid, 60, 2).await?;
-        println!("Domain registration confirmed: {:?}", receipt);
-    } else {
-        println!("Domain {} is already registered", domain);
+    println!("Annual price in GAS base units is {}", quote.price);
+    if quote.available {
+        println!("{domain} is available");
+        return Ok(());
     }
-    
-    Ok(())
-}
-```
+    let registration = nns.get_registration(domain).await?;
+    println!("Owner {:#x}, expiration {}", registration.owner, registration.state.expiration);
 
-## Setting Domain Records
+    let direct = nns.get_record(domain, RecordType::TXT).await?;
+    let resolved = nns.resolve(domain, RecordType::TXT).await?;
+    println!("Stored {direct:?}, resolved {resolved:?}");
 
-Once you own a domain, you can set various records for it:
-
-```rust,no_run
-use neo3::prelude::*;
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that owns the domain
-    let account = wallet.default_account()?;
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Domain name
-    let domain = "example.neo";
-    
-    // Set an address record
-    let address = account.address();
-    let txid = nns.set_address(account, domain, address).await?;
-    
-    println!("Address record set with transaction ID: {}", txid);
-    
-    // Wait for the transaction to be confirmed
-    let receipt = provider.wait_for_transaction(&txid, 60, 2).await?;
-    println!("Address record confirmed: {:?}", receipt);
-    
-    // Set a text record
-    let key = "email";
-    let value = "contact@example.neo";
-    let text_txid = nns.set_text(account, domain, key, value).await?;
-    
-    println!("Text record set with transaction ID: {}", text_txid);
-    
-    Ok(())
-}
-```
-
-## Resolving Domain Records
-
-You can resolve domain records to get the associated data:
-
-```rust,no_run
-use neo3::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Domain name
-    let domain = "example.neo";
-    
-    // Resolve address
-    let address = nns.resolve_address(domain).await?;
-    
-    if let Some(addr) = address {
-        println!("Domain {} resolves to address: {}", domain, addr);
-    } else {
-        println!("No address record found for domain {}", domain);
-    }
-    
-    // Resolve text record
-    let key = "email";
-    let text = nns.resolve_text(domain, key).await?;
-    
-    if let Some(value) = text {
-        println!("Text record '{}' for domain {}: {}", key, domain, value);
-    } else {
-        println!("No text record '{}' found for domain {}", key, domain);
-    }
-    
-    Ok(())
-}
-```
-
-## Renewing a Domain
-
-Domains need to be renewed periodically to maintain ownership:
-
-```rust,no_run
-use neo3::prelude::*;
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that owns the domain
-    let account = wallet.default_account()?;
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Domain name
-    let domain = "example.neo";
-    
-    // Check domain expiration
-    let expiration = nns.get_expiration(domain).await?;
-    
-    if let Some(exp) = expiration {
-        println!("Domain {} expires at: {}", domain, exp);
-        
-        // Renew the domain
-        let renewal_period = 1; // in years
-        let txid = nns.renew(account, domain, renewal_period).await?;
-        
-        println!("Domain renewal initiated with transaction ID: {}", txid);
-        
-        // Wait for the transaction to be confirmed
-        let receipt = provider.wait_for_transaction(&txid, 60, 2).await?;
-        println!("Domain renewal confirmed: {:?}", receipt);
-    } else {
-        println!("Domain {} is not registered", domain);
-    }
-    
-    Ok(())
-}
-```
-
-## Transferring Domain Ownership
-
-You can transfer ownership of a domain to another address:
-
-```rust,no_run
-use neo3::prelude::*;
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that owns the domain
-    let account = wallet.default_account()?;
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Domain name
-    let domain = "example.neo";
-    
-    // New owner address
-    let new_owner = "NZNos2WqTbu5oCgyfss9kUJgBXJqhuYAaj".parse::<Address>()?;
-    
-    // Transfer ownership
-    let txid = nns.transfer(account, domain, new_owner).await?;
-    
-    println!("Domain transfer initiated with transaction ID: {}", txid);
-    
-    // Wait for the transaction to be confirmed
-    let receipt = provider.wait_for_transaction(&txid, 60, 2).await?;
-    println!("Domain transfer confirmed: {:?}", receipt);
-    
-    Ok(())
-}
-```
-
-## Using NNS in Applications
-
-You can integrate NNS resolution into your applications to allow users to use domain names instead of addresses:
-
-```rust,no_run
-use neo3::prelude::*;
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that will send tokens
-    let account = wallet.default_account()?;
-    
-    // Create an NNS instance
-    let nns = NameService::new(provider.clone());
-    
-    // Create a GAS token instance
-    let gas_token = GasToken::new(provider.clone());
-    
-    // Domain or address input from user
-    let recipient_input = "example.neo";
-    
-    // Determine if input is a domain or address
-    let recipient_address = if recipient_input.ends_with(".neo") {
-        // Resolve domain to address
-        match nns.resolve_address(recipient_input).await? {
-            Some(addr) => addr,
-            None => {
-                println!("Could not resolve domain {}", recipient_input);
-                return Ok(());
-            }
-        }
-    } else {
-        // Parse as address directly
-        recipient_input.parse::<Address>()?
+    let records = match nns.get_all_records_up_to(domain, 32, 8).await {
+        Err(ContractError::IteratorTruncated) => nns.get_all_records_unwrapped(domain, 32).await?,
+        result => result?,
     };
-    
-    // Amount to transfer
-    let amount = 1_00000000; // 1 GAS (with 8 decimals)
-    
-    // Transfer GAS
-    let txid = gas_token.transfer(account, recipient_address, amount, None).await?;
-    println!("Transfer sent to {} with transaction ID: {}", recipient_input, txid);
-    
+    for record in records {
+        println!("{} {} {:?}", record.name, record.record_type, record.data);
+    }
     Ok(())
 }
 ```
 
-## Best Practices
+`get_registration_quote` reads the price and public availability together.
+In [NeoNS](https://github.com/neo-project/non-native-contracts/blob/master/src/NameService/NameService.cs),
+a negative price requires committee approval. Such names always return
+`false` from `is_available`, even when unowned. To inspect an active name,
+`get_registration` reads its owner and properties in a single VM execution.
+A missing or expired name can fault. Never use a failed request as proof of
+availability. Each call observes the chain at its own execution time.
 
-1. **Check Domain Availability**: Always check if a domain is available before attempting to register it.
-2. **Monitor Expiration**: Keep track of domain expiration dates and renew domains before they expire.
-3. **Secure Ownership**: Ensure that the account owning valuable domains is properly secured.
-4. **Validate Input**: When accepting domain names as input, validate them before attempting to resolve.
-5. **Handle Resolution Failures**: Always handle cases where domain resolution fails gracefully.
-6. **Test on TestNet**: Always test your NNS operations on TestNet before moving to MainNet.
+`NameState::expiration` preserves the integer returned by the contract.
+The current [NeoNS contract](https://github.com/neo-project/non-native-contracts/blob/master/src/NameService/NameService.cs)
+uses Unix milliseconds. Older saved responses may contain seconds. Check the
+contract version before converting an older timestamp.
 
-<!-- toc -->
+## Choose a lookup
+
+| Need | Method |
+| --- | --- |
+| Price for the five-byte label in `alice.neo` | `get_price(5)`, in GAS base units |
+| Public availability and annual price | `get_registration_quote(domain)` |
+| Owner, administrator and expiration | `get_registration(domain)` |
+| Supported roots | `get_roots_up_to(limit, batch_size)` |
+| Stored A, AAAA, CNAME or TXT value | `get_record(name, kind)` |
+| Value after following aliases | `resolve(name, kind)` |
+| Checked N3 address from a TXT record | `resolve_address(name)` |
+| Records under a second-level domain, including subdomains | `get_all_records_up_to(domain, limit, batch_size)` |
+
+Both `get_record` and `resolve` return `Ok(None)` when the VM returns null.
+A missing or expired alias target can instead cause an invocation fault.
+Treat that as an error for the requested record. Other record types may still resolve.
+`resolve_address` rejects malformed addresses and reports an absent TXT record
+as `ContractError::UnresolvableDomainName`.
+
+The `_up_to` methods close any session and validate root labels and the
+domain of each record. For a bare iterator with no session or rows, they
+check the result with a bounded VM script. A failed traversal is never
+replayed. A truncated inline prefix can be queried again explicitly as in
+the example above. That second call can observe a different block.
+
+For manual traversal use `get_roots` or `get_all_records`.
+A node can return an iterator session or inline rows. `collect_up_to` and
+`collect_all` attempt cleanup on success and error. The `_unwrapped` methods
+run a bounded read in the VM, which is useful when a node has no iterator
+sessions. A bounded read can return a prefix.
+
+## Prepare a registration or update
+
+Use lowercase ASCII labels. A second-level domain such as `alice.neo` can be
+registered or renewed. Record methods also accept subdomains such as
+`www.alice.neo`. Renewal takes one to ten years and the contract enforces its
+total remaining lifetime limit.
+
+```rust,no_run
+use neo3::{
+    neo_clients::HttpProvider,
+    neo_contract::{ContractError, NeoNameService},
+    neo_types::{RecordType, ScriptHash, ScriptHashExtension},
+};
+
+async fn prepare(nns: &NeoNameService<'_, HttpProvider>, owner: ScriptHash)
+    -> Result<(), ContractError>
+{
+    let domain = "alice.neo";
+    let quote = nns.get_registration_quote(domain).await?;
+    if quote.available {
+        let registration = nns.build_registration(domain, owner).await?;
+        assert!(registration.script().is_some());
+    } else if !quote.requires_committee() && nns.get_registration(domain).await?.owner == owner {
+        // Prepare these operations only for a name you control.
+        let record = nns.set_record(domain, RecordType::TXT, &owner.to_address()).await?;
+        let renewal = nns.renew(domain, 1).await?;
+        assert!(record.script().is_some() && renewal.script().is_some());
+    }
+    Ok(())
+}
+```
+
+Each write method returns a transaction builder. Add the required authorized
+signer, review the script and fees, then sign and submit separately.
+`register` checks public availability first. `build_registration` validates
+the name locally and works offline. A registration needs the owner's
+witness and, for restricted names, committee approval. Check the boolean
+registration result during simulation. A successful VM halt alone can
+still mean the contract declined the registration.
+
+`delete_record` removes a single record. `set_admin` requires both the owner
+and the new administrator. `clear_admin` uses VM null and requires the owner.
+A zero hash is a distinct value.
+For ownership transfers use `NonFungibleTokenTrait::transfer` with the domain's
+UTF-8 bytes as the token ID.
+
+## Simulate changes before signing
+
+`build_change` and `preview_change` share the same input validation.
+The builder works offline. The preview calls `invokescript` once, using
+the signer scopes you supply. It closes any returned session and checks
+the value expected for the operation. A rejected registration returns
+`ContractError::DomainNameNotAvailable` even if the VM halted successfully.
+
+```rust,no_run
+use neo3::{
+    neo_builder::AccountSigner,
+    neo_clients::HttpProvider,
+    neo_contract::{NameServiceChange, NeoNameService},
+    neo_types::ScriptHash,
+};
+
+async fn preview_renewal(
+    nns: &NeoNameService<'_, HttpProvider>, payer: ScriptHash
+) -> Result<(), Box<dyn std::error::Error>> {
+    let change = NameServiceChange::Renew { name: "alice.neo", years: 2 };
+    let signers = [AccountSigner::called_by_entry_hash160(payer)?.into()];
+    let preview = nns.preview_change(change, &signers).await?;
+    println!("Execution cost in base units {}", preview.gas_consumed);
+    println!("Proposed expiration {:?}", preview.expiration);
+
+    let unsigned = nns.build_change(change).await?;
+    assert_eq!(unsigned.script().as_ref(), Some(&preview.script));
+    Ok(())
+}
+```
+
+The preview reports the script, execution cost in GAS base units and the
+new expiration for a renewal. It excludes the network fee. It does not
+verify signatures, reserve a name or guarantee the result at inclusion.
+Recheck the intended resolver, signers, price and script before signing.
+
+For a committee proposal, `NameServiceChange::SetPrice` replaces the whole
+schedule. The first amount is the default. Later indices are label lengths
+in bytes. For example, `&[200_000_000, -1, 0]` sets a default of 2 GAS,
+requires committee approval for one-byte names and sets the price for
+two-byte names to zero. The default cannot be restricted.
+
+## Use a name as a recipient
+
+NEP-17 and NEP-11 helpers resolve the name while building a transfer.
+The transaction contains the resulting script hash. To inspect the recipient
+first, call `resolve_address` once, verify that hash, then use it directly
+when building the transfer. Resolving a second time may yield a different address.

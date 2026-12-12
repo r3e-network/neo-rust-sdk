@@ -43,8 +43,8 @@ async fn connect_to_testnet()
 -> Result<neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>, Box<dyn std::error::Error>>
 {
 	let endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
+		neo3::sdk::Network::TestNet.rpc_url(),
+		"https://testnet2.neo.coz.io:443/",
 		"http://seed1t5.neo.org:20332",
 	];
 
@@ -76,18 +76,17 @@ async fn query_contract_info(
 			println!("      Contract ID: #{}", state.id);
 			println!("      NEF checksum: 0x{:x}", state.nef.checksum);
 
-			if let Some(abi) = &state.manifest.abi {
-				println!("      Methods: {}", abi.methods.len());
-				println!("      Events: {}", abi.events.len());
+			let abi = &state.manifest.abi;
+			println!("      Methods: {}", abi.methods.len());
+			println!("      Events: {}", abi.events.len());
 
-				// List some key methods
-				println!("      Key methods:");
-				for method in &abi.methods {
-					if ["symbol", "decimals", "totalSupply", "balanceOf", "transfer"]
-						.contains(&method.name.as_str())
-					{
-						println!("        • {} (offset: {})", method.name, method.offset);
-					}
+			// List some key methods
+			println!("      Key methods:");
+			for method in &abi.methods {
+				if ["symbol", "decimals", "totalSupply", "balanceOf", "transfer"]
+					.contains(&method.name.as_str())
+				{
+					println!("        • {} (offset: {})", method.name, method.offset);
 				}
 			}
 		},

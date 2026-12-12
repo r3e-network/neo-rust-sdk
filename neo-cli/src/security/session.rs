@@ -104,25 +104,24 @@ impl SessionManager {
 
 	/// Create a new session
 	pub fn create_session(&self, user_id: &str) -> Result<Session, CliError> {
-		// Check concurrent session limit
-		let sessions = self.sessions.read().unwrap();
-		let user_sessions: Vec<_> =
-			sessions.values().filter(|s| s.user_id == user_id && s.is_active).collect();
+		let session = {
+			let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+			let active_for_user = sessions
+				.values()
+				.filter(|s| s.user_id == user_id && s.is_active && !s.is_expired())
+				.count();
 
-		if user_sessions.len() >= self.config.max_concurrent {
-			return Err(CliError::Security(format!(
-				"Maximum concurrent sessions ({}) reached",
-				self.config.max_concurrent
-			)));
-		}
-		drop(sessions);
+			if active_for_user >= self.config.max_concurrent {
+				return Err(CliError::Security(format!(
+					"Maximum concurrent sessions ({}) reached",
+					self.config.max_concurrent
+				)));
+			}
 
-		// Create new session
-		let session = Session::new(user_id, &self.config);
-
-		// Store session
-		let mut sessions = self.sessions.write().unwrap();
-		sessions.insert(session.id.clone(), session.clone());
+			let session = Session::new(user_id, &self.config);
+			sessions.insert(session.id.clone(), session.clone());
+			session
+		};
 
 		// Persist if enabled
 		if self.config.persistent {
@@ -134,7 +133,7 @@ impl SessionManager {
 
 	/// Get a session by ID
 	pub fn get_session(&self, session_id: &str) -> Result<Session, CliError> {
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 
 		let session = sessions
 			.get_mut(session_id)
@@ -162,7 +161,7 @@ impl SessionManager {
 		match self.get_session(session_id) {
 			Ok(session) => {
 				// Run custom validation callbacks
-				let callbacks = self.auth_callbacks.read().unwrap();
+				let callbacks = self.auth_callbacks.read().unwrap_or_else(|e| e.into_inner());
 				for callback in callbacks.values() {
 					if !callback(&session) {
 						return Ok(false);
@@ -176,7 +175,7 @@ impl SessionManager {
 
 	/// Refresh a session
 	pub fn refresh_session(&self, session_id: &str) -> Result<Session, CliError> {
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 
 		let session = sessions
 			.get_mut(session_id)
@@ -199,7 +198,7 @@ impl SessionManager {
 
 	/// Invalidate a session
 	pub fn invalidate_session(&self, session_id: &str) -> Result<(), CliError> {
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 
 		if let Some(session) = sessions.get_mut(session_id) {
 			session.invalidate();
@@ -214,7 +213,7 @@ impl SessionManager {
 
 	/// Invalidate all sessions for a user
 	pub fn invalidate_user_sessions(&self, user_id: &str) -> Result<(), CliError> {
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 
 		for session in sessions.values_mut() {
 			if session.user_id == user_id {
@@ -231,7 +230,7 @@ impl SessionManager {
 
 	/// Clean up expired sessions
 	pub fn cleanup_expired(&self) -> Result<usize, CliError> {
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 		let initial_count = sessions.len();
 
 		sessions.retain(|_, session| {
@@ -252,19 +251,19 @@ impl SessionManager {
 	where
 		F: Fn(&Session) -> bool + Send + Sync + 'static,
 	{
-		let mut callbacks = self.auth_callbacks.write().unwrap();
+		let mut callbacks = self.auth_callbacks.write().unwrap_or_else(|e| e.into_inner());
 		callbacks.insert(name.to_string(), Box::new(callback));
 	}
 
 	/// Get active sessions count
 	pub fn active_sessions_count(&self) -> usize {
-		let sessions = self.sessions.read().unwrap();
+		let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
 		sessions.values().filter(|s| s.is_active && !s.is_expired()).count()
 	}
 
 	/// Get sessions for a user
 	pub fn get_user_sessions(&self, user_id: &str) -> Vec<Session> {
-		let sessions = self.sessions.read().unwrap();
+		let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
 		sessions
 			.values()
 			.filter(|s| s.user_id == user_id && s.is_active && !s.is_expired())
@@ -324,7 +323,7 @@ impl SessionManager {
 		}
 
 		let mut loaded = 0;
-		let mut sessions = self.sessions.write().unwrap();
+		let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
 
 		for entry in std::fs::read_dir(session_dir)
 			.map_err(|e| CliError::Security(format!("Failed to read session directory: {}", e)))?

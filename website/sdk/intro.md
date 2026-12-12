@@ -253,49 +253,33 @@ async fn deploy_token() -> Result<(), Box<dyn std::error::Error>> {
 
 ### 🎨 **NFT Operations**
 
-#### **NFT Collection Management**
-```rust
-use neo3::prelude::*;
+#### Read NFT metadata
 
-async fn nft_operations() -> Result<(), Box<dyn std::error::Error>> {
-    let client = RpcClient::new(HttpProvider::new("https://testnet1.neo.coz.io:443")?);
-    let creator = Account::create()?;
-    
-    // Deploy NFT collection
-    let nft_contract = NftContract::deploy(
-        "MyNFTCollection",
-        "MNC",
-        &creator,
-        &client,
-    ).await?;
-    
-    // Mint NFT with metadata
-    let metadata = NftMetadata {
-        name: "Awesome NFT #1".to_string(),
-        description: "This is an awesome NFT".to_string(),
-        image: "ipfs://QmYourImageHash".to_string(),
-        attributes: vec![
-            NftAttribute {
-                trait_type: "Color".to_string(),
-                value: "Blue".to_string(),
-            },
-            NftAttribute {
-                trait_type: "Rarity".to_string(),
-                value: "Legendary".to_string(),
-            },
-        ],
-    };
-    
-    let owner = "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc".parse()?;
-    nft_contract.mint(&owner, "1", metadata).await?;
-    
-    // Transfer NFT
-    let new_owner = "NX8GVjjjhyZNhMhmdBbg1KrP3tJ5cAqd2c".parse()?;
-    nft_contract.transfer(&owner, &new_owner, "1").await?;
-    
+Pass an existing contract hash and the original token ID bytes to the RPC
+client. For text IDs such as `neow3j.neo`, use `b"neow3j.neo"`.
+
+```rust,no_run
+use neo3::{neo_clients::{HttpProvider, RpcClient}, prelude::*};
+
+async fn nft_operations(
+    client: &RpcClient<HttpProvider>,
+    contract: H160,
+    id: &[u8],
+) -> Result<(), ProviderError> {
+    let metadata = client.get_nep11_properties_bytes(contract, id).await?;
+    if let Some(name) = metadata.name() {
+        println!("{name}");
+    }
+    if let Some(uri) = metadata.image() {
+        println!("{uri}");
+    }
     Ok(())
 }
 ```
+
+`metadata.fields` preserves explicit nulls. To inspect the contract's raw
+VM values, use `NftContract::new(&contract, Some(client))` and call
+`properties(id.to_vec())` on the mutable instance.
 
 ### 🔧 **Smart Contract Interaction**
 
@@ -676,7 +660,7 @@ async fn enterprise_asset_management() -> Result<(), Box<dyn std::error::Error>>
 ### **Contract Types**
 - **[SmartContract](https://docs.rs/neo3/latest/neo3/struct.SmartContract.html)**: Generic smart contract interaction
 - **[Nep17Contract](https://docs.rs/neo3/latest/neo3/struct.Nep17Contract.html)**: NEP-17 token standard
-- **[NftContract](https://docs.rs/neo3/latest/neo3/struct.NftContract.html)**: NFT collection management
+- **[NftContract](https://docs.rs/neo3/latest/neo3/neo_contract/struct.NftContract.html)**: NFT collection management
 - **[NameService](https://docs.rs/neo3/latest/neo3/struct.NameService.html)**: Neo Name Service integration
 
 ### **Utility Types**

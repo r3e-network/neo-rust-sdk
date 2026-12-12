@@ -1,4 +1,4 @@
-//! Neo X bridge helpers
+#![doc = include_str!("../../../docs/neo-x/bridge.md")]
 
 pub mod bridge_contract;
 pub mod evm_bridge;

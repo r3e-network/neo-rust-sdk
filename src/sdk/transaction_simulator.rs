@@ -1,29 +1,21 @@
-//! Transaction simulation: the execution result, the fees, the state effects and
-//! the diagnostic trace of a script, as measured by the node before anything is
-//! signed or sent.
+//! Simulate a script before signing or sending a transaction.
 //!
-//! Every number in a [`SimulationResult`] is an answer from the node:
+//! - **Execution.** `invokescript` returns the VM state, exception, stack,
+//!   notifications and consumed GAS. The system fee equals the consumed GAS.
+//! - **Network fee.** On `HALT` without an exception, the simulator calls
+//!   `calculatenetworkfee` with one witness per signer. A warning names
+//!   signers priced using a standard witness size. A different verification
+//!   script can change the quoted fee.
+//! - **State changes.** The preview combines storage diagnostics, NEP-17
+//!   `Transfer` events and `ContractManagement` notifications. Missing
+//!   diagnostics produce a warning.
+//! - **Fee coverage.** The simulator checks the first signer's GAS balance
+//!   against the total fee. A low balance and an unavailable balance produce
+//!   distinct warnings. A successful VM result alone does not verify coverage.
 //!
-//! - **Execution and system fee.** One `invokescript` call with diagnostics
-//!   enabled runs the script against the current state. The VM state, the
-//!   exception, the notifications and the gas it consumed are the node's answers,
-//!   and the system fee the transaction must carry is that exact gas amount.
-//! - **Network fee.** The unsigned transaction for the script, carrying one
-//!   witness per signer, is priced by the node's `calculatenetworkfee`. This is
-//!   the same call [`TransactionBuilder`](crate::neo_builder::TransactionBuilder)
-//!   makes before signing, so the figure is the one the real transaction pays.
-//!   A script that faults produces a transaction that cannot be sent, so its
-//!   network fee and total fee are `None`.
-//! - **State changes.** Storage entries come from the invocation diagnostics,
-//!   balance deltas from NEP-17 `Transfer` notifications and contract
-//!   deployments and updates from `ContractManagement` notifications.
-//! - **Fee coverage.** The GAS balance of every signer is read from the node. A
-//!   transaction is payable when at least one signer's balance covers the fee,
-//!   which is the rule the chain applies when it verifies a transaction.
-//!
-//! Nothing is derived from constants. When a fact cannot be measured (the node
-//! omits diagnostics, a balance lookup fails) the result says so in a warning
-//! instead of filling in a value.
+//! Results are cached for 60 seconds by default. Use
+//! [`TransactionSimulatorBuilder::cache_duration`] with [`Duration::ZERO`]
+//! to fetch fresh results for each simulation.
 //!
 //! ## Example
 //!
@@ -49,7 +41,7 @@
 //!
 //! println!("VM state: {:?}", result.vm_state);
 //! if let Some(total_fee) = result.total_fee {
-//!     println!("Fee: {} GAS", total_fee as f64 / 100_000_000.0);
+//!     println!("Total fee in GAS base units: {total_fee}");
 //! }
 //! for warning in &result.warnings {
 //!     println!("{:?}: {}", warning.level, warning.message);
@@ -62,34 +54,33 @@ use std::{
 	collections::HashMap,
 	fmt,
 	sync::Arc,
-	time::{Duration, SystemTime},
+	time::{Duration, Instant},
 };
 
 use base64::Engine as _;
-use neo3_vm::VmState;
 use num_bigint::BigInt;
-use num_traits::{Signed, Zero};
+use num_traits::Signed;
+#[cfg(test)]
+use num_traits::Zero;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
 use crate::constants::native_contracts::CONTRACT_MANAGEMENT;
 use crate::neo_builder::{
-	GAS_TOKEN_HASH, ScriptBuilder, ScriptBuilderExt, Signer, Transaction, fee_estimate_witness,
-	script_hash_from_uint160,
+	PricedWitness, ScriptBuilder, ScriptBuilderExt, Signer, Transaction, TransactionBuilder,
+	fee_estimate_witness, script_hash_from_uint160,
 };
-use crate::neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient};
-use crate::neo_crypto::utils::ToHexString;
+use crate::neo_clients::{APITrait, JsonRpcProvider, RpcClient};
+use crate::neo_contract::{decode_token_integer, decode_token_symbol};
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 use crate::neo_types::{
-	ContractParameter, ContractParameterExt, Diagnostics, InvocationResult, Notification,
-	ScriptHash, ScriptHashExtension, StackItem, StackValueExt,
+	ContractParameter, Diagnostics, InvocationResult, Notification, ScriptHash,
+	ScriptHashExtension, StackItem, StackValueExt,
 };
 use crate::sdk::DecimalAmount;
 
 /// Decimal places of the GAS token; `gasconsumed` strings are quoted in GAS.
 const GAS_DECIMALS: u8 = 8;
-/// Name of the NEP-17 balance method.
-const BALANCE_OF_METHOD: &str = "balanceOf";
 /// Maximum number of simulation results kept in the in-memory cache.
 const SIMULATION_CACHE_MAX_ENTRIES: usize = 256;
 /// Lifetime of a cached simulation result.
@@ -121,7 +112,7 @@ static ZERO_ADDRESS: Lazy<String> = Lazy::new(|| ScriptHash::zero().to_address()
 /// transaction would pay and the state it would change.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimulationResult {
-	/// Whether the script executed to `HALT`
+	/// Whether the script reached `HALT` without an exception
 	pub success: bool,
 	/// VM state after execution
 	pub vm_state: neo3_vm::VmState,
@@ -131,21 +122,38 @@ pub struct SimulationResult {
 	pub gas_consumed: u64,
 	/// System fee the transaction must carry: exactly the gas consumed
 	pub system_fee: u64,
-	/// Network fee quoted by the node for the unsigned transaction; `None` when
-	/// the script faulted, because such a transaction cannot be sent
+	/// Network fee in GAS base units, available only for a successful invocation
 	pub network_fee: Option<u64>,
 	/// `system_fee + network_fee`; `None` when the script faulted
 	pub total_fee: Option<u64>,
 	/// State changes the execution would cause
 	pub state_changes: StateChanges,
 	/// Notifications the execution raised
+	#[serde(deserialize_with = "deserialize_notifications")]
 	pub notifications: Vec<Notification>,
 	/// Values the script left on the evaluation stack
+	#[serde(deserialize_with = "deserialize_return_values")]
 	pub return_values: Vec<StackItem>,
 	/// Warnings about the transaction
 	pub warnings: Vec<SimulationWarning>,
 	/// Optimization suggestions
 	pub suggestions: Vec<OptimizationSuggestion>,
+}
+
+// Reports use the same wire types as the invocation that produced them.
+// Avoid converting event integers through the upstream JSON number type.
+fn deserialize_notifications<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<Vec<Notification>, D::Error> {
+	let events = Vec::<crate::neo_types::WireNotification>::deserialize(deserializer)?;
+	Ok(events.into_iter().map(Into::into).collect())
+}
+
+fn deserialize_return_values<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<Vec<StackItem>, D::Error> {
+	let items = Vec::<crate::neo_types::WireStackItem>::deserialize(deserializer)?;
+	Ok(items.into_iter().map(|item| item.0).collect())
 }
 
 /// State changes preview
@@ -261,9 +269,8 @@ pub enum OptimizationType {
 /// so a repeated simulation of the same script and signers costs no RPC calls.
 pub struct TransactionSimulator<P: JsonRpcProvider + 'static> {
 	client: Arc<RpcClient<P>>,
-	cache: HashMap<String, CachedSimulation>,
+	cache: HashMap<[u8; 32], CachedSimulation>,
 	cache_ttl: Duration,
-	symbol_cache: HashMap<ScriptHash, String>,
 	optimization_rules: Vec<OptimizationRule>,
 	/// Safety margin a [`GasEstimate`] reports on top of the exact system fee.
 	safety_margin_percent: u8,
@@ -287,13 +294,16 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 			client,
 			cache: HashMap::new(),
 			cache_ttl: DEFAULT_CACHE_TTL,
-			symbol_cache: HashMap::new(),
 			optimization_rules: Self::default_optimization_rules(),
 			safety_margin_percent: DEFAULT_SAFETY_MARGIN_PERCENT,
 		}
 	}
 
-	/// Simulate a transaction before submission
+	/// Simulate a transaction before submission.
+	///
+	/// The client checks an explicit network pin before invoking the script.
+	/// On successful execution, the fee request includes the simulated system
+	/// fee and an expiry based on the node's version and block count.
 	///
 	/// # Arguments
 	///
@@ -324,17 +334,30 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 			));
 		}
 
-		// Check cache first; the key must cover signers because fees and
-		// verification costs depend on their scopes and count.
-		let cache_key = Self::calculate_cache_key(script, &signers);
+		if script.len() > crate::config::NeoConstants::MAX_TRANSACTION_SCRIPT_SIZE as usize {
+			return Err(invalid_simulation(
+				"The simulation script exceeds the N3 transaction script size limit",
+			));
+		}
+		Signer::validate_list(&signers)
+			.map_err(|err| NeoError::transaction("Invalid simulation signers", err))?;
+
+		// A faulty execution can still be inspected when a witness cannot
+		// be priced. Skip caching in that case and let the normal fee path
+		// report the error only if execution succeeds.
+		let Some((cache_key, witnesses)) = (!self.cache_ttl.is_zero())
+			.then(|| Self::prepare_cache_entry(script, &signers))
+			.flatten()
+		else {
+			return self.perform_simulation(script, &signers, None).await;
+		};
 		if let Some(cached) = self.cache.get(&cache_key)
 			&& cached.is_valid()
 		{
 			return Ok(cached.result.clone());
 		}
 
-		// Perform simulation
-		let result = self.perform_simulation(script, &signers).await?;
+		let result = self.perform_simulation(script, &signers, Some(witnesses)).await?;
 
 		// Drop expired entries before growing the cache further.
 		self.cache.retain(|_, cached| cached.is_valid());
@@ -343,7 +366,7 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 				.cache
 				.iter()
 				.min_by_key(|(_, cached)| cached.timestamp)
-				.map(|(key, _)| key.clone())
+				.map(|(key, _)| *key)
 		{
 			self.cache.remove(&oldest);
 		}
@@ -351,7 +374,7 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 			cache_key,
 			CachedSimulation {
 				result: result.clone(),
-				timestamp: SystemTime::now(),
+				timestamp: Instant::now(),
 				ttl: self.cache_ttl,
 			},
 		);
@@ -437,16 +460,21 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		&mut self,
 		script: &[u8],
 		signers: &[Signer],
+		witnesses: Option<Vec<PricedWitness>>,
 	) -> Result<SimulationResult, NeoError> {
+		self.client
+			.verify_expected_network()
+			.await
+			.map_err(|err| network_error("verify the simulation network", err))?;
 		// Run the script with diagnostics enabled: one round trip returns the
 		// VM result, the notifications and the storage trace.
 		let invocation = self
 			.client
-			.invoke_script_diagnostics(hex::encode(script), signers.to_vec())
+			.invoke_script_diagnostics_bytes(script, signers)
 			.await
 			.map_err(|err| network_error("invoke the script for simulation", err))?;
 
-		let success = invocation.state == VmState::Halt;
+		let success = !invocation.has_state_fault();
 		let gas_consumed = parse_gas_consumed(&invocation.gas_consumed)?;
 
 		let transfers = self.parse_transfers(&invocation).await;
@@ -456,20 +484,21 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		let mut result = SimulationResult {
 			success,
 			vm_state: invocation.vm_state(),
-			exception: invocation.exception.clone(),
+			exception: invocation.result.exception,
 			gas_consumed,
 			system_fee: gas_consumed,
 			network_fee: None,
 			total_fee: None,
 			state_changes,
-			notifications: invocation.notifications.clone(),
-			return_values: invocation.stack.clone(),
+			notifications: invocation.result.notifications,
+			return_values: invocation.result.stack,
 			warnings,
 			suggestions: Vec::new(),
 		};
 
 		if success {
-			let (network_fee, standard_size_signers) = self.network_fee(script, signers).await?;
+			let (network_fee, standard_size_signers) =
+				self.network_fee(script, signers, witnesses, gas_consumed).await?;
 			if !standard_size_signers.is_empty() {
 				let listed = standard_size_signers
 					.iter()
@@ -488,9 +517,12 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 					),
 				});
 			}
-			let total_fee = gas_consumed.checked_add(network_fee).ok_or_else(|| {
-				invalid_simulation("The transaction fee overflows a 64-bit integer")
-			})?;
+			let total_fee = gas_consumed
+				.checked_add(network_fee)
+				.filter(|&sum| sum <= i64::MAX as u64)
+				.ok_or_else(|| {
+					invalid_simulation("The total fee exceeds the N3 signed 64-bit limit")
+				})?;
 			result.network_fee = Some(network_fee);
 			result.total_fee = Some(total_fee);
 			self.check_fee_coverage(signers, total_fee, &mut result.warnings).await;
@@ -501,7 +533,7 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 				level: WarningLevel::Error,
 				message: format!(
 					"Transaction simulation failed: {}",
-					invocation
+					result
 						.exception
 						.as_deref()
 						.unwrap_or("the node reported a fault without an exception")
@@ -544,15 +576,18 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		&self,
 		script: &[u8],
 		signers: &[Signer],
+		witnesses: Option<Vec<PricedWitness>>,
+		system_fee: u64,
 	) -> Result<(u64, Vec<ScriptHash>), NeoError> {
-		let block_count = self
-			.client
-			.get_block_count()
-			.await
-			.map_err(|err| network_error("read the block count for the fee estimate", err))?;
-		let valid_until_block = block_count
-			.saturating_add(self.client.max_valid_until_block_increment())
-			.saturating_sub(1);
+		let sys_fee = i64::try_from(system_fee)
+			.map_err(|_| invalid_simulation("The system fee exceeds the N3 signed 64-bit limit"))?;
+		let valid_until_block =
+			self.client.get_max_valid_until_block().await.map_err(|err| match err {
+				crate::neo_builder::TransactionError::ProviderError(error) => {
+					network_error("read the node's validity window", error)
+				},
+				other => NeoError::transaction("Invalid transaction validity window", other),
+			})?;
 
 		let mut transaction = Transaction {
 			network: Some(self.client.as_ref()),
@@ -560,27 +595,33 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 			nonce: rand::random::<u32>(),
 			valid_until_block,
 			size: 0,
-			sys_fee: 0,
+			sys_fee,
 			net_fee: 0,
 			signers: signers.to_vec(),
 			attributes: Vec::new(),
 			script: script.to_vec(),
 			witnesses: Vec::new(),
-			block_count_when_sent: None,
+			submission: None,
 		};
 		let mut standard_size_signers = Vec::new();
-		for signer in signers {
-			let witness = fee_estimate_witness(signer)?;
+		let witnesses = match witnesses {
+			Some(ready) => ready,
+			None => signers.iter().map(fee_estimate_witness).collect::<Result<_, _>>()?,
+		};
+		for (signer, witness) in signers.iter().zip(witnesses) {
 			if !witness.is_actual() {
 				standard_size_signers.push(*signer.get_signer_hash());
 			}
-			transaction.add_witness(witness.into_witness());
+			transaction.witnesses.push(witness.into_witness());
 		}
 
-		let transaction_hex = transaction.try_to_array().map_err(NeoError::from)?.to_hex_string();
+		let bytes = transaction.try_to_array().map_err(NeoError::from)?;
+		if bytes.len() > crate::config::NeoConstants::MAX_TRANSACTION_SIZE as usize {
+			return Err(invalid_simulation("The simulated transaction exceeds the N3 size limit"));
+		}
 		let fee = self
 			.client
-			.calculate_network_fee(transaction_hex)
+			.calculate_network_fee_bytes(&bytes)
 			.await
 			.map_err(|err| network_error("get the network fee for the fee estimate", err))?;
 
@@ -593,65 +634,58 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		Ok((network_fee, standard_size_signers))
 	}
 
-	/// Warn when no signer can pay `total_fee`, following the chain's rule that
-	/// the first signer whose GAS balance covers the fee pays it.
+	/// Warn when the fee payer (`signers.first()`) cannot pay `total_fee`.
 	async fn check_fee_coverage(
 		&self,
 		signers: &[Signer],
 		total_fee: u64,
 		warnings: &mut Vec<SimulationWarning>,
 	) {
+		let Some(fee_payer) = signers.first() else {
+			warnings.push(SimulationWarning {
+				level: WarningLevel::Warning,
+				message: format!(
+					"No fee-paying signer configured to pay the fee of {} GAS",
+					gas_string(total_fee)
+				),
+				suggestion: Some("Add a sender signer funded with GAS before sending".to_string()),
+			});
+			return;
+		};
+
 		let required = BigInt::from(total_fee);
-		let mut largest_balance = BigInt::zero();
-		let mut lookup_failures = Vec::new();
-
-		for signer in signers {
-			match self.gas_balance(signer.get_signer_hash()).await {
-				Ok(balance) if balance >= required => return,
-				Ok(balance) => largest_balance = largest_balance.max(balance),
-				Err(err) => lookup_failures.push(format!("{}: {}", signer.get_signer_hash(), err)),
-			}
+		match TransactionBuilder::fee_payer_balance(&self.client, fee_payer.get_signer_hash()).await
+		{
+			Ok(balance) if balance >= required => {},
+			Ok(balance) => {
+				warnings.push(SimulationWarning {
+					level: WarningLevel::Warning,
+					message: format!(
+						"Fee payer ({}) has {} GAS, below the required {} GAS",
+						fee_payer.get_signer_hash(),
+						balance_string(&balance),
+						gas_string(total_fee)
+					),
+					suggestion: Some(
+						"Fund the first signer (fee payer) with GAS before sending".to_string(),
+					),
+				});
+			},
+			Err(err) => {
+				warnings.push(SimulationWarning {
+					level: WarningLevel::Warning,
+					message: format!(
+						"The node did not report the GAS balance of fee payer {}, so the fee of {} GAS could not be verified to be covered ({})",
+						fee_payer.get_signer_hash(),
+						gas_string(total_fee),
+						err
+					),
+					suggestion: Some(
+						"Retry the simulation once the node answers balanceOf again".to_string(),
+					),
+				});
+			},
 		}
-
-		if lookup_failures.is_empty() {
-			warnings.push(SimulationWarning {
-				level: WarningLevel::Warning,
-				message: format!(
-					"No signer can pay the fee of {} GAS; the largest signer balance is {} GAS",
-					gas_string(total_fee),
-					balance_string(&largest_balance)
-				),
-				suggestion: Some("Fund one of the signers with GAS before sending".to_string()),
-			});
-		} else {
-			warnings.push(SimulationWarning {
-				level: WarningLevel::Warning,
-				message: format!(
-					"The node did not report the GAS balance of every signer, so the fee of {} GAS could not be verified to be covered ({})",
-					gas_string(total_fee),
-					lookup_failures.join("; ")
-				),
-				suggestion: Some("Retry the simulation once the node answers balanceOf again".to_string()),
-			});
-		}
-	}
-
-	/// GAS balance of `account`, in base units, read from the token contract.
-	async fn gas_balance(&self, account: &ScriptHash) -> Result<BigInt, ProviderError> {
-		let result = self
-			.client
-			.invoke_function(
-				&GAS_TOKEN_HASH,
-				BALANCE_OF_METHOD.to_string(),
-				vec![ContractParameter::h160(account)],
-				None,
-			)
-			.await?;
-		result.stack.first().and_then(|item| item.to_bigint()).ok_or_else(|| {
-			ProviderError::ParseError(
-				"The GAS balanceOf response does not carry an integer".to_string(),
-			)
-		})
 	}
 
 	/// NEP-17 `Transfer` notifications of the invocation as transfer records.
@@ -662,11 +696,16 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 	/// are skipped.
 	async fn parse_transfers(&mut self, result: &InvocationResult) -> Vec<TokenTransfer> {
 		let mut transfers = Vec::new();
+		// Remember unavailable symbols only for this invocation. Repeated
+		// transfers share one lookup and a later simulation can retry.
+		let mut symbols = HashMap::new();
 		for notification in &result.notifications {
 			if notification.event_name != "Transfer" {
 				continue;
 			}
-			if let Some(transfer) = self.parse_transfer_notification(notification).await {
+			if let Some(transfer) =
+				self.parse_transfer_notification(notification, &mut symbols).await
+			{
 				transfers.push(transfer);
 			}
 		}
@@ -677,33 +716,37 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 	async fn parse_transfer_notification(
 		&mut self,
 		notification: &Notification,
+		symbols: &mut HashMap<ScriptHash, String>,
 	) -> Option<TokenTransfer> {
 		let state = notification.state.as_array_ref()?;
 		let [from_item, to_item, amount_item] = state else {
 			return None;
 		};
 
-		// From/to are script hashes; resolve the token symbol via the cache
-		// so a multi-transfer script costs at most one `symbol()` RPC per token.
-		let from = from_item.as_address()?.to_string();
-		let to = to_item.as_address()?.to_string();
-		let amount = amount_item.to_bigint()?.to_string();
+		// From/to are script hashes (or Null on mint/burn); resolve the token symbol via
+		// the cache so a multi-transfer script costs at most one `symbol()` RPC per token.
+		let parse_participant = |item: &StackItem| -> Option<String> {
+			if matches!(item, StackItem::Null) {
+				Some(String::new())
+			} else {
+				Some(item.as_address()?.to_string())
+			}
+		};
+		let from = parse_participant(from_item)?;
+		let to = parse_participant(to_item)?;
+		let amount =
+			decode_token_integer::<BigInt>(amount_item, "Transfer amount").ok()?.to_string();
 
 		// The node models the emitting contract as its canonical `UInt160`.
 		let contract = script_hash_from_uint160(&notification.contract);
 
-		let token_symbol = if let Some(symbol) = self.symbol_cache.get(&contract) {
-			symbol.clone()
-		} else {
-			match self.get_token_symbol(&contract).await {
-				Ok(symbol) => {
-					self.symbol_cache.insert(contract, symbol.clone());
-					symbol
-				},
-				// Do not cache the fallback: a transient RPC failure should not
-				// pin a hex string as the token's symbol for the simulator's lifetime.
-				Err(_) => contract.to_hex(),
-			}
+		let token_symbol = match symbols.entry(contract) {
+			std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+			std::collections::hash_map::Entry::Vacant(entry) => {
+				let symbol =
+					self.get_token_symbol(&contract).await.unwrap_or_else(|_| contract.to_hex());
+				entry.insert(symbol).clone()
+			},
 		};
 
 		Some(TokenTransfer { token: contract, symbol: token_symbol, from, to, amount })
@@ -725,28 +768,28 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		result: &InvocationResult,
 		contract: &ScriptHash,
 	) -> Result<String, NeoError> {
-		let contract_hash = Some(contract.to_hex_big_endian());
-		let item = result.stack.first().ok_or_else(|| NeoError::Contract {
-			message: "Token symbol response stack is empty".to_string(),
-			contract: contract_hash.clone(),
+		let invalid = |detail: &str| NeoError::Contract {
+			message: format!("Invalid token symbol response: {detail}"),
+			contract: Some(contract.to_hex_big_endian()),
 			method: Some("symbol".to_string()),
 			source: None,
 			recovery: ErrorRecovery::new().suggest("Inspect the raw contract response"),
-		})?;
-
-		item.as_string().ok_or_else(|| NeoError::Contract {
-			message: "Token symbol response is not a string-compatible stack item".to_string(),
-			contract: contract_hash,
-			method: Some("symbol".to_string()),
-			source: None,
-			recovery: ErrorRecovery::new().suggest("Inspect the raw contract response"),
-		})
+		};
+		if result.has_state_fault() {
+			return Err(invalid("the invocation failed"));
+		}
+		let [item] = result.stack.as_slice() else {
+			return Err(invalid("expected one stack item"));
+		};
+		decode_token_symbol(item)
+			.map(str::to_owned)
+			.map_err(|err| invalid(&err.to_string()))
 	}
 
 	/// The safety margin over a base fee: `percent` of `base_fee`, rounded up so
 	/// the margin never undercuts the configured percentage.
 	fn margin(base_fee: u64, percent: u8) -> u64 {
-		base_fee.saturating_mul(u64::from(percent)).div_ceil(100)
+		super::fee::fee_margin(base_fee, percent)
 	}
 
 	/// Apply optimization rules
@@ -754,16 +797,33 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulator<P> {
 		self.optimization_rules.iter().filter_map(|rule| rule.check(result)).collect()
 	}
 
-	/// Calculate the simulation cache key
-	///
-	/// Covers both the script and the signers: fees depend on signer count and
-	/// scopes, so cached results must never be shared across signer sets.
-	fn calculate_cache_key(script: &[u8], signers: &[Signer]) -> String {
+	/// Hash the script, ordered signer payloads and the witnesses used for
+	/// pricing. Account labels and other local wallet metadata have no effect.
+	/// Reuse the prepared witnesses on a cache miss.
+	fn prepare_cache_entry(
+		script: &[u8],
+		signers: &[Signer],
+	) -> Option<([u8; 32], Vec<PricedWitness>)> {
 		use sha2::{Digest, Sha256};
 		let mut hasher = Sha256::new();
-		hasher.update(script);
-		hasher.update(format!("{signers:?}").as_bytes());
-		hex::encode(hasher.finalize())
+		let mut witnesses = Vec::with_capacity(signers.len());
+		let mut append = |bytes: &[u8]| {
+			hasher.update(bytes.len().to_le_bytes());
+			hasher.update(bytes);
+		};
+		append(script);
+		for signer in signers {
+			let rpc_signer = signer.try_to_transaction_signer().ok()?;
+			append(&rpc_signer.try_to_array().ok()?);
+			append(signer.get_signer_hash().as_bytes());
+			let priced = fee_estimate_witness(signer).ok()?;
+			append(&[u8::from(priced.is_actual())]);
+			let (PricedWitness::Actual(witness) | PricedWitness::StandardSize(witness)) = &priced;
+			append(witness.invocation_script());
+			append(witness.verification_script());
+			witnesses.push(priced);
+		}
+		Some((hasher.finalize().into(), witnesses))
 	}
 
 	/// Default optimization rules
@@ -855,14 +915,14 @@ fn balance_deltas(transfers: &[TokenTransfer]) -> HashMap<String, HashMap<Script
 		let Ok(amount) = transfer.amount.parse::<BigInt>() else {
 			continue;
 		};
-		if transfer.from != *ZERO_ADDRESS {
+		if !transfer.from.is_empty() && transfer.from != *ZERO_ADDRESS {
 			*balances
 				.entry(transfer.from.clone())
 				.or_default()
 				.entry(transfer.token)
 				.or_default() -= &amount;
 		}
-		if transfer.to != *ZERO_ADDRESS {
+		if !transfer.to.is_empty() && transfer.to != *ZERO_ADDRESS {
 			*balances
 				.entry(transfer.to.clone())
 				.or_default()
@@ -892,10 +952,12 @@ fn contract_lifecycle(
 		if script_hash_from_uint160(&notification.contract) != *CONTRACT_MANAGEMENT_HASH {
 			continue;
 		}
-		let Some(hash) = notification.state.get(0).and_then(|item| {
-			let bytes = item.as_bytes()?;
-			(bytes.len() == 20).then(|| script_hash_from_wire(bytes))
-		}) else {
+		let Some(hash) = notification
+			.state
+			.as_array_ref()
+			.and_then(|items| items.first())
+			.and_then(StackValueExt::as_hash160)
+		else {
 			continue;
 		};
 		match notification.event_name.as_str() {
@@ -905,15 +967,6 @@ fn contract_lifecycle(
 		}
 	}
 	(deployments, updates)
-}
-
-/// Convert the 20 little-endian bytes a notification carries for a script hash
-/// into the SDK's `ScriptHash`.
-fn script_hash_from_wire(bytes: &[u8]) -> ScriptHash {
-	let mut big_endian = bytes.to_vec();
-	big_endian.reverse();
-	// The caller checked the length.
-	ScriptHash::from_slice(&big_endian)
 }
 
 /// Format a GAS amount in base units as a decimal GAS string.
@@ -957,14 +1010,8 @@ fn parse_gas_consumed(gas_consumed: &str) -> Result<u64, NeoError> {
 }
 
 /// An RPC failure while simulating.
-fn network_error(action: &str, err: impl fmt::Display) -> NeoError {
-	NeoError::Network {
-		message: format!("Failed to {action}: {err}"),
-		source: None,
-		recovery: ErrorRecovery::new()
-			.suggest("Check that the RPC node is reachable and synchronized")
-			.suggest("Retry the simulation"),
-	}
+fn network_error(action: &str, err: crate::neo_clients::ProviderError) -> NeoError {
+	NeoError::provider(&format!("Failed to {action}"), err)
 }
 
 /// Optimization rule
@@ -1031,13 +1078,13 @@ impl OptimizationRule {
 /// Cached simulation result
 struct CachedSimulation {
 	result: SimulationResult,
-	timestamp: SystemTime,
+	timestamp: Instant,
 	ttl: Duration,
 }
 
 impl CachedSimulation {
 	fn is_valid(&self) -> bool {
-		self.timestamp.elapsed().map(|d| d < self.ttl).unwrap_or(false)
+		self.timestamp.elapsed() < self.ttl
 	}
 }
 
@@ -1096,7 +1143,7 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulatorBuilder<P> {
 		self
 	}
 
-	/// Set cache duration
+	/// Set the lifetime of a simulation result. A zero duration disables caching.
 	#[must_use]
 	pub fn cache_duration(mut self, duration: Duration) -> Self {
 		self.cache_duration = duration;
@@ -1149,10 +1196,10 @@ impl<P: JsonRpcProvider + 'static> TransactionSimulatorBuilder<P> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::neo_builder::{AccountSigner, TransactionSigner, WitnessScope};
+	use crate::neo_builder::{AccountSigner, GAS_TOKEN_HASH, TransactionSigner, WitnessScope};
 	use crate::neo_clients::{HttpProvider, MockClient, MockProvider, RpcClient};
 	use crate::neo_protocol::{Account, AccountTrait};
-	use crate::neo_types::InvokedContract;
+	use crate::neo_types::{ContractParameterExt, InvokedContract};
 	use neo3_primitives::UInt160;
 	use serde_json::{Value, json};
 	use tokio::sync::Mutex;
@@ -1219,7 +1266,7 @@ mod tests {
 		})
 	}
 
-	/// A mock node answering `invokescript` and `getblockcount`/`calculatenetworkfee`.
+	/// A mock node answering script, network, block count and fee queries.
 	/// `invokefunction` is answered only when a result is given.
 	async fn mock_node(
 		invokescript: Value,
@@ -1228,6 +1275,8 @@ mod tests {
 		let mock = Arc::new(Mutex::new(MockClient::new().await));
 		let mut node = mock.lock().await;
 		node.mock_response_ignore_param("invokescript", invokescript).await;
+		node.mock_response_ignore_param("getversion", crate::neo_clients::node_version_json())
+			.await;
 		node.mock_response_with_file_ignore_param("getblockcount", "getblockcount_1000.json")
 			.await;
 		node.mock_response_with_file_ignore_param(
@@ -1293,7 +1342,90 @@ mod tests {
 		}
 	}
 
+	#[tokio::test]
+	async fn simulation_rejects_duplicate_signers_and_oversized_scripts_locally() {
+		let mut simulator = offline_simulator();
+		let first = signer();
+		let error = simulator
+			.simulate_transaction(&[0x40], vec![first.clone(), first])
+			.await
+			.unwrap_err();
+		assert!(matches!(error, NeoError::Transaction { .. }), "{error}");
+		let oversized =
+			vec![0; crate::config::NeoConstants::MAX_TRANSACTION_SCRIPT_SIZE as usize + 1];
+		let error = simulator.simulate_transaction(&oversized, vec![signer()]).await.unwrap_err();
+		assert!(matches!(error, NeoError::Transaction { .. }), "{error}");
+	}
+
 	// ---- A successful simulation reports the node's numbers -----------------
+
+	#[tokio::test]
+	async fn simulation_rejects_empty_chains_and_overflowing_expiry_before_pricing() {
+		for count in [0, u32::MAX] {
+			let mock = Arc::new(Mutex::new(MockClient::new().await));
+			mock.lock()
+				.await
+				.mock_response_ignore_param("getversion", crate::neo_clients::node_version_json())
+				.await
+				.mock_response_ignore_param("getblockcount", json!(count))
+				.await;
+			let simulator = simulator(&mock);
+			let error = simulator.network_fee(&[1], &[signer()], None, 0).await.unwrap_err();
+			assert!(error.to_string().contains("validity window"), "{error}");
+		}
+	}
+
+	#[tokio::test]
+	async fn simulation_checks_network_before_evaluating_even_a_faulted_script() {
+		let provider = MockProvider::new();
+		provider.push_result("getversion", crate::neo_clients::node_version_json());
+		provider.push_result(
+			"invokescript",
+			json!({"state":"FAULT","exception":"boom","gasconsumed":"3","stack":[]}),
+		);
+		let client = RpcClient::new(provider.clone()).with_expected_network_magic(42);
+		let mut simulator = TransactionSimulator::new(Arc::new(client));
+		let result = simulator.simulate_transaction(&[0x40], vec![signer()]).await;
+		let methods: Vec<_> = provider.take_requests().into_iter().map(|r| r.0).collect();
+		assert_eq!(methods, ["getversion"]);
+		let err = result.unwrap_err();
+		assert!(err.to_string().contains("node reported 0"), "{err}");
+		assert!(!err.is_retryable());
+	}
+
+	#[tokio::test]
+	async fn simulation_quotes_the_actual_system_fee_and_node_expiry() {
+		let provider = MockProvider::new();
+		let mut version = crate::neo_clients::node_version_json();
+		version["protocol"]["maxvaliduntilblockincrement"] = json!(12);
+		provider.push_result("getversion", version);
+		provider.push_result("getblockcount", json!(100));
+		provider
+			.push_result("invokescript", json!({"state":"HALT","gasconsumed":"3100","stack":[]}));
+		provider.push_result("calculatenetworkfee", json!({"networkfee":"12"}));
+		provider.push_result("invokefunction", integer_result("200000"));
+		let mut simulator = TransactionSimulator::new(Arc::new(RpcClient::new(provider.clone())));
+		let result = simulator.simulate_transaction(&[0x40], vec![signer()]).await.unwrap();
+		let calls = provider.take_requests();
+		let params = &calls.iter().find(|r| r.0 == "calculatenetworkfee").unwrap().1;
+		let bytes = base64::engine::general_purpose::STANDARD
+			.decode(params[0].as_str().unwrap())
+			.unwrap();
+		let tx = Transaction::<MockProvider>::from_bytes(&bytes).unwrap();
+		assert_eq!((tx.sys_fee, tx.net_fee, tx.valid_until_block), (3100, 0, 111));
+		assert_eq!(result.total_fee, Some(3112));
+		assert_eq!(calls.iter().filter(|r| r.0 == "getversion").count(), 1);
+	}
+
+	#[tokio::test]
+	async fn simulation_rejects_a_combined_fee_that_cannot_be_signed() {
+		let mock =
+			mock_node(json!({"state":"HALT","gasconsumed":i64::MAX.to_string(),"stack":[]}), None)
+				.await;
+		let mut simulator = simulator(&mock);
+		let result = simulator.simulate_transaction(&[0x40], vec![signer()]).await;
+		assert!(result.unwrap_err().to_string().contains("total fee"));
+	}
 
 	#[tokio::test]
 	async fn simulation_reports_the_node_fees_and_state_changes() {
@@ -1414,17 +1546,46 @@ mod tests {
 	// ---- Warnings ----------------------------------------------------------
 
 	#[tokio::test]
-	async fn a_fee_no_signer_can_pay_is_reported() {
+	async fn fee_coverage_only_queries_the_first_signer() {
+		let provider = MockProvider::new();
+		let simulator = TransactionSimulator::new(Arc::new(RpcClient::new(provider.clone())));
+		provider.push_result("invokefunction", integer_result("1"));
+		let signers = [signer(), signer()];
+		let mut warnings = Vec::new();
+		simulator.check_fee_coverage(&signers, 100, &mut warnings).await;
+		let requests = provider.take_requests();
+		assert_eq!(requests.len(), 1);
+		assert_eq!(requests[0].0, "invokefunction");
+		assert_eq!(
+			requests[0].1,
+			json!([
+				GAS_TOKEN_HASH.to_hex(),
+				"balanceOf",
+				[ContractParameter::h160(signers[0].get_signer_hash())],
+				[]
+			])
+		);
+		assert_eq!(warnings.len(), 1);
+		assert!(warnings[0].message.contains("below the required"));
+	}
+
+	#[tokio::test]
+	async fn an_insufficient_fee_payer_balance_is_reported() {
 		let mock =
 			mock_node(halt_invocation([1; 20], [2; 20], [3; 20]), Some(integer_result("1"))).await;
 		let mut simulator = simulator(&mock);
 
-		let result = simulator.simulate_transaction(&[1, 2, 3], vec![signer()]).await.unwrap();
+		let fee_payer = signer();
+		let result = simulator
+			.simulate_transaction(&[1, 2, 3], vec![fee_payer.clone()])
+			.await
+			.unwrap();
 
 		assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
 		assert_eq!(result.warnings[0].level, WarningLevel::Warning);
 		assert!(result.warnings[0].message.contains(&format!(
-			"No signer can pay the fee of {} GAS; the largest signer balance is 0.00000001 GAS",
+			"Fee payer ({}) has 0.00000001 GAS, below the required {} GAS",
+			fee_payer.get_signer_hash(),
 			gas_string(3_100 + MOCK_NETWORK_FEE)
 		)));
 	}
@@ -1468,6 +1629,18 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn simulation_with_a_halt_exception_does_not_quote_fees() {
+		let mut invocation = halt_invocation([1; 20], [2; 20], [3; 20]);
+		invocation["exception"] = serde_json::json!("contradictory reply");
+		let mock = mock_node(invocation, None).await;
+		let mut simulator = simulator(&mock);
+		let result = simulator.simulate_transaction(&[1, 2, 3], vec![signer()]).await.unwrap();
+		assert!(!result.success);
+		assert!(result.network_fee.is_none());
+		assert_eq!(result.exception.as_deref(), Some("contradictory reply"));
+	}
+
+	#[tokio::test]
 	async fn missing_diagnostics_are_reported_not_invented() {
 		let mut invocation = halt_invocation([1; 20], [2; 20], [3; 20]);
 		invocation.as_object_mut().unwrap().remove("diagnostics");
@@ -1504,6 +1677,15 @@ mod tests {
 	}
 
 	// ---- Gas estimates ----------------------------------------------------
+
+	#[test]
+	fn large_fee_margins_match_the_configured_percentage() {
+		assert_eq!(TransactionSimulator::<MockProvider>::margin(u64::MAX, 100), u64::MAX);
+		assert_eq!(
+			TransactionSimulator::<MockProvider>::margin(u64::MAX, 25),
+			u64::MAX.div_ceil(4)
+		);
+	}
 
 	#[tokio::test]
 	async fn estimate_gas_reports_exact_fees_and_the_configured_margin() {
@@ -1578,8 +1760,103 @@ mod tests {
 		assert!(parse_gas_consumed("gas").is_err());
 	}
 
+	#[tokio::test]
+	async fn fee_coverage_never_trusts_a_fault_or_an_ambiguous_balance() {
+		let provider = MockProvider::new();
+		let simulator = TransactionSimulator::new(Arc::new(RpcClient::new(provider.clone())));
+		let valid = integer_result("1000000000000");
+		let mut fault = valid.clone();
+		fault["state"] = json!("FAULT");
+		let mut ambiguous = valid.clone();
+		ambiguous["stack"]
+			.as_array_mut()
+			.unwrap()
+			.push(json!({"type":"Integer","value":"0"}));
+		for response in [fault, ambiguous, integer_result("-1")] {
+			provider.push_result("invokefunction", response.clone());
+			let mut warnings = Vec::new();
+			simulator.check_fee_coverage(&[signer()], 100, &mut warnings).await;
+			assert!(
+				warnings.iter().any(|w| w.message.contains("could not be verified")),
+				"{response}"
+			);
+		}
+	}
+
 	#[test]
-	fn test_extract_token_symbol_reads_first_stack_item() {
+	fn symbols_require_a_single_valid_string_from_a_successful_call() {
+		let text = StackItem::ByteString(b"GAS".to_vec());
+		let mut fault = InvocationResult::default().with_stack(vec![text.clone()]);
+		fault.exception = Some("fault".into());
+		for response in [
+			fault,
+			InvocationResult::default().with_stack(vec![text.clone(), text]),
+			InvocationResult::default().with_stack(vec![StackItem::Integer(3)]),
+			InvocationResult::default().with_stack(vec![StackItem::ByteString(vec![0xff])]),
+			InvocationResult::default().with_stack(vec![StackItem::Buffer(b"G AS".to_vec())]),
+		] {
+			assert!(
+				TransactionSimulator::<HttpProvider>::extract_token_symbol(
+					&response,
+					&ScriptHash::zero()
+				)
+				.is_err()
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn unavailable_symbols_are_queried_once_per_token_and_retried_next_time() {
+		let provider = MockProvider::new();
+		let mut simulator = TransactionSimulator::new(Arc::new(RpcClient::new(provider.clone())));
+		let mut invocation: InvocationResult =
+			serde_json::from_value(halt_invocation([1; 20], [2; 20], [3; 20])).unwrap();
+		let copy = invocation.notifications[0].clone();
+		invocation.result.notifications.push(copy);
+		let transfers = simulator.parse_transfers(&invocation).await;
+		assert_eq!(transfers.len(), 2);
+		assert_eq!(transfers[0].symbol, GAS_TOKEN_HASH.to_hex());
+		assert_eq!(provider.take_requests().len(), 1);
+		provider.push_result(
+			"invokefunction",
+			json!({"state":"HALT","gasconsumed":"1","stack":[{"type":"ByteString","value":"R0FT"}]}),
+		);
+		let transfers = simulator.parse_transfers(&invocation).await;
+		assert!(transfers.iter().all(|transfer| transfer.symbol == "GAS"));
+		assert_eq!(provider.take_requests().len(), 1);
+	}
+
+	#[tokio::test]
+	async fn invalid_transfer_amounts_do_not_invert_balance_deltas_or_request_symbols() {
+		let provider = MockProvider::new();
+		let mut simulator = TransactionSimulator::new(Arc::new(RpcClient::new(provider.clone())));
+		let mut invocation: InvocationResult =
+			serde_json::from_value(halt_invocation([1; 20], [2; 20], [3; 20])).unwrap();
+		for amount in
+			[StackItem::Integer(-1), StackItem::Boolean(true), StackItem::BigInteger(vec![1; 33])]
+		{
+			let StackItem::Array(fields) = &mut invocation.notifications[0].state else { panic!() };
+			fields[2] = amount;
+			assert!(simulator.parse_transfers(&invocation).await.is_empty());
+		}
+		assert!(provider.take_requests().is_empty());
+	}
+
+	#[tokio::test]
+	async fn zero_cache_duration_does_not_store_simulations() {
+		let mock = mock_node(
+			halt_invocation([1; 20], [2; 20], [3; 20]),
+			Some(integer_result("1000000000000")),
+		)
+		.await;
+		let mut simulator = simulator(&mock);
+		simulator.cache_ttl = Duration::ZERO;
+		simulator.simulate_transaction(&[1], vec![signer()]).await.unwrap();
+		assert!(simulator.cache.is_empty());
+	}
+
+	#[test]
+	fn test_extract_token_symbol_reads_single_stack_item() {
 		let result =
 			InvocationResult::default().with_stack(vec![StackItem::ByteString(b"GAS".to_vec())]);
 
@@ -1602,10 +1879,32 @@ mod tests {
 		.unwrap_err();
 		match err {
 			NeoError::Contract { message, .. } => {
-				assert!(message.contains("not a string-compatible"));
+				assert!(message.contains("symbol must return text"));
 			},
 			other => panic!("expected contract error, got {other:?}"),
 		}
+	}
+
+	#[tokio::test]
+	async fn simulation_cache_keys_cover_witness_bytes_and_ignore_wallet_labels() {
+		use crate::neo_builder::VerificationScript;
+		let mock = mock_node(
+			halt_invocation([1; 20], [2; 20], [3; 20]),
+			Some(integer_result("1000000000000")),
+		)
+		.await;
+		let mut simulator = simulator(&mock);
+		let mut account = Account::create().unwrap();
+		let call = |a: &Account| vec![AccountSigner::called_by_entry(a).unwrap().into()];
+		account.verification_script = Some(VerificationScript::from(vec![1]));
+		simulator.simulate_transaction(&[1], call(&account)).await.unwrap();
+		assert!(count_requests(&simulator.client) > 0);
+		account.verification_script = Some(VerificationScript::from(vec![2]));
+		simulator.simulate_transaction(&[1], call(&account)).await.unwrap();
+		assert!(count_requests(&simulator.client) > 0, "different witness script must be repriced");
+		account.label = Some("renamed".into());
+		simulator.simulate_transaction(&[1], call(&account)).await.unwrap();
+		assert_eq!(count_requests(&simulator.client), 0, "labels do not change the transaction");
 	}
 
 	#[test]
@@ -1617,27 +1916,16 @@ mod tests {
 			TransactionSigner::new(ScriptHash::zero(), WitnessScope::GLOBAL).unwrap(),
 		);
 
-		let same_script = b"\x00\x01";
-		assert_eq!(
-			TransactionSimulator::<HttpProvider>::calculate_cache_key(
-				same_script,
-				std::slice::from_ref(&signer_a)
-			),
-			TransactionSimulator::<HttpProvider>::calculate_cache_key(
-				same_script,
-				std::slice::from_ref(&signer_a)
+		let key = |signer: &Signer| {
+			TransactionSimulator::<HttpProvider>::prepare_cache_entry(
+				&[0, 1],
+				std::slice::from_ref(signer),
 			)
-		);
-		assert_ne!(
-			TransactionSimulator::<HttpProvider>::calculate_cache_key(
-				same_script,
-				std::slice::from_ref(&signer_a)
-			),
-			TransactionSimulator::<HttpProvider>::calculate_cache_key(
-				same_script,
-				std::slice::from_ref(&signer_b)
-			)
-		);
+			.unwrap()
+			.0
+		};
+		assert_eq!(key(&signer_a), key(&signer_a));
+		assert_ne!(key(&signer_a), key(&signer_b));
 	}
 
 	#[tokio::test]
@@ -1659,7 +1947,7 @@ mod tests {
 			Notification { contract: UInt160::zero(), event_name: "Transfer".to_string(), state };
 
 		let transfer = simulator
-			.parse_transfer_notification(&notification)
+			.parse_transfer_notification(&notification, &mut HashMap::new())
 			.await
 			.expect("well-formed transfer state should parse");
 
@@ -1688,7 +1976,12 @@ mod tests {
 			]),
 		};
 
-		assert!(simulator.parse_transfer_notification(&notification).await.is_none());
+		assert!(
+			simulator
+				.parse_transfer_notification(&notification, &mut HashMap::new())
+				.await
+				.is_none()
+		);
 	}
 
 	#[test]
@@ -1725,7 +2018,7 @@ mod tests {
 	#[test]
 	fn contract_lifecycle_reads_only_contract_management_notifications() {
 		let management = UInt160::parse(MANAGEMENT_HASH).unwrap();
-		let deployed = [0x33u8; 20];
+		let deployed: [u8; 20] = std::array::from_fn(|i| i as u8);
 		let mut deployed_big_endian = deployed.to_vec();
 		deployed_big_endian.reverse();
 		let notifications = vec![
@@ -1744,6 +2037,11 @@ mod tests {
 				contract: UInt160::zero(),
 				event_name: "Deploy".to_string(),
 				state: StackItem::Array(vec![StackItem::ByteString([0x55u8; 20].to_vec())]),
+			},
+			Notification {
+				contract: management,
+				event_name: "Deploy".to_string(),
+				state: StackItem::Array(vec![StackItem::BigInteger(vec![0x11; 20])]),
 			},
 			// A short payload cannot name a contract.
 			Notification {
@@ -1806,8 +2104,12 @@ mod tests {
 				deployments: vec![],
 				updates: vec![],
 			},
-			notifications: vec![],
-			return_values: vec![],
+			notifications: vec![Notification {
+				contract: UInt160::zero(),
+				event_name: "Report".into(),
+				state: StackItem::Integer(9007199254740993),
+			}],
+			return_values: vec![StackItem::Integer(9007199254740993)],
 			warnings: vec![],
 			suggestions: vec![],
 		};
@@ -1815,6 +2117,17 @@ mod tests {
 		let parsed: SimulationResult =
 			serde_json::from_str(&serde_json::to_string(&result).unwrap()).unwrap();
 
+		assert_eq!(parsed.notifications, result.notifications);
+		assert_eq!(parsed.return_values, result.return_values);
+		let mut saved = serde_json::to_value(&result).unwrap();
+		saved["notifications"][0]["state"]["value"] = json!(9007199254740993u64);
+		let exact: SimulationResult = serde_json::from_value(saved.clone()).unwrap();
+		assert_eq!(exact.notifications, result.notifications);
+		let mut invalid = saved.clone();
+		invalid["return_values"][0]["value"] = json!(1.75);
+		assert!(serde_json::from_value::<SimulationResult>(invalid).is_err());
+		saved["notifications"][0]["state"]["value"] = json!(1.75);
+		assert!(serde_json::from_value::<SimulationResult>(saved).is_err());
 		assert_eq!(parsed.total_fee, Some(1_500_000));
 		assert_eq!(parsed.state_changes.invoked_contracts[&ScriptHash::zero()], 1);
 		assert_eq!(parsed.state_changes.balances["address"][&ScriptHash::zero()], "-5");

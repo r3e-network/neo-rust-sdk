@@ -12,19 +12,75 @@ use std::{
 
 static METRICS: OnceCell<Arc<MetricsRegistry>> = OnceCell::new();
 
+const DEFAULT_HISTOGRAM_BOUNDS: &[f64] =
+	&[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
+
+/// Bounded summary/histogram statistics stored in O(1) memory per metric.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HistogramStats {
+	/// Total number of observed values.
+	pub count: u64,
+	/// Running sum of observed values.
+	pub sum: f64,
+	/// Minimum observed value (`0.0` when `count == 0`).
+	pub min: f64,
+	/// Maximum observed value (`0.0` when `count == 0`).
+	pub max: f64,
+	/// Cumulative bucket counts `(upper_bound, count)`.
+	pub buckets: Vec<(f64, u64)>,
+}
+
+impl HistogramStats {
+	/// Create an empty `HistogramStats` with default cumulative buckets.
+	#[must_use]
+	pub fn new() -> Self {
+		Self {
+			count: 0,
+			sum: 0.0,
+			min: 0.0,
+			max: 0.0,
+			buckets: DEFAULT_HISTOGRAM_BOUNDS.iter().map(|&b| (b, 0)).collect(),
+		}
+	}
+
+	/// Record a single finite observation in O(1) memory.
+	pub fn observe(&mut self, value: f64) {
+		if !value.is_finite() {
+			return;
+		}
+		if self.buckets.is_empty() {
+			self.buckets = DEFAULT_HISTOGRAM_BOUNDS.iter().map(|&b| (b, 0)).collect();
+		}
+		if self.count == 0 {
+			self.min = value;
+			self.max = value;
+		} else {
+			self.min = self.min.min(value);
+			self.max = self.max.max(value);
+		}
+		self.count += 1;
+		self.sum += value;
+		for (bound, bucket_count) in &mut self.buckets {
+			if value <= *bound {
+				*bucket_count += 1;
+			}
+		}
+	}
+}
+
 /// Snapshot of the current metrics registry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetricsSnapshot {
 	pub counters: HashMap<String, f64>,
 	pub gauges: HashMap<String, f64>,
-	pub histograms: HashMap<String, Vec<f64>>,
+	pub histograms: HashMap<String, HistogramStats>,
 }
 
 #[derive(Debug, Default)]
 struct MetricsRegistry {
 	counters: RwLock<HashMap<String, f64>>,
 	gauges: RwLock<HashMap<String, f64>>,
-	histograms: RwLock<HashMap<String, Vec<f64>>>,
+	histograms: RwLock<HashMap<String, HistogramStats>>,
 }
 
 /// Initialize metrics collection.
@@ -64,7 +120,10 @@ pub fn set_gauge(name: &str, value: f64) {
 pub fn observe_histogram(name: &str, value: f64) {
 	with_registry(|registry| {
 		let mut histograms = registry.histograms.write().unwrap_or_else(|e| e.into_inner());
-		histograms.entry(name.to_string()).or_default().push(value);
+		histograms
+			.entry(name.to_string())
+			.or_insert_with(HistogramStats::new)
+			.observe(value);
 	});
 }
 

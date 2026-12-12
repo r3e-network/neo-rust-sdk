@@ -12,10 +12,10 @@
 //!
 //! ```
 //! use neo3::prelude::*;
-//! use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+//! use neo3::neo_crypto::KeyPair;
 //! use neo3::neo_protocol::NEP2;
 //!
-//! let key_pair = KeyPair::from_private_key(&Secp256r1PrivateKey::new_random());
+//! let key_pair = KeyPair::generate().expect("KeyPair generation failed");
 //!
 //! // NEP-6 standard parameters (N = 16384, r = 8, p = 8), the only choice other
 //! // wallets are guaranteed to open.
@@ -70,10 +70,10 @@ impl NEP2 {
 	///
 	/// ```
 	/// use neo3::prelude::*;
-	/// use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+	/// use neo3::neo_crypto::KeyPair;
 	/// use neo3::neo_protocol::NEP2;
 	///
-	/// let key_pair = KeyPair::from_private_key(&Secp256r1PrivateKey::new_random());
+	/// let key_pair = KeyPair::generate().expect("KeyPair generation failed");
 	/// let encrypted = NEP2::encrypt("my-secure-password", &key_pair).expect("Encryption failed");
 	/// assert!(encrypted.starts_with("6P"));
 	/// ```
@@ -102,11 +102,11 @@ impl NEP2 {
 	///
 	/// ```
 	/// use neo3::prelude::*;
-	/// use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+	/// use neo3::neo_crypto::KeyPair;
 	/// use neo3::neo_protocol::NEP2;
 	/// use scrypt::Params;
 	///
-	/// let key_pair = KeyPair::from_private_key(&Secp256r1PrivateKey::new_random());
+	/// let key_pair = KeyPair::generate().expect("KeyPair generation failed");
 	/// let params = Params::new(15, 8, 8).unwrap();
 	///
 	/// let encrypted = NEP2::encrypt_with_params("my-secure-password", &key_pair, params)
@@ -142,10 +142,10 @@ impl NEP2 {
 	///
 	/// ```
 	/// use neo3::prelude::*;
-	/// use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+	/// use neo3::neo_crypto::KeyPair;
 	/// use neo3::neo_protocol::NEP2;
 	///
-	/// let key_pair = KeyPair::from_private_key(&Secp256r1PrivateKey::new_random());
+	/// let key_pair = KeyPair::generate().expect("KeyPair generation failed");
 	/// let encrypted = NEP2::encrypt("my-password", &key_pair).expect("Encryption failed");
 	/// let decrypted = NEP2::decrypt("my-password", &encrypted).expect("Decryption failed");
 	/// assert_eq!(decrypted.get_address(), key_pair.get_address());
@@ -175,11 +175,11 @@ impl NEP2 {
 	///
 	/// ```
 	/// use neo3::prelude::*;
-	/// use neo3::neo_crypto::{KeyPair, Secp256r1PrivateKey};
+	/// use neo3::neo_crypto::KeyPair;
 	/// use neo3::neo_protocol::NEP2;
 	/// use scrypt::Params;
 	///
-	/// let key_pair = KeyPair::from_private_key(&Secp256r1PrivateKey::new_random());
+	/// let key_pair = KeyPair::generate().expect("KeyPair generation failed");
 	/// let params = Params::new(15, 8, 8).unwrap();
 	/// let encrypted = NEP2::encrypt_with_params("my-password", &key_pair, params)
 	///     .expect("Encryption failed");
@@ -411,8 +411,7 @@ mod tests {
 
 	fn default_key_pair() -> KeyPair {
 		let private_key = hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY).unwrap();
-		KeyPair::from_private_key(private_key.as_slice().try_into().expect("32-byte private key"))
-			.unwrap()
+		KeyPair::from_private_key(&private_key).unwrap()
 	}
 
 	#[test]
@@ -514,12 +513,9 @@ mod tests {
 
 	#[test]
 	fn public_key_only_key_pair_cannot_be_encrypted() {
-		let key_pair = default_key_pair();
-		// A watch-only key pair has no private key; the canonical `KeyPair`
-		// cannot be constructed from public-key bytes alone, so simulate one
-		// by erasing the private key through a zeroed key pair.
-		let watch_only = KeyPair::from_private_key(&[0u8; 32]).unwrap();
-		assert!(matches!(NEP2::encrypt("pw", &watch_only), Err(Nep2Error::InvalidPrivateKey(_))));
+		// All-zero private keys are rejected by the canonical `KeyPair`
+		// constructor; watch-only accounts hold no private key at all.
+		assert!(KeyPair::from_private_key(&[0u8; 32]).is_err());
 	}
 
 	#[test]

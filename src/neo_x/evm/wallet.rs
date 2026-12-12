@@ -1,13 +1,16 @@
 use crate::neo_clients::JsonRpcProvider;
+use crate::neo_error::unified::{ErrorRecovery, NeoError};
 use crate::neo_x::evm::provider::NeoXProvider;
 use crate::neo_x::evm::transaction::NeoXTransaction;
-use alloy::primitives::Address as AlloyAddress;
+use alloy::eips::eip2718::Encodable2718;
 use alloy::primitives::U256 as AlloyU256;
+use alloy::primitives::{Address as AlloyAddress, B256, TxKind};
 use alloy::providers::{Provider, ProviderBuilder};
 use alloy::rpc::types::eth::{TransactionReceipt, TransactionRequest};
 use alloy::signers::Signer;
 use alloy::signers::local::{LocalSignerError, PrivateKeySigner};
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Neo X EVM Wallet for managing accounts and signing transactions on Neo X.
 /// This wraps an alloy `PrivateKeySigner` to provide seamless integration.
@@ -42,6 +45,43 @@ impl NeoXWallet {
 	}
 }
 
+/// Maximum time to wait for a receipt after a successful broadcast by default.
+pub const NEOX_RECEIPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn transaction_error(hash: B256, reason: impl std::fmt::Display) -> NeoError {
+	NeoError::Transaction {
+		message: format!("Neo X transaction {hash:#x}: {reason}"),
+		tx_hash: Some(format!("{hash:#x}")),
+		source: None,
+		recovery: ErrorRecovery::new()
+			.suggest("Check the transaction hash on Neo X before submitting another transaction"),
+	}
+}
+
+fn validate_receipt(
+	receipt: &TransactionReceipt,
+	hash: B256,
+	sender: AlloyAddress,
+	recipient: Option<AlloyAddress>,
+) -> Result<(), NeoError> {
+	if receipt.transaction_hash != hash {
+		return Err(transaction_error(
+			hash,
+			format!("receipt hash mismatch ({:#x})", receipt.transaction_hash),
+		));
+	}
+	if receipt.from != sender || receipt.to != recipient {
+		return Err(transaction_error(hash, "receipt sender or recipient mismatch"));
+	}
+	if receipt.block_hash.is_none()
+		|| receipt.block_number.is_none()
+		|| receipt.transaction_index.is_none()
+	{
+		return Err(transaction_error(hash, "receipt is missing block inclusion details"));
+	}
+	Ok(())
+}
+
 /// A wrapper to easily send EVM transactions on Neo X using a NeoXWallet and NeoXProvider.
 pub struct NeoXClient<'a, P: JsonRpcProvider> {
 	pub wallet: NeoXWallet,
@@ -61,7 +101,8 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXClient<'a, P> {
 		evm.get_balance(address).await.map_err(|e| e.to_string())
 	}
 
-	/// Sends a `NeoXTransaction` using the configured wallet and provider
+	/// Submit a transaction and return the mined receipt, including failed executions.
+	/// Inspect the receipt status or use [Self::send_transaction_request_checked].
 	pub async fn send_transaction(
 		&self,
 		tx: NeoXTransaction,
@@ -69,34 +110,141 @@ impl<'a, P: JsonRpcProvider + 'static> NeoXClient<'a, P> {
 		self.send_transaction_request(tx.into_alloy_request()).await
 	}
 
-	/// Sends an Alloy transaction request using the configured wallet and provider.
-	///
-	/// Use this method when the request needs EVM values wider than the legacy
-	/// [`NeoXTransaction`] representation supports.
+	/// Submit a full-width Alloy request and return the mined receipt.
+	/// This low-level API preserves failed executions for inspection. It checks
+	/// the transaction identity and waits at most [NEOX_RECEIPT_TIMEOUT] after broadcast.
 	pub async fn send_transaction_request(
 		&self,
 		request: TransactionRequest,
 	) -> Result<TransactionReceipt, String> {
-		// Ensure an EVM provider is configured (validates the RPC URL early).
-		let _evm = self.provider.evm_provider().ok_or("No EVM provider configured")?;
+		self.submit(request, NEOX_RECEIPT_TIMEOUT).await.map_err(|err| err.to_string())
+	}
 
-		let chain_id = self.provider.chain_id().await.map_err(|e| e.to_string())?;
+	/// Submit a transaction and require a matching receipt with successful execution.
+	///
+	/// The timeout starts after the node acknowledges the transaction. A timeout
+	/// does not cancel a broadcast. Errors after signing carry the locally computed
+	/// hash in [NeoError::Transaction] so callers can check the outcome.
+	pub async fn send_transaction_request_checked(
+		&self,
+		request: TransactionRequest,
+		receipt_timeout: Duration,
+	) -> Result<TransactionReceipt, NeoError> {
+		let receipt = self.submit(request, receipt_timeout).await?;
+		// Alloy also recognizes historical state-root receipts. Only an explicit
+		// execution status confirms the result on Neo X.
+		match receipt.inner.as_receipt().and_then(|r| r.status.as_eip658()) {
+			Some(true) => Ok(receipt),
+			Some(false) => {
+				Err(transaction_error(receipt.transaction_hash, "execution failed (status 0)"))
+			},
+			None => Err(transaction_error(receipt.transaction_hash, "missing execution status")),
+		}
+	}
+
+	async fn submit(
+		&self,
+		mut request: TransactionRequest,
+		receipt_timeout: Duration,
+	) -> Result<TransactionReceipt, NeoError> {
+		if receipt_timeout.is_zero() {
+			return Err(NeoError::validation(
+				"receipt_timeout",
+				None::<String>,
+				"Receipt timeout must be positive",
+			));
+		}
+		let sender = self.wallet.address();
+		if request.from.is_some_and(|from| from != sender) {
+			return Err(NeoError::validation(
+				"from",
+				None::<String>,
+				"Sender does not match the Neo X wallet",
+			));
+		}
+		let recipient = match request.to {
+			Some(TxKind::Call(address)) => Some(address),
+			_ => None,
+		};
+		let evm = self.provider.evm_provider().ok_or_else(|| NeoError::Configuration {
+			message: "No EVM provider configured".into(),
+			field: Some("rpc_url".into()),
+			recovery: ErrorRecovery::new().suggest("Specify an HTTP or HTTPS endpoint"),
+		})?;
+
+		// Pin signing to the node that will receive the bytes. The optional N3
+		// fallback used by read-only queries cannot identify this endpoint.
+		let chain_id = evm
+			.get_chain_id()
+			.await
+			.map_err(|err| NeoError::network("Neo X chain ID", err))?;
+		if request.chain_id.is_some_and(|id| id != chain_id) {
+			return Err(NeoError::validation(
+				"chain_id",
+				request.chain_id.map(|id| id.to_string()),
+				"Request chain ID does not match the Neo X endpoint",
+			));
+		}
+		request.chain_id = Some(chain_id);
+		// Alloy estimates both dynamic fee fields together when either is absent.
+		// Complete partial requests here to preserve a caller's explicit fee cap.
+		if request.gas_price.is_none()
+			&& request.max_fee_per_gas.is_some() != request.max_priority_fee_per_gas.is_some()
+		{
+			let fees = evm
+				.estimate_eip1559_fees()
+				.await
+				.map_err(|err| NeoError::network("Neo X dynamic fees", err))?;
+			let cap = *request.max_fee_per_gas.get_or_insert(fees.max_fee_per_gas);
+			request
+				.max_priority_fee_per_gas
+				.get_or_insert(fees.max_priority_fee_per_gas.min(cap));
+		}
+		if let (Some(cap), Some(priority)) =
+			(request.max_fee_per_gas, request.max_priority_fee_per_gas)
+			&& priority > cap
+		{
+			return Err(NeoError::validation(
+				"max_priority_fee_per_gas",
+				Some(priority.to_string()),
+				"Priority fee exceeds the transaction fee cap",
+			));
+		}
+		if request.max_fee_per_gas.is_some() && request.gas.is_none() {
+			request.from = Some(sender);
+			request.gas = Some(
+				evm.estimate_gas(request.clone())
+					.await
+					.map_err(|e| NeoError::network("Estimate Neo X gas", e))?,
+			);
+		}
 		let signer = self.wallet.inner.clone().with_chain_id(Some(chain_id));
-
-		// alloy composes a signing provider by attaching the wallet to a fresh
-		// HTTP connection derived from the provider's RPC URL. This is the
-		// stateless send pattern recommended by alloy.
-		let url = self
-			.provider
-			.rpc_url()
-			.parse()
-			.map_err(|e: url::ParseError| format!("Invalid Neo X RPC URL: {e}"))?;
-		let client = ProviderBuilder::new().wallet(signer).connect_http(url);
-
-		let pending_tx = client.send_transaction(request).await.map_err(|e| e.to_string())?;
-
-		let receipt = pending_tx.get_receipt().await.map_err(|e| e.to_string())?;
-
+		let client = ProviderBuilder::new().wallet(signer).connect_provider(evm.as_ref().clone());
+		let filled = client
+			.fill(request)
+			.await
+			.map_err(|err| NeoError::transaction("Prepare Neo X transaction", err))?;
+		let envelope = filled.as_envelope().ok_or_else(|| {
+			NeoError::transaction("Prepare Neo X transaction", "missing signed transaction")
+		})?;
+		let hash = *envelope.tx_hash();
+		let pending = evm
+			.send_raw_transaction(&envelope.encoded_2718())
+			.await
+			.map_err(|err| transaction_error(hash, format!("broadcast error: {err}")))?;
+		if *pending.tx_hash() != hash {
+			return Err(transaction_error(
+				hash,
+				format!("broadcast hash mismatch ({:#x})", pending.tx_hash()),
+			));
+		}
+		let receipt = tokio::time::timeout(receipt_timeout, pending.get_receipt())
+			.await
+			.map_err(|_| {
+				transaction_error(hash, format!("receipt timed out after {receipt_timeout:?}"))
+			})?
+			.map_err(|err| transaction_error(hash, format!("receipt error: {err}")))?;
+		validate_receipt(&receipt, hash, sender, recipient)?;
 		Ok(receipt)
 	}
 }

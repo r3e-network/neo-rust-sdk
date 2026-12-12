@@ -1,71 +1,48 @@
 # Installation Guide
 
-## Prerequisites
+## Build the 7.0.0 source tree
 
-- Rust 1.91 or later with Cargo
-- Optional: Ledger hardware device (for ledger features)
-- Optional: YubiHSM device (for hardware security module features)
+Use Rust 1.100.0 or newer with Cargo. From the repository root, run `cargo test --locked -p neo3 --lib`.
 
-## Installation
+The locked `neo-vm 0.23.0` dependency still has a nightly feature attribute for a type stabilized in Rust 1.100. The repository scopes a temporary compiler exception to `neo_vm`. An application outside this checkout needs a compatible nightly toolchain or the same exception in its own build environment. See [the build notes](https://github.com/r3e-network/neo-rust-sdk/blob/master/KNOWN_ISSUES.md#neo-vm-on-stable-rust).
 
-Add NeoRust to your `Cargo.toml`:
+For an application in a sibling directory, add these dependencies to `Cargo.toml`.
 
 ```toml
 [dependencies]
-neo3 = "2.1.0"
+neo3 = { path = "../neo-rust-sdk" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-The crate is published and imported as `neo3`:
-
-```rust,no_run
-use neo3::prelude::*;
-```
+For a published release, run `cargo add neo3` and use the documentation for the version resolved by Cargo.
 
 ## Features
 
-NeoRust provides several features to customize functionality:
-
-- `futures`: Enables async/futures support (recommended)
-- `ws`: Enables the modern WebSocket transport
-- `ipc`: Enables IPC (Unix domain sockets / Windows named pipes) transport
-- `ledger`: Enables hardware wallet support via Ledger devices
-- `yubi` / `mock-hsm`: YubiHSM support and its mock for testing
-- `legacy-ws`: Compatibility WebSocket transport (fallback)
-
-Hardware wallet feature gates are compile-checked, but production releases should include real-device tests. The `sgx` and `no_std` flags are experimental specialized build gates and are not certified as general embedded or WASM support.
-
-Example of enabling specific features:
+HTTP is available by default. Add features to the existing `neo3` dependency as needed.
 
 ```toml
-[dependencies]
-neo3 = { version = "3.0.0", features = ["futures", "ws", "ledger"] }
+neo3 = { path = "../neo-rust-sdk", features = ["ws", "ipc"] }
 ```
 
-You can disable default features with:
+| Feature | Purpose |
+| --- | --- |
+| `ws` | WebSocket transport and SDK event subscriptions |
+| `legacy-ws` | Older WebSocket transport |
+| `ipc` | Unix sockets or Windows named pipes |
+| `mock` | In-memory provider for offline RPC tests |
+| `ledger`, `yubi` | Optional hardware integrations |
+| `mock-hsm` | YubiHSM test backend |
+| `futures` | Re-export the `futures` crate |
 
-```toml
-[dependencies]
-neo3 = { version = "3.0.0", default-features = false, features = ["futures"] }
-```
+## Verify installation offline
 
-## Verifying Installation
+Save this program in `src/main.rs` and run `cargo run` with your selected toolchain.
 
-To verify that the SDK is installed correctly, create a simple test program:
-
-```rust,no_run
-use neo3::prelude::*;
+```rust
+use neo3::sdk::DecimalAmount;
 
 fn main() {
-    println!("NeoRust SDK installed successfully!");
+    let gas = DecimalAmount::parse("1.25", 8).unwrap();
+    assert_eq!(gas.raw(), "125000000");
 }
 ```
-
-Compile and run the program:
-
-```bash
-cargo run
-```
-
-If the program compiles and runs without errors, the SDK is installed correctly.
-
-<!-- toc -->

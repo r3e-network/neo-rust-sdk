@@ -1,120 +1,63 @@
 # NEP-17 Token Template
-# This template provides a complete NEP-17 fungible token implementation
+# Read-only NEP-17 client and a separate educational contract example.
 
 [template]
 name = "nep17-token"
-description = "NEP-17 compliant fungible token with full functionality"
+description = "Read token metadata and balances over RPC"
 version = "1.0.6"
 author = "NeoRust Team"
 
 [files]
 "src/main.rs" = '''
-//! NEP-17 Token Management dApp
-//! 
-//! This application provides:
-//! - Token deployment
-//! - Transfer operations
-//! - Balance checking
-//! - Token administration
-
-use neo3::sdk::Neo;
-use neo3::neo_types::ScriptHash;
-use std::error::Error;
-use std::str::FromStr;
-
 mod token;
-use token::Nep17Token;
+
+use neo3::{neo_types::ScriptHashExtension, sdk::{Neo, Token}};
+use std::{env, error::Error};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    println!("🪙 NEP-17 Token Manager");
-    
-    // Connect to network
-    let neo = Neo::testnet().await?;
-    println!("✅ Connected to TestNet");
-    
-    // Example token contract hash (replace with your token)
-    let token_hash = ScriptHash::from_str("0x...")
-        .unwrap_or_else(|_| ScriptHash::default());
-    
-    // Create token instance
-    let token = Nep17Token::new(token_hash, neo);
-    
-    // Get token info
-    let symbol = token.symbol().await?;
-    let decimals = token.decimals().await?;
-    let total_supply = token.total_supply().await?;
-    
-    println!("📊 Token Information:");
-    println!("   Symbol: {}", symbol);
-    println!("   Decimals: {}", decimals);
-    println!("   Total Supply: {}", total_supply);
-    
-    Ok(())
+    let mut args = env::args().skip(1);
+    let address = match (args.next().as_deref(), args.next(), args.next()) {
+        (None | Some("info"), None, None) => None,
+        (Some("balance"), Some(value), None) => Some(neo3::ScriptHash::from_address(&value)?),
+        _ => return Err("usage: cargo run -- [info | balance ADDRESS]".into()),
+    };
+    let hash = match env::var("NEP17_CONTRACT_HASH") {
+        Ok(value) => value.parse()?,
+        Err(env::VarError::NotPresent) => Token::GAS.contract_hash(),
+        Err(err) => return Err(err.into()),
+    };
+    let neo = Neo::from_env().await?;
+    println!("Contract {hash:#x}");
+    token::query(&neo, hash, address).await
 }
 '''
 
 "src/token.rs" = '''
-//! NEP-17 Token implementation
+use neo3::{
+    neo_contract::{FungibleTokenContract, FungibleTokenTrait, TokenTrait},
+    sdk::{DecimalAmount, Neo},
+    ScriptHash,
+};
+use std::error::Error;
 
-use neo3::sdk::Neo;
-use neo3::neo_types::ScriptHash;
-use neo3::neo_error::unified::NeoError;
-use std::sync::Arc;
-
-pub struct Nep17Token {
-    contract_hash: ScriptHash,
-    neo_client: Arc<Neo>,
-}
-
-impl Nep17Token {
-    pub fn new(contract_hash: ScriptHash, neo_client: Neo) -> Self {
-        Self {
-            contract_hash,
-            neo_client: Arc::new(neo_client),
-        }
-    }
-    
-    /// Get token symbol
-    pub async fn symbol(&self) -> Result<String, NeoError> {
-        let _ = (&self.contract_hash, &self.neo_client);
-        // Implementation would call the symbol method
-        Ok("TOKEN".to_string())
-    }
-    
-    /// Get token decimals
-    pub async fn decimals(&self) -> Result<u8, NeoError> {
-        let _ = (&self.contract_hash, &self.neo_client);
-        // Implementation would call the decimals method
-        Ok(8)
-    }
-    
-    /// Get total supply
-    pub async fn total_supply(&self) -> Result<u64, NeoError> {
-        let _ = (&self.contract_hash, &self.neo_client);
-        // Implementation would call the totalSupply method
-        Ok(1_000_000_000)
-    }
-    
-    /// Get balance of an address
-    pub async fn balance_of(&self, _address: &str) -> Result<u64, NeoError> {
-        let _ = (&self.contract_hash, &self.neo_client);
-        // Implementation would call the balanceOf method
-        Ok(0)
-    }
-    
-    /// Transfer tokens
-    pub async fn transfer(
-        &self,
-        _from: &str,
-        _to: &str,
-        _amount: u64,
-        _data: Option<String>,
-    ) -> Result<String, NeoError> {
-        let _ = (&self.contract_hash, &self.neo_client);
-        // Implementation would build and send transfer transaction
-        Ok("0x...".to_string())
-    }
+pub async fn query(
+    neo: &Neo,
+    hash: ScriptHash,
+    address: Option<ScriptHash>,
+) -> Result<(), Box<dyn Error>> {
+    let mut token = FungibleTokenContract::new(&hash, Some(neo.client()));
+    let symbol = token.get_symbol().await?;
+    let decimals = token.get_decimals().await?;
+    let (label, raw) = match address {
+        Some(owner) => ("Balance", token.get_balance_of_exact(&owner).await?),
+        None => ("Total supply", token.get_total_supply_exact().await?),
+    };
+    let amount = DecimalAmount::try_from_raw(raw.to_string(), decimals)?;
+    println!("Symbol {symbol}");
+    println!("Decimals {decimals}");
+    println!("{label} {}", amount.to_fixed_string());
+    Ok(())
 }
 '''
 
@@ -226,80 +169,24 @@ edition = "2021"
 
 [dependencies]
 neo3 = "{{neo3_version}}"
-tokio = { version = "1.45", features = ["full"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-anyhow = "1.0"
-clap = { version = "4.0", features = ["derive"] }
-hex = "0.4"
-base64 = "0.22.1"
-
-[dev-dependencies]
-mockall = "0.13"
+tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 '''
 
 "README.md" = '''
-# {{project_name}} - NEP-17 Token
+# {{project_name}}
 
-A NEP-17 compliant fungible token implementation using NeoRust SDK v{{neo3_version}}.
+Query NEP-17 metadata and balances with NeoRust SDK v{{neo3_version}}.
+The client defaults to GAS on TestNet.
 
-## Features
-
-- ✅ NEP-17 standard compliance
-- ✅ Token transfers
-- ✅ Balance queries
-- ✅ Total supply management
-- ✅ Event emission
-
-## Smart Contract
-
-The `contracts/token.py` file contains the NEP-17 token smart contract written in Python for neo3-boa.
-
-### Compiling the Contract
-
-1. Install neo3-boa:
-   ```bash
-   pip install neo3-boa
-   ```
-
-2. Compile the contract:
-   ```bash
-   neo3-boa contracts/token.py
-   ```
-
-3. Deploy to TestNet:
-   ```bash
-   neo-cli contract deploy contracts/token.nef contracts/token.manifest.json
-   ```
-
-## Token Management
-
-### Check Balance
-```bash
-cargo run -- balance <address>
-```
-
-### Transfer Tokens
-```bash
-cargo run -- transfer <from> <to> <amount>
-```
-
-### Get Token Info
-```bash
+```sh
 cargo run -- info
+cargo run -- balance NM7Aky765FG8NhhwtxjXRx7jEL1cnw7PBP
 ```
 
-## Configuration
+Set `NEO_RPC_URL` to choose another node and `NEP17_CONTRACT_HASH` to query a
+different token. The node receives the contract hash and any address you query.
+Invalid input and failed RPC calls exit with an error.
 
-Update the token contract hash in `src/main.rs` after deployment.
-
-## Testing
-
-```bash
-cargo test
-```
-
-## License
-
-MIT
+The Rust example is read-only. The separate `contracts/token.py` example
+requires a neo3-boa toolchain. Review and test its deployment settings before use.
 '''

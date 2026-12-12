@@ -17,6 +17,9 @@
 //! - Committee hardfork activation via `activateHardfork` (HF_Huyao and later)
 //! - Temporary storage TTL policy (`getTemporaryStorageMaxTTL`)
 
+mod snapshot;
+pub use snapshot::PolicySnapshot;
+
 use async_trait::async_trait;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
@@ -33,6 +36,41 @@ use crate::{
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
+
+/// A native getter and the range permitted for its returned VM integer.
+#[derive(Clone, Copy)]
+struct PolicyField {
+	method: &'static str,
+	min: i64,
+	max: i64,
+}
+
+impl PolicyField {
+	fn decode<T: TryFrom<i64>>(self, item: &StackItem) -> Result<T, ContractError> {
+		let value = crate::neo_contract::decode_vm_integer(item, self.method)?;
+		if !(self.min..=self.max).contains(&value) {
+			return Err(ContractError::InvalidResponse(format!(
+				"{} returned {value}, expected {}..={}",
+				self.method, self.min, self.max
+			)));
+		}
+		checked_vm_integer(value, self.method)
+	}
+}
+
+fn check_policy_arg<T: PartialOrd + std::fmt::Display>(
+	name: &str,
+	value: T,
+	min: T,
+	max: T,
+) -> Result<(), ContractError> {
+	if value < min || value > max {
+		return Err(ContractError::InvalidArgError(format!(
+			"{name} must be in {min}..={max}, got {value}"
+		)));
+	}
+	Ok(())
+}
 
 /// The Policy native contract for managing system policies.
 ///
@@ -66,11 +104,21 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	/// The default fee for NotaryAssisted attribute (in datoshi).
 	pub const DEFAULT_NOTARY_ASSISTED_ATTRIBUTE_FEE: u32 = 10_000_000;
 
-	/// The maximum execution fee factor.
+	/// Maximum fee per transaction byte in GAS base units.
+	pub const MAX_FEE_PER_BYTE: i64 = 100_000_000;
+
+	/// Number of picoGAS in a GAS base unit.
+	pub const EXEC_FEE_FACTOR_MULTIPLIER: u64 = 10_000;
+
+	/// Maximum raw execution fee factor since HF_Faun.
+	pub const MAX_EXEC_PICO_FEE_FACTOR: u64 =
+		Self::MAX_EXEC_FEE_FACTOR * Self::EXEC_FEE_FACTOR_MULTIPLIER;
+
+	/// The maximum whole execution fee factor before HF_Faun.
 	pub const MAX_EXEC_FEE_FACTOR: u64 = 100;
 
 	/// The maximum fee for transaction attributes.
-	pub const MAX_ATTRIBUTE_FEE: u32 = 10_0000_0000;
+	pub const MAX_ATTRIBUTE_FEE: u32 = 1_000_000_000;
 
 	/// The maximum storage price.
 	pub const MAX_STORAGE_PRICE: u32 = 10_000_000;
@@ -88,6 +136,41 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	/// (365 days in milliseconds). Introduced with HF_Huyao (Neo v3.11.x).
 	pub const MAX_TEMPORARY_STORAGE_MAX_TTL: u64 = 365 * 24 * 60 * 60 * 1_000;
 
+	const FEE: PolicyField =
+		PolicyField { method: "getFeePerByte", min: 0, max: Self::MAX_FEE_PER_BYTE };
+	const EXEC: PolicyField =
+		PolicyField { method: "getExecFeeFactor", min: 0, max: Self::MAX_EXEC_FEE_FACTOR as i64 };
+	const PICO: PolicyField = PolicyField {
+		method: "getExecPicoFeeFactor",
+		min: 1,
+		max: Self::MAX_EXEC_PICO_FEE_FACTOR as i64,
+	};
+	const STORAGE: PolicyField =
+		PolicyField { method: "getStoragePrice", min: 1, max: Self::MAX_STORAGE_PRICE as i64 };
+	// Genesis configuration can exceed the bounds on subsequent committee changes.
+	const BLOCK_MS: PolicyField =
+		PolicyField { method: "getMillisecondsPerBlock", min: 1, max: u32::MAX as i64 };
+	const VUB: PolicyField =
+		PolicyField { method: "getMaxValidUntilBlockIncrement", min: 1, max: u32::MAX as i64 };
+	const TRACEABLE: PolicyField =
+		PolicyField { method: "getMaxTraceableBlocks", min: 1, max: u32::MAX as i64 };
+	const TTL: PolicyField = PolicyField {
+		method: "getTemporaryStorageMaxTTL",
+		min: 0,
+		max: Self::MAX_TEMPORARY_STORAGE_MAX_TTL as i64,
+	};
+	const ATTRIBUTE: PolicyField =
+		PolicyField { method: "getAttributeFee", min: 0, max: Self::MAX_ATTRIBUTE_FEE as i64 };
+
+	async fn read_policy_field<T: TryFrom<i64>>(
+		&self,
+		field: PolicyField,
+		params: Vec<ContractParameter>,
+	) -> Result<T, ContractError> {
+		let item = self.call_function_returning_item(field.method, params).await?;
+		field.decode(&item)
+	}
+
 	/// Creates a new PolicyContract instance.
 	pub fn new(provider: Option<&'a RpcClient<P>>) -> Self {
 		Self { script_hash: Self::calc_native_contract_hash_unchecked(Self::NAME), provider }
@@ -97,7 +180,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 
 	/// Gets the network fee per transaction byte (in datoshi).
 	pub async fn get_fee_per_byte(&self) -> Result<i64, ContractError> {
-		self.call_function_returning_int("getFeePerByte", vec![]).await
+		self.read_policy_field(Self::FEE, vec![]).await
 	}
 
 	/// Gets the execution fee factor.
@@ -106,25 +189,19 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	/// After HF_Faun, this returns the factor without decimals (use `get_exec_pico_fee_factor`
 	/// for the full precision value).
 	pub async fn get_exec_fee_factor(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getExecFeeFactor", vec![]).await?,
-			"execution fee factor",
-		)
+		self.read_policy_field(Self::EXEC, vec![]).await
 	}
 
 	/// Gets the execution fee factor in pico-GAS (1 pico-GAS = 1e-12 GAS).
 	///
 	/// This method is available after HF_Faun and returns the fee factor with full decimal precision.
 	pub async fn get_exec_pico_fee_factor(&self) -> Result<i64, ContractError> {
-		self.call_function_returning_int("getExecPicoFeeFactor", vec![]).await
+		self.read_policy_field(Self::PICO, vec![]).await
 	}
 
 	/// Gets the storage price (cost per byte of storage).
 	pub async fn get_storage_price(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getStoragePrice", vec![]).await?,
-			"storage price",
-		)
+		self.read_policy_field(Self::STORAGE, vec![]).await
 	}
 
 	// ========== Block Time and Limits (HF_Echidna) ==========
@@ -133,10 +210,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// This method is available after HF_Echidna.
 	pub async fn get_milliseconds_per_block(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getMillisecondsPerBlock", vec![]).await?,
-			"milliseconds per block",
-		)
+		self.read_policy_field(Self::BLOCK_MS, vec![]).await
 	}
 
 	/// Sets the block generation time in milliseconds.
@@ -149,6 +223,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setMillisecondsPerBlock", value, 1, Self::MAX_MILLISECONDS_PER_BLOCK)?;
 		self.invoke_function(
 			"setMillisecondsPerBlock",
 			vec![ContractParameter::integer(value.into())],
@@ -160,11 +235,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// This method is available after HF_Echidna.
 	pub async fn get_max_valid_until_block_increment(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getMaxValidUntilBlockIncrement", vec![])
-				.await?,
-			"maximum valid-until-block increment",
-		)
+		self.read_policy_field(Self::VUB, vec![]).await
 	}
 
 	/// Sets the maximum ValidUntilBlock increment.
@@ -178,6 +249,12 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg(
+			"setMaxValidUntilBlockIncrement",
+			value,
+			1,
+			Self::MAX_MAX_VALID_UNTIL_BLOCK_INCREMENT,
+		)?;
 		self.invoke_function(
 			"setMaxValidUntilBlockIncrement",
 			vec![ContractParameter::integer(value.into())],
@@ -189,10 +266,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// This method is available after HF_Echidna.
 	pub async fn get_max_traceable_blocks(&self) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int("getMaxTraceableBlocks", vec![]).await?,
-			"maximum traceable blocks",
-		)
+		self.read_policy_field(Self::TRACEABLE, vec![]).await
 	}
 
 	/// Sets the maximum number of traceable blocks.
@@ -206,6 +280,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setMaxTraceableBlocks", value, 1, Self::MAX_MAX_TRACEABLE_BLOCKS)?;
 		self.invoke_function(
 			"setMaxTraceableBlocks",
 			vec![ContractParameter::integer(value.into())],
@@ -223,14 +298,11 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// * `attribute_type` - The transaction attribute type (as a byte value).
 	pub async fn get_attribute_fee(&self, attribute_type: u8) -> Result<u32, ContractError> {
-		checked_vm_integer(
-			self.call_function_returning_int(
-				"getAttributeFee",
-				vec![ContractParameter::integer(attribute_type.into())],
-			)
-			.await?,
-			"attribute fee",
+		self.read_policy_field(
+			Self::ATTRIBUTE,
+			vec![ContractParameter::integer(attribute_type.into())],
 		)
+		.await
 	}
 
 	/// Sets the fee for a specific transaction attribute type.
@@ -248,6 +320,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		attribute_type: u8,
 		value: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setAttributeFee", value, 0, Self::MAX_ATTRIBUTE_FEE)?;
 		self.invoke_function(
 			"setAttributeFee",
 			vec![
@@ -273,10 +346,43 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		self.call_function_returning_iterator(
 			"getBlockedAccounts",
 			vec![],
-			Arc::new(|item: StackItem| {
-				item.as_hash160()
-					.ok_or_else(|| ContractError::UnexpectedReturnType("Hash160".to_string()))
-			}),
+			Arc::new(Self::blocked_hash),
+		)
+		.await
+	}
+
+	fn blocked_hash(item: StackItem) -> Result<H160, ContractError> {
+		item.as_hash160().ok_or_else(|| {
+			ContractError::UnexpectedReturnType("Expected a blocked account Hash160".into())
+		})
+	}
+
+	/// Read up to `limit` entries in node order and close any iterator session.
+	/// A bare iterator without a session or inline results is checked by one VM script.
+	pub async fn get_blocked_accounts_up_to(
+		&self,
+		limit: usize,
+		batch_size: usize,
+	) -> Result<Vec<H160>, ContractError> {
+		super::iterator::collect_read_only_prefix(
+			limit,
+			batch_size,
+			self.get_blocked_accounts(),
+			async |n| self.get_blocked_accounts_expanded(n).await,
+		)
+		.await
+	}
+
+	/// Read a bounded prefix in a single VM script without an iterator session.
+	pub async fn get_blocked_accounts_expanded(
+		&self,
+		limit: usize,
+	) -> Result<Vec<H160>, ContractError> {
+		self.call_function_and_unwrap_iterator(
+			"getBlockedAccounts",
+			vec![],
+			limit,
+			Self::blocked_hash,
 		)
 		.await
 	}
@@ -298,9 +404,9 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		batch_size: usize,
 	) -> Result<Vec<H160>, ContractError> {
-		let batch_size = Self::checked_iterator_batch_size(batch_size)?;
+		super::iterator::checked_iterator_batch_size(batch_size)?;
 		let iterator = self.get_blocked_accounts().await?;
-		self.collect_all(iterator, batch_size).await
+		iterator.collect_all(batch_size).await
 	}
 
 	/// Blocks an account.
@@ -360,6 +466,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		fee: i64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setFeePerByte", fee, 0, Self::MAX_FEE_PER_BYTE)?;
 		self.invoke_function("setFeePerByte", vec![ContractParameter::integer(fee.into())])
 			.await
 	}
@@ -367,11 +474,14 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	/// Sets the execution fee factor.
 	///
 	/// This method requires committee approval.
-	/// After HF_Faun, the maximum value is increased to account for decimals.
+	/// Pass the raw network value. Before HF_Faun the range is 1..=100.
+	/// From HF_Faun it is 1..=1,000,000 picoGAS. The builder checks the
+	/// wider range offline and leaves fork-specific checks to the network.
 	pub async fn set_exec_fee_factor(
 		&self,
 		fee: u64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setExecFeeFactor", fee, 1, Self::MAX_EXEC_PICO_FEE_FACTOR)?;
 		self.invoke_function("setExecFeeFactor", vec![ContractParameter::integer(fee.into())])
 			.await
 	}
@@ -384,6 +494,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		price: u32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		check_policy_arg("setStoragePrice", price, 1, Self::MAX_STORAGE_PRICE)?;
 		self.invoke_function("setStoragePrice", vec![ContractParameter::integer(price.into())])
 			.await
 	}
@@ -399,11 +510,43 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		self.call_function_returning_iterator(
 			"getWhitelistFeeContracts",
 			vec![],
-			Arc::new(|item: StackItem| {
-				WhitelistedContract::from_stack_item(&item).map_err(|err| {
-					ContractError::UnexpectedReturnType(format!("WhitelistedContract: {err}"))
-				})
-			}),
+			Arc::new(Self::whitelist_record),
+		)
+		.await
+	}
+
+	fn whitelist_record(item: StackItem) -> Result<WhitelistedContract, ContractError> {
+		WhitelistedContract::from_stack_item(&item).map_err(|err| {
+			ContractError::UnexpectedReturnType(format!("WhitelistedContract: {err}"))
+		})
+	}
+
+	/// Read up to `limit` entries in node order and close any iterator session.
+	/// A bare iterator without a session or inline results is checked by one VM script.
+	pub async fn get_whitelist_fee_contracts_up_to(
+		&self,
+		limit: usize,
+		batch_size: usize,
+	) -> Result<Vec<WhitelistedContract>, ContractError> {
+		super::iterator::collect_read_only_prefix(
+			limit,
+			batch_size,
+			self.get_whitelist_fee_contracts(),
+			async |n| self.get_whitelist_fee_contracts_expanded(n).await,
+		)
+		.await
+	}
+
+	/// Read a bounded prefix in a single VM script without an iterator session.
+	pub async fn get_whitelist_fee_contracts_expanded(
+		&self,
+		limit: usize,
+	) -> Result<Vec<WhitelistedContract>, ContractError> {
+		self.call_function_and_unwrap_iterator(
+			"getWhitelistFeeContracts",
+			vec![],
+			limit,
+			Self::whitelist_record,
 		)
 		.await
 	}
@@ -427,55 +570,9 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		batch_size: usize,
 	) -> Result<Vec<WhitelistedContract>, ContractError> {
-		let batch_size = Self::checked_iterator_batch_size(batch_size)?;
+		super::iterator::checked_iterator_batch_size(batch_size)?;
 		let iterator = self.get_whitelist_fee_contracts().await?;
-		self.collect_all(iterator, batch_size).await
-	}
-
-	fn checked_iterator_batch_size(batch_size: usize) -> Result<i32, ContractError> {
-		if batch_size == 0 {
-			return Err(ContractError::InvalidArgError(
-				"Batch size must be greater than zero".to_string(),
-			));
-		}
-
-		i32::try_from(batch_size).map_err(|_| {
-			ContractError::InvalidArgError(format!("Batch size must not exceed {}", i32::MAX))
-		})
-	}
-
-	async fn collect_all<T>(
-		&self,
-		iterator: NeoIterator<'_, T, P>,
-		batch_size: i32,
-	) -> Result<Vec<T>, ContractError> {
-		let mut all_items = Vec::new();
-		let mut traverse_error: Option<ContractError> = None;
-
-		loop {
-			match iterator.traverse(batch_size).await {
-				Ok(batch) => {
-					if batch.is_empty() {
-						break;
-					}
-					all_items.extend(batch);
-				},
-				Err(err) => {
-					traverse_error = Some(err);
-					break;
-				},
-			}
-		}
-
-		if let Some(err) = traverse_error {
-			if let Err(term_err) = iterator.terminate_session().await {
-				tracing::warn!(error = %term_err, "Failed to terminate iterator session during error cleanup");
-			}
-			return Err(err);
-		}
-
-		iterator.terminate_session().await?;
-		Ok(all_items)
+		iterator.collect_all(batch_size).await
 	}
 
 	/// Sets a whitelisted contract method for fee exemption.
@@ -490,8 +587,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// * `contract_hash` - The contract to whitelist.
 	/// * `method` - The method name.
-	/// * `arg_count` - The number of arguments the method takes.
-	/// * `fixed_fee` - The fixed execution fee for this method.
+	/// * `arg_count` - The method arity, or -1 for a wildcard lookup.
+	/// * `fixed_fee` - The nonnegative fixed fee in GAS base units.
 	pub async fn set_whitelist_fee_contract(
 		&self,
 		contract_hash: &H160,
@@ -499,6 +596,8 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		arg_count: i32,
 		fixed_fee: i64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		WhitelistedContract::validate_fields(method, arg_count, fixed_fee)
+			.map_err(ContractError::InvalidArgError)?;
 		self.invoke_function(
 			"setWhitelistFeeContract",
 			vec![
@@ -520,13 +619,15 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// * `contract_hash` - The contract to remove from whitelist.
 	/// * `method` - The method name.
-	/// * `arg_count` - The number of arguments the method takes.
+	/// * `arg_count` - The method arity, or -1 for a wildcard lookup.
 	pub async fn remove_whitelist_fee_contract(
 		&self,
 		contract_hash: &H160,
 		method: &str,
 		arg_count: i32,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
+		WhitelistedContract::validate_fields(method, arg_count, 0)
+			.map_err(ContractError::InvalidArgError)?;
 		self.invoke_function(
 			"removeWhitelistFeeContract",
 			vec![
@@ -581,24 +682,17 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		hardfork: &str,
 	) -> Result<Option<u32>, ContractError> {
-		let output = self
-			.call_invoke_function(
+		let item = self
+			.call_function_returning_item(
 				"getHardforkActivationHeight",
 				vec![ContractParameter::string(hardfork.into())],
-				vec![],
 			)
 			.await?;
-		self.throw_if_fault_state(&output)?;
 
-		let item = output
-			.get_first_stack_item()
-			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
 		match item {
 			StackItem::Null => Ok(None),
-			_ => match item.as_int() {
-				Some(i) => Ok(Some(checked_vm_integer(i, "hardfork activation height")?)),
-				None => Err(ContractError::UnexpectedReturnType("Int".to_string())),
-			},
+			_ => crate::neo_contract::decode_token_integer(&item, "hardfork activation height")
+				.map(Some),
 		}
 	}
 
@@ -643,12 +737,7 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 	///
 	/// Available after HF_Huyao (introduced in Neo v3.11.x).
 	pub async fn get_temporary_storage_max_ttl(&self) -> Result<u64, ContractError> {
-		let value = self.call_function_returning_int("getTemporaryStorageMaxTTL", vec![]).await?;
-		u64::try_from(value).map_err(|_| {
-			ContractError::UnexpectedReturnType(
-				"TemporaryStorageMaxTTL must be a non-negative integer".to_string(),
-			)
-		})
+		self.read_policy_field(Self::TTL, vec![]).await
 	}
 
 	/// Builds a committee invocation that sets the maximum allowed TTL value
@@ -665,16 +754,12 @@ impl<'a, P: JsonRpcProvider + 'static> PolicyContract<'a, P> {
 		&self,
 		value: u64,
 	) -> Result<TransactionBuilder<'_, P>, ContractError> {
-		if value > Self::MAX_TEMPORARY_STORAGE_MAX_TTL {
-			return Err(ContractError::InvalidArgError(format!(
-				"TemporaryStorageMaxTTL must be between [0, {}], got {}",
-				Self::MAX_TEMPORARY_STORAGE_MAX_TTL,
-				value
-			)));
-		}
-		let value = i64::try_from(value).map_err(|_| {
-			ContractError::InvalidArgError("TemporaryStorageMaxTTL out of range".to_string())
-		})?;
+		check_policy_arg(
+			"setTemporaryStorageMaxTTL",
+			value,
+			0,
+			Self::MAX_TEMPORARY_STORAGE_MAX_TTL,
+		)?;
 		self.invoke_function(
 			"setTemporaryStorageMaxTTL",
 			vec![ContractParameter::integer(value.into())],
@@ -723,6 +808,79 @@ mod tests {
 			Some(session_id.to_string()),
 		)
 		.with_iterator_ids(vec![Some(iterator_id.to_string())])
+	}
+
+	#[tokio::test]
+	async fn offline_policy_proposals_check_bounds_before_script_generation() {
+		let p = PolicyContract::<MockProvider>::new(None);
+		macro_rules! check_range {
+			($method:ident, $min:expr, $max:expr) => {{
+				for n in [$min, $max] {
+					let tx = p.$method(n).await.unwrap();
+					assert!(tx.signers().is_empty());
+					assert!(tx.script().is_some());
+				}
+				for n in [$min - 1, $max + 1] {
+					assert!(
+						matches!(p.$method(n).await, Err(ContractError::InvalidArgError(_))),
+						"{}({n})",
+						stringify!($method)
+					);
+				}
+			}};
+		}
+		check_range!(set_fee_per_byte, 0, 100_000_000);
+		check_range!(set_exec_fee_factor, 1, 1_000_000);
+		check_range!(set_storage_price, 1, 10_000_000);
+		check_range!(set_milliseconds_per_block, 1, 30_000);
+		check_range!(set_max_valid_until_block_increment, 1, 86_400);
+		check_range!(set_max_traceable_blocks, 1, 2_102_400);
+		for n in [0, 1_000_000_000] {
+			p.set_attribute_fee(1, n).await.unwrap();
+		}
+		assert!(p.set_attribute_fee(1, 1_000_000_001).await.is_err());
+	}
+
+	#[tokio::test]
+	async fn policy_fee_queries_reject_impossible_values_without_rounding_fractional_factors() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let p = PolicyContract::new(Some(&client));
+		let reply = |n| {
+			provider.push_result(
+				"invokefunction",
+				json!({"state":"HALT","stack":[StackItem::Integer(n)]}),
+			)
+		};
+		reply(0);
+		assert_eq!(p.get_exec_fee_factor().await.unwrap(), 0);
+		reply(1);
+		assert_eq!(p.get_exec_pico_fee_factor().await.unwrap(), 1);
+		for n in [0, 1_000_001] {
+			reply(n);
+			assert!(p.get_exec_pico_fee_factor().await.is_err());
+		}
+		reply(101);
+		assert!(p.get_exec_fee_factor().await.is_err());
+		reply(100_000_001);
+		assert!(p.get_fee_per_byte().await.is_err());
+		reply(0);
+		assert!(p.get_storage_price().await.is_err());
+		reply(1_000_000_001);
+		assert!(p.get_attribute_fee(1).await.is_err());
+	}
+
+	#[tokio::test]
+	async fn fixed_fee_builders_allow_wildcard_arity_and_zero_fee_but_reject_invalid_parameters() {
+		let p = PolicyContract::<MockProvider>::new(None);
+		let h = H160::repeat_byte(1);
+		p.set_whitelist_fee_contract(&h, "transfer", -1, 0).await.unwrap();
+		p.remove_whitelist_fee_contract(&h, "transfer", -1).await.unwrap();
+		assert!(p.set_whitelist_fee_contract(&h, "transfer", 4, -1).await.is_err());
+		for (name, count) in [("", 0), ("transfer", -2)] {
+			assert!(p.set_whitelist_fee_contract(&h, name, count, 0).await.is_err());
+			assert!(p.remove_whitelist_fee_contract(&h, name, count).await.is_err());
+		}
 	}
 
 	#[test]
@@ -826,6 +984,207 @@ mod tests {
 	#[test]
 	fn test_policy_contract_name() {
 		assert_eq!(PolicyContract::<MockProvider>::NAME, "PolicyContract");
+	}
+
+	#[tokio::test]
+	async fn policy_prefixes_validate_limits_and_expand_only_unavailable_iterators() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let p = PolicyContract::new(Some(&client));
+		assert!(p.get_blocked_accounts_up_to(0, 0).await.unwrap().is_empty());
+		assert!(p.get_whitelist_fee_contracts_up_to(2, 0).await.is_err());
+		assert!(provider.take_requests().is_empty());
+
+		provider.push_result(
+			"invokefunction",
+			json!({"state":"HALT","stack":[{"type":"InteropInterface"}]}),
+		);
+		provider.push_result("invokescript",json!({"state":"HALT","gasconsumed":"1","stack":[StackItem::Array(vec![StackItem::ByteString(vec![9;20])])]}));
+		assert_eq!(p.get_blocked_accounts_up_to(1, 2).await.unwrap(), [H160::repeat_byte(9)]);
+		let calls = provider.take_requests();
+		assert_eq!(calls.len(), 2);
+		assert_eq!(calls[0].1[1], "getBlockedAccounts");
+		assert_eq!(calls[1].0, "invokescript");
+	}
+
+	#[tokio::test]
+	async fn policy_iterators_reject_multiple_results_and_close_session_before_returning() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let p = PolicyContract::new(Some(&client));
+		provider.push_result("invokefunction",json!({"state":"HALT","session":"s","stack":[{"type":"InteropInterface","id":"it"},StackItem::Integer(1)]}));
+		provider.push_result("terminatesession", json!(true));
+		assert!(matches!(
+			p.get_whitelist_fee_contracts_up_to(1, 2).await,
+			Err(ContractError::InvalidResponse(_))
+		));
+		let calls = provider.take_requests();
+		assert_eq!(calls.len(), 2);
+		assert_eq!(calls[1], ("terminatesession".into(), json!(["s"])));
+	}
+
+	#[tokio::test]
+	async fn expanded_iterator_reads_inline_without_an_rpc_session() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = PolicyContract::new(Some(&client));
+		for values in
+			[vec![], vec![StackItem::Integer(1), StackItem::Integer(2), StackItem::Integer(3)]]
+		{
+			provider.push_result(
+				"invokefunction",
+				json!({"state":"HALT","stack":[
+					{"type":"InteropInterface","iterator":values}
+				]}),
+			);
+			let iter = contract
+				.call_function_returning_iterator("items", vec![], std::sync::Arc::new(Ok))
+				.await
+				.unwrap();
+			assert_eq!(iter.collect_all(2).await.unwrap(), values);
+			assert_eq!(provider.take_requests().len(), 1);
+		}
+	}
+
+	#[tokio::test]
+	async fn expanded_iterator_preserves_session_prefix_and_remaining_limit() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = PolicyContract::new(Some(&client));
+		provider.push_result("invokefunction",json!({"state":"HALT","session":"s","stack":[
+			{"type":"InteropInterface","interface":"IIterator","id":"it","iterator":[StackItem::Integer(1),StackItem::Integer(2)]}
+		]}));
+		provider.push_result("traverseiterator", json!([StackItem::Integer(3)]));
+		provider.push_result("terminatesession", json!(true));
+		let iter = contract
+			.call_function_returning_iterator("items", vec![], std::sync::Arc::new(Ok))
+			.await
+			.unwrap();
+		let values = iter.collect_up_to(3, 10).await.unwrap();
+		assert_eq!(values, [StackItem::Integer(1), StackItem::Integer(2), StackItem::Integer(3)]);
+		let requests = provider.take_requests();
+		assert_eq!(requests.len(), 3);
+		assert_eq!(requests[1], ("traverseiterator".into(), json!(["s", "it", 1])));
+		assert_eq!(requests[2], ("terminatesession".into(), json!(["s"])));
+	}
+
+	#[tokio::test]
+	async fn expanded_iterator_truncation_is_not_exhaustion() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = PolicyContract::new(Some(&client));
+		provider.push_result(
+			"invokefunction",
+			json!({"state":"HALT","stack":[
+				{"type":"InteropInterface","iterator":[StackItem::Integer(7)],"truncated":true}
+			]}),
+		);
+		for limit in [1, 2, usize::MAX] {
+			let iter = contract
+				.call_function_returning_iterator("items", vec![], std::sync::Arc::new(Ok))
+				.await
+				.unwrap();
+			assert!(!iter.has_session());
+			assert!(iter.is_truncated());
+			assert!(iter.traverse(0).await.unwrap().is_empty());
+			let result = iter.collect_up_to(limit, 2).await;
+			if limit == 1 {
+				assert_eq!(result.unwrap(), [StackItem::Integer(7)]);
+			} else {
+				assert!(matches!(result, Err(ContractError::IteratorTruncated)));
+			}
+			assert_eq!(provider.take_requests().len(), 1);
+		}
+	}
+
+	#[tokio::test]
+	async fn expanded_iterator_prefix_can_satisfy_a_limit_without_traversal() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = PolicyContract::new(Some(&client));
+		provider.push_result(
+			"invokefunction",
+			json!({"state":"HALT","session":"s","stack":[
+				{"type":"InteropInterface","id":"i","iterator":[StackItem::Integer(1),StackItem::Integer(2)]}
+			]}),
+		);
+		provider.push_result("terminatesession", json!(true));
+		let iter = contract
+			.call_function_returning_iterator("items", vec![], std::sync::Arc::new(Ok))
+			.await
+			.unwrap();
+		assert!(iter.has_session());
+		assert!(!iter.is_truncated());
+		assert_eq!(iter.collect_up_to(1, 32).await.unwrap(), [StackItem::Integer(1)]);
+		let requests = provider.take_requests();
+		assert_eq!(requests.len(), 2);
+		assert_eq!(requests[1], ("terminatesession".into(), json!(["s"])));
+	}
+
+	#[tokio::test]
+	async fn expanded_iterator_invalid_data_closes_session_even_if_cleanup_fails() {
+		for (values, truncated) in [
+			(json!("bad"), json!(false)),
+			(json!([]), json!("true")),
+			(json!([{"type":"invalid"}]), json!(false)),
+		] {
+			let provider = MockProvider::new();
+			let client = RpcClient::new(provider.clone());
+			let contract = PolicyContract::new(Some(&client));
+			provider.push_result(
+				"invokefunction",
+				json!({"state":"HALT","session":"s","stack":[
+					{"type":"InteropInterface","id":"i","iterator":values,"truncated":truncated}
+				]}),
+			);
+			provider.push_result("terminatesession", json!(false));
+			let err = contract.get_blocked_accounts().await.unwrap_err();
+			assert!(err.to_string().contains("stack[0]"), "{err}");
+			let requests = provider.take_requests();
+			assert_eq!(requests.len(), 2);
+			assert_eq!(requests[1], ("terminatesession".into(), json!(["s"])));
+		}
+	}
+
+	#[tokio::test]
+	async fn invalid_iterator_response_closes_the_open_session() {
+		for id in [None, Some(""), Some("  ")] {
+			let provider = MockProvider::new();
+			let client = RpcClient::new(provider.clone());
+			let contract = PolicyContract::new(Some(&client));
+			let result = iterator_invocation_result("session", "id")
+				.with_iterator_ids(vec![id.map(str::to_owned)]);
+			provider.push_result("invokefunction", serde_json::to_value(result).unwrap());
+			provider.push_result("terminatesession", json!(true));
+			assert!(matches!(
+				contract.get_blocked_accounts().await,
+				Err(ContractError::InvalidResponse(_))
+			));
+			let requests = provider.take_requests();
+			assert_eq!(requests.len(), 2);
+			assert_eq!(requests[1], ("terminatesession".into(), json!(["session"])));
+		}
+	}
+
+	#[tokio::test]
+	async fn unwrap_iterator_respects_the_limit_before_mapping() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = PolicyContract::new(Some(&client));
+		let empty = contract
+			.call_function_and_unwrap_iterator("items", vec![], 0, Ok)
+			.await
+			.unwrap();
+		assert!(empty.is_empty());
+		assert!(provider.take_requests().is_empty());
+		provider.push_result(
+			"invokescript",
+			json!({
+				"state":"HALT", "gasconsumed":"1", "stack":[StackItem::Array(vec![StackItem::Integer(1),StackItem::Integer(2)])]
+			}),
+		);
+		let result = contract.call_function_and_unwrap_iterator("items", vec![], 1, Ok).await;
+		assert!(matches!(result, Err(ContractError::InvalidResponse(_))));
 	}
 
 	#[tokio::test]

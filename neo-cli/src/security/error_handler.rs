@@ -68,20 +68,17 @@ impl RetryHandler {
 		Fut: Future<Output = Result<T, CliError>>,
 	{
 		let mut attempt = 0;
-		let mut last_error: Option<String> = None;
+		let mut last_error: Option<CliError> = None;
 
 		while attempt < self.config.max_attempts {
 			match operation().await {
 				Ok(result) => return Ok(result),
 				Err(e) => {
 					attempt += 1;
-					last_error = Some(e.to_string());
 
-					// Check if error is retryable
-					if !self
-						.is_retryable(&CliError::Network(last_error.clone().unwrap_or_default()))
-					{
-						return Err(CliError::Network(last_error.unwrap_or_default()));
+					// Check if error is retryable before consuming it
+					if !self.is_retryable(&e) {
+						return Err(e);
 					}
 
 					if attempt < self.config.max_attempts {
@@ -93,15 +90,17 @@ impl RetryHandler {
 							delay,
 							e
 						);
+						last_error = Some(e);
 						sleep(delay).await;
+					} else {
+						last_error = Some(e);
 					}
 				},
 			}
 		}
 
-		Err(CliError::Network(
-			last_error.unwrap_or_else(|| "Max retry attempts exceeded".to_string()),
-		))
+		Err(last_error
+			.unwrap_or_else(|| CliError::Network("Max retry attempts exceeded".to_string())))
 	}
 
 	/// Calculate delay with exponential backoff and optional jitter
@@ -406,5 +405,24 @@ mod tests {
 
 		assert!(!breaker.is_closed());
 		assert_eq!(breaker.state, CircuitState::Open);
+	}
+
+	#[tokio::test]
+	async fn test_retry_handler_returns_non_retryable_error_immediately() {
+		let handler = RetryHandler::new(RetryConfig::fast());
+		let attempts = std::sync::Arc::new(std::sync::Mutex::new(0u32));
+
+		let result: Result<(), CliError> = handler
+			.retry(|| {
+				let attempts = attempts.clone();
+				async move {
+					*attempts.lock().unwrap() += 1;
+					Err(CliError::InvalidInput("bad arg".to_string()))
+				}
+			})
+			.await;
+
+		assert!(matches!(result, Err(CliError::InvalidInput(msg)) if msg == "bad arg"));
+		assert_eq!(*attempts.lock().unwrap(), 1);
 	}
 }

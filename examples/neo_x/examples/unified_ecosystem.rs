@@ -5,7 +5,7 @@ use neo3::sdk::unified::EcosystemClient;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// 1. Initialize N3 Provider (Optional if you just want EVM, but useful for bridge/unified)
-	let n3_provider = HttpProvider::new("https://mainnet1.neo.org:443")?;
+	let n3_provider = HttpProvider::new(neo3::sdk::Network::MainNet.rpc_url())?;
 	let n3_client = RpcClient::new(n3_provider);
 
 	// 2. Setup Neo X EVM components

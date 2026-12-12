@@ -1,77 +1,53 @@
-# Neo CLI Integration Tests
+# Neo CLI integration tests
 
-This directory contains integration tests for the `neo-cli` commands. These tests verify that the CLI commands work correctly by executing the actual binary and checking its output.
-
-## Running the Tests
-
-To run all integration tests:
+Run these commands from the workspace root. Cargo builds the CLI and supplies
+its path to the test harness.
 
 ```bash
-cargo test --test integration_tests
+cargo test --locked -p neo-cli --test integration_tests
+cargo test --locked -p neo-cli --test integration_tests wallet_tests
+cargo test --locked -p neo-cli --test integration_tests network_profiles_are_verified_saved_and_reloaded
 ```
 
-To run a specific test:
+## Coverage
+
+- Network and initialization tests verify saved profiles, one-time overrides,
+  network magic checks and JSON output.
+- Contract and token tests inspect outgoing RPC parameters and check both
+  successful execution and VM failures.
+- NeoFS tests verify gateway selection, binary transfers, HTTP error handling
+  and preservation of existing files on download failure.
+- Wallet tests create temporary wallets, reload edits and query a watch-only
+  address against a local node.
+- Generator tests render every template, check manifests and verify that existing project files survive a repeat invocation. Blockchain tests cover command parsing, optional status counters, network mismatches and interrupted exports.
+
+## Running generated Rust clients
+
+After building the CLI and caching the Rust dependencies, run the following from
+the workspace root with Python 3.9 or later. The script expects the CLI in the
+default `target/debug` directory.
 
 ```bash
-cargo test --test integration_tests wallet_tests::test_wallet_create
+cargo build --locked -p neo-cli
+python neo-cli/tests/check_templates.py
 ```
 
-To run all tests in a specific module:
+The script generates all five packages in a temporary Cargo workspace and
+redirects their `neo3` dependency to this checkout. It runs Cargo offline,
+tests the bundled configuration and starts a loopback JSON-RPC server. The
+clients must report the expected block height, preserve NEP-17 precision and
+return an error when the node reports a VM fault. The script does not compile
+Python contracts or submit transactions.
 
-```bash
-cargo test --test integration_tests wallet_tests
-```
+## Adding tests
 
-## Test Structure
+`CliTest::new()` creates an isolated home directory. Keep generated files in
+`cli.temp_dir`. `cli.run(&[...])` launches a fresh process, so pass the profile
+or wallet path to each invocation. Use `assert_success` and
+`assert_output_contains` for successful commands. For errors, check the failure
+status and the expected diagnostic.
 
-The tests are organized into modules based on the CLI command categories:
-
-- `wallet_tests.rs`: Tests for wallet commands
-- `blockchain_tests.rs`: Tests for blockchain commands
-- `network_tests.rs`: Tests for network commands
-- `contract_tests.rs`: Tests for contract commands
-- `defi_tests.rs`: Tests for DeFi commands
-- `init_tests.rs`: Tests for initialization commands
-
-## Adding New Tests
-
-To add a new test:
-
-1. Identify the appropriate module for your test
-2. Create a new test function with the `#[test]` attribute
-3. Use the `CliTest` utility to create a test environment
-4. Execute CLI commands using the `run()` or `run_with_input()` methods
-5. Verify the results using the assertion helpers
-
-Example:
-
-```rust
-#[test]
-fn test_new_command() {
-    let cli = CliTest::new();
-    
-    let output = cli.run(&["command", "subcommand", "--flag", "value"]);
-    
-    assert_success(&output);
-    assert_output_contains(&output, "Expected output");
-}
-```
-
-## Test Utilities
-
-The `utils.rs` file provides helpful utilities for testing:
-
-- `CliTest`: A struct that sets up a test environment
-- `assert_success`: Verifies that a command executed successfully
-- `assert_output_contains`: Checks if the command output contains an expected string
-- `assert_output_matches`: Checks if the output matches a regex pattern
-
-## Notes on Test Execution
-
-These tests execute the actual `neo-cli` binary, so they require:
-
-1. The binary to be built before testing
-2. Internet connectivity for tests that interact with the Neo blockchain
-3. Some tests may take longer to run due to blockchain interactions
-
-Some blockchain-dependent tests may be marked with `#[ignore]` to skip them during regular testing. 
+`LocalServer::rpc` replies to JSON-RPC requests on an ephemeral loopback port.
+`LocalServer::new` handles HTTP requests, and `LocalServer::raw` can simulate
+partial or truncated responses. Check the captured request path and body when
+testing network behavior. These fixtures require no public node or live wallet.

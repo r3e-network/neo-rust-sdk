@@ -21,6 +21,9 @@ use crate::{
 /// # Returns
 ///
 /// A `ScriptHash` instance representing the script hash of the MultiSig script.
+#[deprecated(
+	note = "Use try_public_keys_to_scripthash instead — public_keys_to_scripthash panics on invalid input"
+)]
 pub fn public_keys_to_scripthash(
 	public_keys: &mut [Secp256r1PublicKey],
 	threshold: usize,
@@ -37,23 +40,10 @@ pub fn try_public_keys_to_scripthash(
 	public_keys: &mut [Secp256r1PublicKey],
 	threshold: usize,
 ) -> Result<ScriptHash, BuilderError> {
-	let threshold_u8 =
-		u8::try_from(threshold).ok().filter(|value| *value > 0).ok_or_else(|| {
-			BuilderError::SignerConfiguration(
-				"multi-sig threshold must be greater than zero".to_string(),
-			)
-		})?;
-
-	if threshold > public_keys.len() {
-		return Err(BuilderError::SignerConfiguration(format!(
-			"multi-sig threshold {} exceeds public key count {}",
-			threshold,
-			public_keys.len()
-		)));
-	}
-
-	let script = ScriptBuilder::build_multi_sig_script(public_keys, threshold_u8)?;
-	Ok(ScriptHash::from_script(&script))
+	let threshold = u8::try_from(threshold).map_err(|_| {
+		BuilderError::SignerConfiguration(format!("Multi-sig threshold {threshold} exceeds 255"))
+	})?;
+	Ok(crate::builder::VerificationScript::try_from_multi_sig(public_keys, threshold)?.hash())
 }
 
 /// Converts a public key to a script hash.
@@ -172,6 +162,7 @@ mod tests {
 
 	#[test]
 	#[should_panic(expected = "invalid multi-sig input")]
+	#[allow(deprecated)]
 	fn test_public_keys_to_scripthash_panics_instead_of_returning_zero_hash() {
 		let key_pair = KeyPair::generate().unwrap();
 		let mut public_keys = vec![KeyPairExt::public_key_ref(&key_pair)];

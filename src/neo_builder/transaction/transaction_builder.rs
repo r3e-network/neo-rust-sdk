@@ -26,7 +26,7 @@
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 ///     let client = RpcClient::new(provider);
 ///     let tx_builder = TransactionBuilder::with_client(&client);
 ///     let tx_builder = tx_builder.version(0);
@@ -44,10 +44,11 @@
 /// This builder implements `Debug`, `Clone`, `Eq`, `PartialEq`, and `Hash` traits.
 /// It uses generics to allow for different types of JSON-RPC providers.
 use std::{
-	collections::{HashMap, HashSet},
+	collections::HashMap,
 	fmt::Debug,
 	hash::{Hash, Hasher},
 	iter::Iterator,
+	sync::Arc,
 };
 
 use crate::builder::SignerTrait;
@@ -58,16 +59,15 @@ use once_cell::sync::Lazy;
 use primitive_types::H160;
 // Import from neo_types
 use crate::neo_types::{
-	Bytes, ContractParameter, ContractParameterExt, InvocationResult, ScriptHash, StackValueExt,
+	Bytes, ContractParameter, ContractParameterExt, InvocationResult, ScriptHash,
 };
 
 // Import transaction types from neo_builder
 use crate::neo_builder::{
 	BuilderError,
 	transaction::{
-		NotValidBefore, Signer, SignerType, Transaction, TransactionAttribute,
-		TransactionAttributeExt, TransactionError, VerificationScript, Witness, WitnessExt,
-		WitnessScope,
+		Signer, SignerType, Transaction, TransactionAttribute, TransactionAttributeExt,
+		TransactionError, VerificationScript, Witness, WitnessExt, WitnessScope,
 	},
 };
 
@@ -75,14 +75,9 @@ use crate::neo_builder::{
 use crate::{
 	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
 	neo_config::{NEOCONFIG, NeoConstants},
-	neo_crypto::{
-		KeyPairExt, Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature, utils::ToHexString,
-	},
+	neo_crypto::{KeyPairExt, Secp256r1PublicKey, Secp256r1PublicKeyExt, Secp256r1Signature},
 	neo_protocol::AccountTrait,
 };
-
-// Helper functions
-use crate::neo_clients::public_key_to_script_hash;
 
 // Import Account from neo_protocol
 use crate::neo_protocol::Account;
@@ -99,14 +94,82 @@ pub struct TransactionBuilder<'a, P: JsonRpcProvider + 'static> {
 	additional_network_fee: u64,
 	#[getset(get = "pub")]
 	additional_system_fee: u64,
+	system_margin_percent: u8,
 	#[getset(get = "pub")]
 	attributes: Vec<TransactionAttribute>,
 	#[getset(get = "pub")]
 	script: Option<Bytes>,
-	fee_consumer: Option<Box<dyn Fn(i64, i64) + Send + Sync>>,
+	fee_consumer: Option<Arc<dyn Fn(i64, i64) + Send + Sync>>,
 	fee_error: Option<TransactionError>,
 	allows_transmission_on_fault: Option<bool>,
 	multi_sig_signatures: HashMap<H160, Vec<(Secp256r1PublicKey, Secp256r1Signature)>>,
+}
+
+// Freeze the locally validated payload while the SDK resolves the expiry.
+// Only the validity height may change before pricing and signing.
+pub(crate) struct SigningPlan<'a, P: JsonRpcProvider + 'static> {
+	builder: TransactionBuilder<'a, P>,
+	client: &'a RpcClient<P>,
+}
+
+impl<'a, P: JsonRpcProvider + 'static> SigningPlan<'a, P> {
+	pub(crate) fn valid_until_block(mut self, block: u32) -> Result<Self, TransactionError> {
+		self.builder = self.builder.valid_until_block(block)?;
+		Ok(self)
+	}
+
+	// Resolve the signing network before pricing so the first transaction
+	// uses the node's actual validity limit. The SDK resolves it with expiry.
+	async fn sign(self, transfer: bool) -> Result<Transaction<'a, P>, BuilderError> {
+		let magic = self.client.network().await.map_err(TransactionError::from)?;
+		self.sign_with_checks(magic, transfer, |_, _| Ok(())).await
+	}
+
+	pub(crate) async fn sign_with_checks(
+		mut self,
+		magic: u32,
+		require_transfer_success: bool,
+		check_fees: impl FnOnce(i64, i64) -> Result<(), BuilderError>,
+	) -> Result<Transaction<'a, P>, BuilderError> {
+		let multi_sig_signatures_snapshot = std::mem::take(&mut self.builder.multi_sig_signatures);
+
+		let client = self.client;
+		let mut unsigned_tx =
+			self.builder.build_validated_tx(client, require_transfer_success).await?;
+		check_fees(unsigned_tx.sys_fee, unsigned_tx.net_fee)?;
+		let tx_bytes = unsigned_tx.get_hash_data_for_network(magic)?;
+
+		for signer in &unsigned_tx.signers {
+			let witness = match signer {
+				Signer::AccountSigner(signer) if signer.account().is_multi_sig() => {
+					let collected = multi_sig_signatures_snapshot
+						.get(signer.get_signer_hash())
+						.map(Vec::as_slice)
+						.unwrap_or_default();
+					TransactionBuilder::<P>::create_multi_sig_witness_for_account(
+						signer.account(),
+						collected,
+						&tx_bytes,
+					)?
+				},
+				Signer::AccountSigner(signer) => {
+					let key = TransactionBuilder::<P>::signing_key(signer.account())?;
+					super::witness::single_sig_witness(&tx_bytes, key)?
+				},
+				Signer::ContractSigner(signer) => {
+					super::witness::contract_witness(signer.verify_params())?
+				},
+				Signer::TransactionSigner(_) => {
+					return Err(BuilderError::SignerConfiguration(
+						"A transaction signer has no local account".into(),
+					));
+				},
+			};
+			unsigned_tx.witnesses.push(witness);
+		}
+		unsigned_tx.refresh_signed_size()?;
+		Ok(unsigned_tx)
+	}
 }
 
 impl<'a, P: JsonRpcProvider + 'static> Debug for TransactionBuilder<'a, P> {
@@ -120,7 +183,8 @@ impl<'a, P: JsonRpcProvider + 'static> Debug for TransactionBuilder<'a, P> {
 			.field("additional_system_fee", &self.additional_system_fee)
 			.field("attributes", &self.attributes)
 			.field("script", &self.script)
-			// .field("fee_consumer", &self.fee_consumer)
+			.field("system_margin_percent", &self.system_margin_percent)
+			.field("has_fee_consumer", &self.fee_consumer.is_some())
 			.field("fee_error", &self.fee_error)
 			.field("allows_transmission_on_fault", &self.allows_transmission_on_fault)
 			.finish()
@@ -137,11 +201,11 @@ impl<'a, P: JsonRpcProvider + 'static> Clone for TransactionBuilder<'a, P> {
 			signers: self.signers.clone(),
 			additional_network_fee: self.additional_network_fee,
 			additional_system_fee: self.additional_system_fee,
+			system_margin_percent: self.system_margin_percent,
 			attributes: self.attributes.clone(),
 			script: self.script.clone(),
-			// fee_consumer: self.fee_consumer.clone(),
-			fee_consumer: None,
-			fee_error: None,
+			fee_consumer: self.fee_consumer.clone(),
+			fee_error: self.fee_error.clone(),
 			allows_transmission_on_fault: self.allows_transmission_on_fault,
 			multi_sig_signatures: self.multi_sig_signatures.clone(),
 		}
@@ -158,6 +222,7 @@ impl<'a, P: JsonRpcProvider + 'static> PartialEq for TransactionBuilder<'a, P> {
 			&& self.signers == other.signers
 			&& self.additional_network_fee == other.additional_network_fee
 			&& self.additional_system_fee == other.additional_system_fee
+			&& self.system_margin_percent == other.system_margin_percent
 			&& self.attributes == other.attributes
 			&& self.script == other.script
 			&& self.allows_transmission_on_fault == other.allows_transmission_on_fault
@@ -172,6 +237,7 @@ impl<'a, P: JsonRpcProvider + 'static> Hash for TransactionBuilder<'a, P> {
 		self.signers.hash(state);
 		self.additional_network_fee.hash(state);
 		self.additional_system_fee.hash(state);
+		self.system_margin_percent.hash(state);
 		// The canonical `TransactionAttribute` does not implement `Hash`;
 		// hashing its canonical binary encoding is content-equivalent.
 		for attribute in &self.attributes {
@@ -204,11 +270,27 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		self
 	}
 
+	/// Use the same execution quote for the base fee and the SDK's priority margin.
+	#[must_use]
+	pub(crate) fn with_fee_policy(mut self, policy: crate::sdk::FeePolicy) -> Self {
+		use crate::sdk::FeePolicy;
+		let (percent, system, network) = match policy {
+			FeePolicy::Dynamic { priority } => (priority.margin_percent(), 0, 0),
+			FeePolicy::Fixed { additional_system_fee, additional_network_fee } => {
+				(0, additional_system_fee, additional_network_fee)
+			},
+		};
+		self.system_margin_percent = percent;
+		self.additional_system_fee = system;
+		self.additional_network_fee = network;
+		self
+	}
+
 	/// Sets the additional network fee.
 	///
 	/// # Arguments
 	///
-	/// * `fee` - The additional network fee in GAS.
+	/// * `fee` - The additional network fee in GAS base units.
 	///
 	/// # Returns
 	///
@@ -223,7 +305,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Arguments
 	///
-	/// * `fee` - The additional system fee in GAS.
+	/// * `fee` - The additional system fee in GAS base units.
 	///
 	/// # Returns
 	///
@@ -261,6 +343,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// let tx_builder: TransactionBuilder<'_, HttpProvider> = TransactionBuilder::default();
 	/// ```
+	#[must_use]
 	pub fn new() -> Self {
 		Self {
 			client: None,
@@ -270,6 +353,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			signers: Vec::new(),
 			additional_network_fee: 0,
 			additional_system_fee: 0,
+			system_margin_percent: 0,
 			attributes: Vec::new(),
 			script: None,
 			fee_consumer: None,
@@ -296,7 +380,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
 	/// # Ok(())
@@ -312,6 +396,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			signers: Vec::new(),
 			additional_network_fee: 0,
 			additional_system_fee: 0,
+			system_margin_percent: 0,
 			attributes: Vec::new(),
 			script: None,
 			fee_consumer: None,
@@ -392,7 +477,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Arguments
 	///
-	/// * `version` - The transaction version (typically 0 for Neo N3).
+	/// * `version` - The transaction version. N3 builders accept version 0.
 	///
 	/// # Returns
 	///
@@ -405,7 +490,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
 	/// let tx_builder = tx_builder.version(0);
@@ -438,14 +523,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
 	/// let tx_builder = tx_builder.nonce(1234567890)?;
 	/// # Ok(())
 	/// # }
 	/// ```
-	#[must_use]
 	pub fn nonce(mut self, nonce: u32) -> Result<Self, TransactionError> {
 		// u32 can't exceed u32::MAX, so this check is redundant
 		// Keeping the function signature for API compatibility
@@ -476,18 +560,17 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	///     let client = RpcClient::new(provider);
 	///     
-	///     let current_height = client.get_block_count().await?;
+	///     let current_height = client.get_block_count().await?.checked_sub(1).ok_or("empty chain")?;
 	///     
 	///     let tx_builder = TransactionBuilder::with_client(&client);
-	///     let tx_builder = tx_builder.valid_until_block(current_height + 5760)?; // Valid for ~1 day
+	///     let tx_builder = tx_builder.valid_until_block(current_height.saturating_add(10))?;
 	///     
 	///     Ok(())
 	/// }
 	/// ```
-	#[must_use]
 	pub fn valid_until_block(mut self, block: u32) -> Result<Self, TransactionError> {
 		if block == 0 {
 			return Err(TransactionError::InvalidBlock);
@@ -503,12 +586,10 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	// 	self
 	// }
 
-	#[must_use]
 	pub fn first_signer(self, sender: &Account) -> Result<Self, TransactionError> {
 		self.first_signer_by_hash(&sender.get_script_hash())
 	}
 
-	#[must_use]
 	pub fn first_signer_by_hash(mut self, sender: &H160) -> Result<Self, TransactionError> {
 		if self.signers.iter().any(|s| s.get_scope() == WitnessScope::NONE) {
 			return Err(TransactionError::ScriptFormat("This transaction contains a signer with fee-only witness scope that will cover the fees. Hence, the order of the signers does not affect the payment of the fees.".to_string()));
@@ -547,7 +628,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 
 		let result = client
 			.rpc_client()
-			.invoke_script(script.to_hex_string(), self.signers.clone())
+			.invoke_script_bytes(script, &self.signers)
 			.await
 			.map_err(TransactionError::ProviderError)?;
 		Ok(result)
@@ -567,7 +648,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     let tx_builder = TransactionBuilder::with_client(&client);
@@ -584,7 +665,6 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		self.get_unsigned_tx().await
 	}
 
-	// Get unsigned transaction
 	/// Validates the transaction builder configuration before building.
 	///
 	/// This method performs pre-flight validation to catch configuration errors
@@ -592,6 +672,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// # Validation Checks
 	///
+	/// - Version is zero
+	/// - NotValidBefore leaves a possible height before expiry
 	/// - At least one signer is present
 	/// - Script is set and non-empty
 	/// - No duplicate signers
@@ -609,43 +691,64 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
-	/// let mut tx_builder = TransactionBuilder::with_client(&client);
-	/// # Ok(())
-	/// # }
+	/// let tx_builder = TransactionBuilder::with_client(&client);
 	///
 	/// // Validate before building
 	/// match tx_builder.validate() {
 	///     Ok(()) => println!("Configuration is valid"),
 	///     Err(e) => println!("Validation failed: {}", e),
 	/// }
+	/// # Ok(())
+	/// # }
 	/// ```
 	pub fn validate(&self) -> Result<(), TransactionError> {
+		super::policy::check_version(self.version)?;
 		// Check signers
 		if self.signers.is_empty() {
 			return Err(TransactionError::NoSigners);
 		}
 
-		// Check for duplicate signers
-		let mut seen_signers = std::collections::HashSet::new();
-		for signer in &self.signers {
-			let signer_hash = signer.get_signer_hash();
-			if !seen_signers.insert(signer_hash) {
-				return Err(TransactionError::DuplicateSigner);
-			}
+		Signer::validate_list(&self.signers)?;
+		self.check_and_throw_if_max_attributes_exceeded(self.signers.len(), self.attributes.len())?;
+		for attribute in &self.attributes {
+			attribute.try_size()?;
 		}
 
-		// Check signer limits
-		if self.signers.len() > NeoConstants::MAX_SIGNER_SUBITEMS as usize {
-			return Err(TransactionError::TooManySigners);
-		}
+		// Even a future transaction must have at least one possible height.
+		super::policy::check_window(
+			&self.attributes,
+			self.valid_until_block.unwrap_or(u32::MAX),
+			u32::MAX,
+		)?;
 
 		// Check script
 		match &self.script {
 			None => return Err(TransactionError::NoScript),
 			Some(script) if script.is_empty() => return Err(TransactionError::EmptyScript),
+			Some(script) if script.len() > NeoConstants::MAX_TRANSACTION_SCRIPT_SIZE as usize => {
+				return Err(TransactionError::TxTooLarge);
+			},
 			Some(_) => {},
+		}
+
+		if self
+			.additional_system_fee
+			.checked_add(self.additional_network_fee)
+			.is_none_or(|total| total > i64::MAX as u64)
+		{
+			return Err(TransactionError::IllegalState("Additional fees exceed i64::MAX".into()));
+		}
+
+		// The unsigned wire format does not contain verification arguments.
+		// Check them before block height and system fee requests.
+		for contract in self.signers.iter().filter_map(Signer::as_contract_signer) {
+			super::witness::contract_invocation(contract.verify_params()).map_err(|err| {
+				TransactionError::TransactionConfiguration(format!(
+					"Invalid contract witness: {err}"
+				))
+			})?;
 		}
 
 		// Check client is set
@@ -669,104 +772,110 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
-	/// # Ok(())
-	/// # }
 	///
 	/// if tx_builder.is_ready() {
 	///     println!("Ready to build transaction");
 	/// }
+	/// # Ok(())
+	/// # }
 	/// ```
 	pub fn is_ready(&self) -> bool {
 		self.validate().is_ok()
 	}
 
-	pub async fn get_unsigned_tx(mut self) -> Result<Transaction<'a, P>, TransactionError> {
-		// Perform pre-flight validation (checks signers, script, client, etc.)
+	/// Build and price the unsigned transaction. Automatic expiry uses
+	/// the endpoint's cached `getversion` limit and a fresh `getblockcount`.
+	/// High-priority transactions also query the current committee.
+	pub async fn get_unsigned_tx(self) -> Result<Transaction<'a, P>, TransactionError> {
+		let client = self.validated_client()?;
+		client.verify_expected_network().await?;
+		self.build_validated_tx(client, false).await
+	}
+
+	fn validated_client(&self) -> Result<&'a RpcClient<P>, TransactionError> {
 		self.validate()?;
+		if !self.signers.iter().any(Self::is_account_signer) {
+			return Err(TransactionError::TransactionConfiguration(
+				"A transaction requires at least one signing account (i.e. an AccountSigner). None was provided.".into()
+			));
+		}
+		self.client
+			.ok_or_else(|| TransactionError::IllegalState("Missing RPC client".into()))
+	}
 
-		// Dedup signers — remove all duplicates, not just consecutive ones
-		let mut seen = Vec::with_capacity(self.signers.len());
-		self.signers.retain(|s| {
-			if seen.iter().any(|prev| prev == s) {
-				false
-			} else {
-				seen.push(s.clone());
-				true
-			}
-		});
-
-		// Client is guaranteed to be Some after validate()
-		let client = self.client.ok_or_else(|| {
-			TransactionError::IllegalState("Client validated in validate()".to_string())
-		})?;
-
+	async fn build_validated_tx(
+		mut self,
+		client: &'a RpcClient<P>,
+		require_transfer_success: bool,
+	) -> Result<Transaction<'a, P>, TransactionError> {
 		if self.valid_until_block.is_none() {
-			self.valid_until_block = Some(
-				self.fetch_current_block_count().await? + client.max_valid_until_block_increment()
-					- 1,
-			)
+			let expiry = client.get_max_valid_until_block().await?;
+			super::policy::check_window(&self.attributes, expiry, u32::MAX)?;
+			self.valid_until_block = Some(expiry);
 		}
 
-		// Check committe member
-		if self.is_high_priority() && !self.is_allowed_for_high_priority().await {
-			return Err(TransactionError::IllegalState("This transaction does not have a committee member as signer. Only committee members can send transactions with high priority.".to_string()));
-		}
+		let committee =
+			super::policy::committee_signer(client, &self.attributes, &self.signers).await?;
 
-		let system_fee = self.get_system_fee().await? + self.additional_system_fee as i64;
-
-		let network_fee = self.get_network_fee().await? + self.additional_network_fee as i64;
-
-		// Check sender balance if needed
-		let tx = Transaction {
+		let system_fee = checked_fee(
+			self.get_system_fee(require_transfer_success).await?,
+			self.additional_system_fee,
+		)?;
+		// Price the actual payload with temporary witnesses, then reuse the same
+		// scripts, attributes and signers for signing.
+		let mut tx = Transaction {
 			network: Some(client),
 			version: self.version,
 			nonce: self.nonce,
-			valid_until_block: self.valid_until_block.unwrap_or(100),
+			valid_until_block: self.valid_until_block.ok_or_else(|| {
+				TransactionError::IllegalState("Missing transaction expiry".into())
+			})?,
 			size: 0,
 			sys_fee: system_fee,
-			net_fee: network_fee,
-			signers: self.signers.clone(),
-			attributes: self.attributes.clone(),
-			script: self
-				.script
-				.clone()
-				.ok_or_else(|| TransactionError::IllegalState("Script is not set".to_string()))?,
+			net_fee: 0,
+			signers: self.signers,
+			attributes: self.attributes,
+			script: self.script.ok_or(TransactionError::NoScript)?,
 			witnesses: vec![],
-			// block_time: None,
-			block_count_when_sent: None,
+			submission: None,
 		};
+		let network_fee = checked_fee(
+			Self::get_network_fee(client, &mut tx, committee).await?,
+			self.additional_network_fee,
+		)?;
+		tx.net_fee = network_fee;
+		let total_fee = network_fee.checked_add(system_fee).ok_or_else(|| {
+			TransactionError::IllegalState("Total fee calculation overflowed i64".into())
+		})?;
 
-		// It's impossible to calculate network fee when the tx is unsigned, because there is no witness
-		// let network_fee = Box::pin(self.client.unwrap().calculate_network_fee(base64::encode(tx.to_array()))).await?;
-		if self.fee_error.is_some()
-			&& !self.can_send_cover_fees(system_fee as u64 + network_fee as u64).await?
-		{
-			if let Some(supplier) = &self.fee_error {
-				return Err(supplier.clone());
+		if self.fee_error.is_some() || self.fee_consumer.is_some() {
+			let sender = tx.signers.first().ok_or(TransactionError::NoSigners)?;
+			if !Self::is_account_signer(sender) {
+				return Err(TransactionError::InvalidSender);
 			}
-		} else if let Some(fee_consumer) = &self.fee_consumer {
-			let sender_balance_u64 = self.get_sender_balance().await?;
-			let sender_balance = i64::try_from(sender_balance_u64).unwrap_or_else(|_| {
-				tracing::warn!(
-					balance = sender_balance_u64,
-					"Sender balance exceeds i64::MAX; saturating for fee checks"
-				);
-				i64::MAX
-			});
-			let total_fee = network_fee + system_fee;
-			if total_fee > sender_balance {
-				fee_consumer(total_fee, sender_balance);
+			let balance = Self::fee_payer_balance(client, sender.get_signer_hash()).await?;
+			// A valid balance above i64::MAX covers every representable fee.
+			if let Ok(balance) = i64::try_from(balance)
+				&& balance < total_fee
+			{
+				if let Some(error) = self.fee_error {
+					return Err(error);
+				}
+				if let Some(consumer) = self.fee_consumer {
+					consumer(total_fee, balance);
+				}
 			}
 		}
-		// tx.set_net_fee(network_fee);
-
 		Ok(tx)
 	}
 
-	async fn get_system_fee(&self) -> Result<i64, TransactionError> {
+	async fn get_system_fee(
+		&self,
+		require_transfer_success: bool,
+	) -> Result<i64, TransactionError> {
 		let script = self.script.as_ref().ok_or_else(|| TransactionError::NoScript)?;
 
 		let client = self
@@ -774,9 +883,17 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			.ok_or_else(|| TransactionError::IllegalState("Client is not set".to_string()))?;
 
 		let response = client
-			.invoke_script(script.to_hex_string(), vec![self.signers[0].clone()])
+			.invoke_script_bytes(script, &self.signers)
 			.await
 			.map_err(TransactionError::ProviderError)?;
+
+		// Inspect the same execution used for pricing. A single transfer
+		// needs a positive response even if generic fault transmission is enabled.
+		if require_transfer_success {
+			response
+				.require_transfer_success()
+				.map_err(|e| TransactionError::TransactionConfiguration(e.to_string()))?;
+		}
 
 		// Check if the VM execution resulted in a fault
 		if response.has_state_fault() {
@@ -805,90 +922,70 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 			// Otherwise, we continue with the transaction despite the fault
 		}
 
-		parse_gas_consumed(&response.gas_consumed)
+		let base = parse_gas_consumed(&response.gas_consumed)?;
+		if response.has_state_fault() || self.system_margin_percent == 0 {
+			return Ok(base);
+		}
+		checked_fee(base, crate::sdk::fee::fee_margin(base as u64, self.system_margin_percent))
 	}
 
-	async fn get_network_fee(&mut self) -> Result<i64, TransactionError> {
-		// Check sender balance if needed
-		let client = self
-			.client
-			.ok_or_else(|| TransactionError::IllegalState("Client is not set".to_string()))?;
-
-		let script = self.script.clone().unwrap_or_default(); // Use default if None
-
-		let valid_until_block = self.valid_until_block.unwrap_or(100);
-
-		let mut tx = Transaction {
-			network: Some(client),
-			version: self.version,
-			nonce: self.nonce,
-			valid_until_block,
-			size: 0,
-			sys_fee: 0,
-			net_fee: 0,
-			signers: self.signers.clone(),
-			attributes: self.attributes.clone(),
-			script,
-			witnesses: vec![],
-			block_count_when_sent: None,
-		};
-		let mut has_atleast_one_signing_account = false;
-
-		for signer in self.signers.iter() {
-			let witness = fee_estimate_witness(signer)?;
-			tx.add_witness(witness.into_witness());
-			if Self::is_account_signer(signer) {
-				has_atleast_one_signing_account = true;
-			}
-		}
-		if !has_atleast_one_signing_account {
-			return Err(TransactionError::TransactionConfiguration("A transaction requires at least one signing account (i.e. an AccountSigner). None was provided.".to_string()));
+	async fn get_network_fee(
+		client: &RpcClient<P>,
+		tx: &mut Transaction<'a, P>,
+		mut committee: Option<(usize, VerificationScript)>,
+	) -> Result<i64, TransactionError> {
+		tx.witnesses.reserve(tx.signers.len());
+		for (index, signer) in tx.signers.iter().enumerate() {
+			let witness = match committee.take_if(|(slot, _)| *slot == index) {
+				Some((_, script)) => Witness::from_scripts(vec![], script.into_script()),
+				None => fee_estimate_witness(signer)?.into_witness(),
+			};
+			tx.witnesses.push(witness);
 		}
 
-		let tx_hex = tx.try_to_array().map(|bytes| bytes.to_hex_string()).map_err(|err| {
+		let tx_bytes = tx.try_to_array().map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
 				"Failed to serialize transaction for network fee calculation: {}",
 				err
 			))
 		})?;
-		let fee = client.calculate_network_fee(tx_hex).await?;
+		tx.witnesses.clear();
+		if tx_bytes.len() > NeoConstants::MAX_TRANSACTION_SIZE as usize {
+			return Err(TransactionError::TxTooLarge);
+		}
+		let fee = client.calculate_network_fee_bytes(&tx_bytes).await?;
 		Ok(fee.network_fee)
 	}
 
-	async fn fetch_current_block_count(&mut self) -> Result<u32, TransactionError> {
-		let client = self
-			.client
-			.ok_or_else(|| TransactionError::IllegalState("Client is not set".to_string()))?;
-		let count = client.get_block_count().await?;
-		Ok(count)
-	}
-
-	async fn get_sender_balance(&self) -> Result<u64, TransactionError> {
-		// Call network
-		let sender = &self.signers[0];
-
-		if Self::is_account_signer(sender) {
-			let client = self
-				.client
-				.ok_or_else(|| TransactionError::IllegalState("Client is not set".to_string()))?;
-
-			let balance = client
-				.invoke_function(
-					&GAS_TOKEN_HASH,
-					Self::BALANCE_OF_FUNCTION.to_string(),
-					vec![ContractParameter::h160(sender.get_signer_hash())],
-					None,
-				)
-				.await
-				.map_err(TransactionError::ProviderError)?
-				.stack[0]
-				.clone();
-
-			return Ok(balance.as_int().ok_or_else(|| {
-				TransactionError::IllegalState("Failed to parse balance as integer".to_string())
-			})? as u64);
+	// Simulation and fee callbacks use exactly the same GAS result checks.
+	pub(crate) async fn fee_payer_balance(
+		client: &RpcClient<P>,
+		account: &ScriptHash,
+	) -> Result<num_bigint::BigInt, TransactionError> {
+		let result = client
+			.invoke_function(
+				&GAS_TOKEN_HASH,
+				Self::BALANCE_OF_FUNCTION.to_string(),
+				vec![ContractParameter::h160(account)],
+				None,
+			)
+			.await
+			.map_err(TransactionError::ProviderError)?;
+		if result.has_state_fault() {
+			return Err(TransactionError::IllegalState(format!(
+				"GAS balanceOf failed ({:?}): {}",
+				result.state,
+				result.exception.as_deref().unwrap_or("no VM exception supplied")
+			)));
 		}
-		Err(TransactionError::InvalidSender)
+		let [balance] = result.stack.as_slice() else {
+			return Err(TransactionError::IllegalState(format!(
+				"GAS balanceOf expected one integer, received {} results",
+				result.stack.len()
+			)));
+		};
+		crate::neo_contract::decode_token_integer(balance, "GAS balanceOf")
+			.map_err(|err| TransactionError::IllegalState(err.to_string()))
 	}
 }
 
@@ -901,6 +998,39 @@ static SIZING_PUBLIC_KEY: Lazy<Secp256r1PublicKey> = Lazy::new(|| {
 	Secp256r1PublicKey::from_encoded(ESTIMATED_PUBLIC_KEY)
 		.expect("ESTIMATED_PUBLIC_KEY is a valid encoded public key")
 });
+
+fn checked_fee(base_fee: i64, additional: u64) -> Result<i64, TransactionError> {
+	if base_fee < 0 {
+		return Err(TransactionError::IllegalState("Node returned a negative fee".into()));
+	}
+	base_fee
+		.checked_add_unsigned(additional)
+		.ok_or_else(|| TransactionError::IllegalState("Fee calculation overflowed i64".into()))
+}
+
+/// Returns the transaction expiry index for a block count and validity window.
+///
+/// The current height is one less than the count. Limit the requested window
+/// to the network maximum before calling this function. Empty chains, a zero
+/// window and indices above u32::MAX are rejected.
+pub fn checked_valid_until_block(
+	block_count: u32,
+	increment: u32,
+) -> Result<u32, TransactionError> {
+	let height = block_count.checked_sub(1).ok_or_else(|| {
+		TransactionError::IllegalState(
+			"Cannot calculate transaction expiry on an empty chain".into(),
+		)
+	})?;
+	if increment == 0 {
+		return Err(TransactionError::IllegalState(
+			"Transaction validity increment must be at least 1".into(),
+		));
+	}
+	height.checked_add(increment).ok_or_else(|| {
+		TransactionError::IllegalState("valid_until_block calculation overflowed u32".into())
+	})
+}
 
 /// The witness an unsigned transaction carries for one signer when the node
 /// prices it with `calculatenetworkfee`.
@@ -952,12 +1082,13 @@ fn standard_size_multi_sig_verification_script(
 		TransactionError::IllegalState(format!("Failed to get number of participants: {err}"))
 	})?;
 
-	// A multi-sig verification script spends 34 bytes per key and no witness
+	// A multi-sig verification script spends 35 bytes per key and no witness
 	// script may exceed MAX_WITNESS_SCRIPT_SIZE. A larger participant count
 	// cannot describe an account the chain accepts, so it must not drive an
 	// allocation.
-	const BYTES_PER_KEY: usize = 34;
-	const SCRIPT_OVERHEAD: usize = 8;
+	const BYTES_PER_KEY: usize = 35;
+	// Two PUSHINT8 instructions at the maximum count and the syscall.
+	const SCRIPT_OVERHEAD: usize = 9;
 	let max_participants =
 		(NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize - SCRIPT_OVERHEAD) / BYTES_PER_KEY;
 	if nr_of_participants as usize > max_participants {
@@ -969,6 +1100,11 @@ fn standard_size_multi_sig_verification_script(
 	let threshold_value = account.get_signing_threshold().map_err(|err| {
 		TransactionError::IllegalState(format!("Failed to get signing threshold: {err}"))
 	})?;
+	if threshold_value == 0 || threshold_value > nr_of_participants {
+		return Err(TransactionError::IllegalState(format!(
+			"Invalid signing threshold {threshold_value} for {nr_of_participants} participants"
+		)));
+	}
 	let signing_threshold = u8::try_from(threshold_value).map_err(|_| {
 		TransactionError::IllegalState("Signing threshold value out of range for u8".to_string())
 	})?;
@@ -985,7 +1121,7 @@ fn standard_size_multi_sig_verification_script(
 ///
 /// The network fee includes the verification cost of every witness, so the priced
 /// transaction carries one witness per signer. A contract signer contributes the
-/// verification script derived from its parameters. An account contributes its
+/// invocation script derived from its parameters. An account contributes its
 /// own verification script, or the script of its key. When neither is held, the
 /// witness is a [`PricedWitness::StandardSize`]: the multi-sig script of the
 /// account's participant count and threshold, or a standard single-signature
@@ -993,13 +1129,12 @@ fn standard_size_multi_sig_verification_script(
 pub(crate) fn fee_estimate_witness(signer: &Signer) -> Result<PricedWitness, TransactionError> {
 	match signer {
 		Signer::ContractSigner(contract_signer) => {
-			let witness =
-				Witness::create_contract_witness(contract_signer.verify_params().to_vec())
-					.map_err(|err| {
-						TransactionError::IllegalState(format!(
-							"Failed to create contract witness: {err}"
-						))
-					})?;
+			let witness = super::witness::contract_witness(contract_signer.verify_params())
+				.map_err(|err| {
+					TransactionError::IllegalState(format!(
+						"Failed to create contract witness: {err}"
+					))
+				})?;
 			Ok(PricedWitness::Actual(witness))
 		},
 		Signer::AccountSigner(account_signer) => {
@@ -1013,20 +1148,21 @@ pub(crate) fn fee_estimate_witness(signer: &Signer) -> Result<PricedWitness, Tra
 			if let Some(key_pair) = account.key_pair() {
 				return Ok(PricedWitness::Actual(Witness::from_scripts(
 					vec![],
-						VerificationScript::from_public_key(&key_pair.public_key_ref())
+					VerificationScript::from_public_key(&key_pair.public_key_ref())
 						.script()
 						.to_vec(),
 				)));
 			}
-			let script = if account.is_multi_sig() {
-				standard_size_multi_sig_verification_script(account).map_err(|err| {
-					TransactionError::IllegalState(format!(
-						"Failed to create multi-sig verification script: {err}"
-					))
-				})?
-			} else {
-				return Ok(PricedWitness::StandardSize(standard_signature_witness()));
-			};
+			let script =
+				if account.signing_threshold.is_some() || account.nr_of_participants.is_some() {
+					standard_size_multi_sig_verification_script(account).map_err(|err| {
+						TransactionError::IllegalState(format!(
+							"Failed to create multi-sig verification script: {err}"
+						))
+					})?
+				} else {
+					return Ok(PricedWitness::StandardSize(standard_signature_witness()));
+				};
 			Ok(PricedWitness::StandardSize(Witness::from_scripts(vec![], script.script().to_vec())))
 		},
 		// A transaction signer carries no account to derive a verification
@@ -1038,59 +1174,36 @@ pub(crate) fn fee_estimate_witness(signer: &Signer) -> Result<PricedWitness, Tra
 }
 
 impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
+	fn signing_key(account: &Account) -> Result<&crate::neo_crypto::KeyPair, BuilderError> {
+		account.key_pair().as_ref().ok_or_else(|| {
+			BuilderError::InvalidConfiguration(format!(
+				"Cannot create transaction signature because account {} does not hold a private key.",
+				account.get_address()
+			))
+		})
+	}
+
 	fn is_account_signer(signer: &Signer) -> bool {
 		signer.get_type() == SignerType::AccountSigner
 	}
 
-	/// Creates a multi-sig witness from collected signatures.
-	///
-	/// This helper validates that enough valid participant signatures are present
-	/// to meet the threshold requirement, then constructs the witness.
+	// The account hash commits to the original script. Rebuilding it from
+	// sorted keys can change the identity of an imported account.
 	fn create_multi_sig_witness_for_account(
 		account: &Account,
 		collected: &[(Secp256r1PublicKey, Secp256r1Signature)],
+		message: &[u8],
 	) -> Result<Witness, BuilderError> {
-		let threshold_u32 = account.get_signing_threshold().map_err(|e| {
-			BuilderError::SignerConfiguration(format!(
-				"Cannot derive multi-sig signing threshold: {}",
-				e
-			))
+		let script = account.verification_script().as_ref().ok_or_else(|| {
+			BuilderError::SignerConfiguration("Multi-sig account has no verification script".into())
 		})?;
-		let threshold = u8::try_from(threshold_u32).map_err(|_| {
-			BuilderError::SignerConfiguration(
-				"Multi-sig signing threshold out of range for u8".to_string(),
-			)
-		})?;
-
-		let verification_script = account.verification_script().as_ref().ok_or_else(|| {
-			BuilderError::SignerConfiguration(
-				"Multi-sig account has no verification script; cannot derive participant public keys."
-					.to_string(),
-			)
-		})?;
-		let public_keys = verification_script.get_public_keys().map_err(|e| {
-			BuilderError::SignerConfiguration(format!(
-				"Failed to read multi-sig participant public keys: {}",
-				e
-			))
-		})?;
-
-		// Only signatures produced by an actual participant count toward the threshold.
-		let signatures: Vec<(Secp256r1PublicKey, Secp256r1Signature)> = collected
-			.iter()
-			.filter(|(pk, _)| public_keys.iter().any(|participant| participant == pk))
-			.cloned()
-			.collect();
-
-		if signatures.len() < threshold as usize {
-			return Err(BuilderError::SignerConfiguration(format!(
-				"Multi-sig witness requires {} signatures but only {} valid participant signatures were collected.",
-				threshold,
-				signatures.len()
-			)));
-		}
-
-		Witness::create_multi_sig_witness(threshold, signatures, public_keys)
+		super::witness::checked_multi_sig_witness(
+			script,
+			account.get_script_hash(),
+			Some(account),
+			collected,
+			message,
+		)
 	}
 
 	/// Signs the transaction with the provided signers.
@@ -1108,8 +1221,8 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// Returns an error if:
 	/// - The transaction cannot be built (see `get_unsigned_tx`)
-	/// - A multi-signature account is used (these require manual signing)
-	/// - An account does not have a private key
+	/// - A multi-signature account lacks enough valid signatures for this transaction
+	/// - A signing account is locked, lacks its private key or has a mismatched key
 	/// - Witness creation fails
 	///
 	/// # Examples
@@ -1124,7 +1237,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     // Create an account for signing
@@ -1154,10 +1267,10 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///     let tx_builder = tx_builder.extend_script(script);
 	///     let account_signer = AccountSigner::called_by_entry(&account)?;
 	///     let tx_builder = tx_builder.set_signers(vec![account_signer.into()])?;
-	///     let tx_builder = tx_builder.valid_until_block(client.get_block_count().await? + 5760)?; // Valid for ~1 day
+	///     // The builder computes the validity window from the node's block count and limit.
 	///
 	///     // Sign the transaction
-	///     let signed_tx = tx_builder.sign().await?;
+	///     let mut signed_tx = tx_builder.sign().await?;
 	///     
 	///     // Send the transaction to the network
 	///     let tx_response = signed_tx.send_tx().await?;
@@ -1167,73 +1280,86 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// }
 	/// ```
 	pub async fn sign(self) -> Result<Transaction<'a, P>, BuilderError> {
-		// Collect multi-sig signatures upfront to avoid borrow conflicts
-		let multi_sig_signatures_snapshot = self.multi_sig_signatures.clone();
-
-		let mut unsigned_tx = self.get_unsigned_tx().await?;
-		let tx_bytes = unsigned_tx.get_hash_data().await?;
-
-		let mut witnesses_to_add = Vec::with_capacity(unsigned_tx.signers.len());
-		for signer in &mut unsigned_tx.signers {
-			if Self::is_account_signer(signer) {
-				let account_signer = signer.as_account_signer().ok_or_else(|| {
-					BuilderError::IllegalState("Failed to get account signer".to_string())
-				})?;
-				let acc = &account_signer.account;
-				if acc.is_multi_sig() {
-					let signer_hash = *signer.get_signer_hash();
-					let collected = multi_sig_signatures_snapshot
-						.get(&signer_hash)
-						.cloned()
-						.unwrap_or_default();
-					witnesses_to_add
-						.push(Self::create_multi_sig_witness_for_account(acc, &collected)?);
-					continue;
-				}
-				let key_pair = acc.key_pair().as_ref().ok_or_else(|| {
-					BuilderError::InvalidConfiguration(format!(
-						"Cannot create transaction signature because account {} does not hold a private key.",
-						acc.get_address()
-					))
-				})?;
-				witnesses_to_add.push(Witness::create(tx_bytes.clone(), key_pair)?);
-			} else {
-				let contract_signer = signer.as_contract_signer().ok_or_else(|| {
-					BuilderError::IllegalState(
-						"Expected contract signer but found another type".to_string(),
-					)
-				})?;
-				witnesses_to_add.push(Witness::create_contract_witness(
-					contract_signer.verify_params().clone(),
-				)?);
-			}
-		}
-		for witness in witnesses_to_add {
-			unsigned_tx.add_witness(witness);
-		}
-
-		Ok(unsigned_tx)
+		self.prepare_signing()?.sign(false).await
 	}
 
-	fn signers_contain_multi_sig_with_committee_member(&self, committee: &HashSet<H160>) -> bool {
+	/// Sign a single NEP-11 or NEP-17 transfer only if the fee simulation
+	/// halts cleanly with exactly one Boolean true. This reuses the fee
+	/// quote's invocation and takes precedence over generic fault settings.
+	/// Use [Self::sign] for scripts that consume the return value or batch calls.
+	pub async fn sign_transfer(self) -> Result<Transaction<'a, P>, BuilderError> {
+		self.prepare_signing()?.sign(true).await
+	}
+
+	/// Check whether local signing can proceed without making RPC requests.
+	///
+	/// Includes [Self::validate], local account availability, script identity
+	/// and multi-signature participant counts. Collected signatures are verified
+	/// against the final transaction only after fees and expiry are known.
+	/// Use [Self::validate] for read-only estimation and unsigned transactions.
+	pub fn validate_for_signing(&self) -> Result<(), BuilderError> {
+		self.signing_client().map(|_| ())
+	}
+
+	fn signing_client(&self) -> Result<&'a RpcClient<P>, BuilderError> {
+		let client = self.validated_client()?;
 		for signer in &self.signers {
-			if let Some(account_signer) = signer.as_account_signer()
-				&& account_signer.is_multi_sig()
-				&& let Some(script) = &account_signer.account().verification_script()
-			{
-				// Get public keys, returning false if there's an error instead of unwrapping
-				if let Ok(public_keys) = script.get_public_keys() {
-					for pubkey in public_keys {
-						let hash = public_key_to_script_hash(&pubkey);
-						if committee.contains(&hash) {
-							return true;
-						}
-					}
+			let account = match signer {
+				Signer::ContractSigner(_) => continue,
+				Signer::TransactionSigner(_) => return Err(BuilderError::SignerConfiguration(
+					"A transaction signer has no local account. Attach an account or collect witnesses offline.".into(),
+				)),
+				Signer::AccountSigner(signer) => signer.account(),
+			};
+			if account.is_locked {
+				return Err(BuilderError::SignerConfiguration("Signing account is locked".into()));
+			}
+			let hash = account.get_script_hash();
+			if account.is_multi_sig() {
+				let script = account.verification_script().as_ref().ok_or_else(|| {
+					BuilderError::SignerConfiguration(
+						"Multi-sig account has no verification script".into(),
+					)
+				})?;
+				let (threshold, keys) =
+					super::witness::checked_multi_sig_parameters(script, hash, Some(account))?;
+				let submitted =
+					self.multi_sig_signatures.get(&hash).map(Vec::as_slice).unwrap_or_default();
+				// Count distinct members of the script. Multiple submissions by
+				// the same participant can only cover one slot.
+				let present = keys
+					.iter()
+					.filter(|key| submitted.iter().any(|(k, _)| k == *key))
+					.take(threshold)
+					.count();
+				if present < threshold {
+					return Err(BuilderError::SignerConfiguration(format!(
+						"Multi-sig witness requires {threshold} signatures but only {present} distinct participants submitted signatures."
+					)));
+				}
+			} else {
+				if KeyPairExt::get_script_hash(Self::signing_key(account)?) != hash {
+					return Err(BuilderError::SignerConfiguration(
+						"Signing key does not match the account".into(),
+					));
+				}
+				if account
+					.verification_script()
+					.as_ref()
+					.is_some_and(|script| script.hash() != hash)
+				{
+					return Err(BuilderError::SignerConfiguration(
+						"Verification script does not match the signing account".into(),
+					));
 				}
 			}
 		}
+		Ok(client)
+	}
 
-		false
+	pub(crate) fn prepare_signing(self) -> Result<SigningPlan<'a, P>, BuilderError> {
+		let client = self.signing_client()?;
+		Ok(SigningPlan { builder: self, client })
 	}
 
 	/// Sets the signers for the transaction.
@@ -1268,13 +1394,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// # Ok(())
 	/// # }
 	/// ```
-	#[must_use]
 	pub fn set_signers(mut self, signers: Vec<Signer>) -> Result<Self, TransactionError> {
-		if self.contains_duplicate_signers(&signers) {
-			return Err(TransactionError::TransactionConfiguration(
-				"Cannot add multiple signers concerning the same account.".to_string(),
-			));
-		}
+		Signer::validate_list(&signers).map_err(|err| match err {
+			TransactionError::DuplicateSigner => TransactionError::TransactionConfiguration(
+				"Cannot add multiple signers concerning the same account.".into(),
+			),
+			other => other,
+		})?;
 
 		self.check_and_throw_if_max_attributes_exceeded(signers.len(), self.attributes.len())?;
 
@@ -1305,7 +1431,7 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// use neo3::neo_clients::{HttpProvider, RpcClient};
 	///
 	/// # async fn wrapper() -> Result<(), Box<dyn std::error::Error>> {
-	/// let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	/// let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	/// let client = RpcClient::new(provider);
 	/// let tx_builder = TransactionBuilder::with_client(&client);
 	///
@@ -1319,7 +1445,6 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	/// # Ok(())
 	/// # }
 	/// ```
-	#[must_use]
 	pub fn add_attributes(
 		mut self,
 		attributes: Vec<TransactionAttribute>,
@@ -1331,51 +1456,45 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		for attr in attributes {
 			match attr {
 				TransactionAttribute::HighPriority => {
-					self.add_high_priority_attribute(attr)?;
+					self.add_unique_attribute(
+						attr,
+						"A transaction can only have one HighPriority attribute.",
+					)?;
 				},
 				TransactionAttribute::NotValidBefore(_) => {
-					self.add_not_valid_before_attribute(attr)?;
+					self.add_unique_attribute(
+						attr,
+						"A transaction can only have one NotValidBefore attribute.",
+					)?;
+				},
+				TransactionAttribute::OracleResponse(_) => {
+					self.add_unique_attribute(
+						attr,
+						"A transaction can only have one OracleResponse attribute.",
+					)?;
+				},
+				TransactionAttribute::NotaryAssisted(_) => {
+					self.add_unique_attribute(
+						attr,
+						"A transaction can only have one NotaryAssisted attribute.",
+					)?;
 				},
 				TransactionAttribute::Conflicts(_) => {
 					self.add_conflicts_attribute(attr)?;
-				},
-				// TransactionAttribute::OracleResponse(oracle_response) => {
-				//     self.add_oracle_response_attribute(oracle_response);
-				// },
-				_ => {
-					// For other cases or any default, just add the attribute directly to the Vec
-					self.attributes.push(attr);
 				},
 			}
 		}
 		Ok(self)
 	}
 
-	fn add_high_priority_attribute(
+	fn add_unique_attribute(
 		&mut self,
 		attr: TransactionAttribute,
+		message: &str,
 	) -> Result<(), TransactionError> {
-		if self.is_high_priority() {
-			return Err(TransactionError::TransactionConfiguration(
-				"A transaction can only have one HighPriority attribute.".to_string(),
-			));
+		if self.has_attribute_of_type(&attr) {
+			return Err(TransactionError::TransactionConfiguration(message.to_string()));
 		}
-		// Add the attribute to the attributes vector
-		self.attributes.push(attr);
-		Ok(())
-	}
-
-	fn add_not_valid_before_attribute(
-		&mut self,
-		attr: TransactionAttribute,
-	) -> Result<(), TransactionError> {
-		if self.has_attribute_of_type(TransactionAttribute::NotValidBefore(NotValidBefore::new(0)))
-		{
-			return Err(TransactionError::TransactionConfiguration(
-				"A transaction can only have one NotValidBefore attribute.".to_string(),
-			));
-		}
-		// Add the attribute to the attributes vector
 		self.attributes.push(attr);
 		Ok(())
 	}
@@ -1401,30 +1520,12 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		Ok(())
 	}
 
-	// Check if the attributes vector has an attribute of the specified type
-	fn has_attribute_of_type(&self, attr_type: TransactionAttribute) -> bool {
-		self.attributes.iter().any(|attr| {
-			matches!(
-				(attr, &attr_type),
-				(TransactionAttribute::NotValidBefore(_), TransactionAttribute::NotValidBefore(_),)
-					| (TransactionAttribute::HighPriority, TransactionAttribute::HighPriority)
-			)
-		})
+	fn has_attribute_of_type(&self, attr_type: &TransactionAttribute) -> bool {
+		self.attributes.iter().any(|attr| attr.type_id() == attr_type.type_id())
 	}
 
 	fn has_attribute(&self, attr: &TransactionAttribute) -> bool {
 		self.attributes.iter().any(|a| a == attr)
-	}
-
-	// Check specifically for the HighPriority attribute
-	fn is_high_priority(&self) -> bool {
-		self.has_attribute_of_type(TransactionAttribute::HighPriority)
-	}
-
-	fn contains_duplicate_signers(&self, signers: &[Signer]) -> bool {
-		let signer_list: Vec<H160> = signers.iter().map(|s| *s.get_signer_hash()).collect();
-		let signer_set: HashSet<_> = signer_list.iter().collect();
-		signer_list.len() != signer_set.len()
 	}
 
 	fn check_and_throw_if_max_attributes_exceeded(
@@ -1448,66 +1549,13 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		Ok(())
 	}
 
-	// pub fn is_high_priority(&self) -> bool {
-	// 	self.attributes
-	// 		.iter()
-	// 		.any(|attr| matches!(attr, TransactionAttribute::HighPriority))
-	// }
-
-	async fn is_allowed_for_high_priority(&self) -> bool {
-		let client = match self.client {
-			Some(client) => client,
-			None => return false, // If no client is available, we can't verify committee membership
-		};
-
-		let response = match client.get_committee().await.map_err(TransactionError::ProviderError) {
-			Ok(response) => response,
-			Err(_) => return false, // If we can't get committee info, assume not allowed
-		};
-
-		// Map the Vec<String> response to Vec<Hash160>
-		let committee: HashSet<H160> = response
-			.iter()
-			.filter_map(|key_str| {
-				// Convert the String to Hash160
-				let public_key = Secp256r1PublicKey::from_encoded(key_str)?;
-				Some(public_key_to_script_hash(&public_key)) // Handle potential parsing errors gracefully
-			})
-			.collect();
-
-		let signers_contain_committee_member = self
-			.signers
-			.iter()
-			.map(|signer| signer.get_signer_hash())
-			.any(|script_hash| committee.contains(script_hash));
-
-		if signers_contain_committee_member {
-			return true;
-		}
-
-		self.signers_contain_multi_sig_with_committee_member(&committee)
-	}
-
-	/// Checks if the sender account of this transaction can cover the network and system fees.
-	/// If not, executes the given consumer supplying it with the required fee and the sender's GAS balance.
+	/// Run a callback if the sender has insufficient GAS to pay the final fees.
 	///
-	/// The check and potential execution of the consumer is only performed when the transaction is built, i.e., when calling `TransactionBuilder::sign` or `TransactionBuilder::get_unsigned_transaction`.
-	/// - Parameter consumer: The consumer
-	/// - Returns: This transaction builder (self)
-	///
-	/// This method allows you to provide a callback function that will be executed if the sender
-	/// account does not have enough GAS to cover the network and system fees. The callback
-	/// receives the required fee amount and the sender's current balance.
-	///
-	/// # Arguments
-	///
-	/// * `consumer` - A callback function that takes two `i64` parameters: the required fee and
-	///   the sender's current balance.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing the `TransactionBuilder` for method chaining,
-	/// or a `TransactionError` if a fee error handler is already set.
+	/// [Self::get_unsigned_tx], [Self::sign] and [Self::sign_transfer] query
+	/// the sender's balance when building the transaction. The callback receives
+	/// the total fee and available balance in integer GAS base units. A failed
+	/// or malformed balance query returns an error without calling the callback.
+	/// Use [Self::throw_if_sender_cannot_cover_fees] to stop on insufficient funds.
 	///
 	/// # Examples
 	///
@@ -1517,22 +1565,19 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 	///
 	/// #[tokio::main]
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	///     let client = RpcClient::new(provider);
 	///     
 	///     let tx_builder = TransactionBuilder::with_client(&client);
 	///     
 	///     // Add a callback for insufficient funds
 	///     let tx_builder = tx_builder.do_if_sender_cannot_cover_fees(|required_fee, balance| {
-	///         println!("Insufficient funds: Required {} GAS, but only have {} GAS",
-	///             required_fee as f64 / 100_000_000.0,
-	///             balance as f64 / 100_000_000.0);
+	///         println!("Need {required_fee} GAS base units, have {balance}");
 	///     })?;
 	///     
 	///     Ok(())
 	/// }
 	/// ```
-	#[must_use]
 	pub fn do_if_sender_cannot_cover_fees<F>(
 		mut self,
 		consumer: F,
@@ -1546,19 +1591,17 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
             ));
 		}
 		let consumer = std::sync::Mutex::new(consumer);
-		self.fee_consumer = Some(Box::new(move |fee, balance| {
-			let mut consumer = consumer.lock().unwrap();
+		self.fee_consumer = Some(Arc::new(move |fee, balance| {
+			let mut consumer = consumer.lock().unwrap_or_else(|e| e.into_inner());
 			consumer(fee, balance);
 		}));
 		Ok(self)
 	}
 
-	/// Checks if the sender account of this transaction can cover the network and system fees.
-	/// If not, otherwise throw an error created by the provided supplier.
-	///
-	/// The check and potential throwing of the exception is only performed when the transaction is built, i.e., when calling `TransactionBuilder::sign` or `TransactionBuilder::get_unsigned_transaction`.
-	/// - Parameter error: The error to throw
-	/// - Returns: This transaction builder (self)
+	/// Stop building with the supplied error when the sender's GAS balance
+	/// is lower than the total system and network fees. A failed or malformed
+	/// balance query returns its own error. This setting cannot be combined
+	/// with [Self::do_if_sender_cannot_cover_fees].
 	pub fn throw_if_sender_cannot_cover_fees(
 		mut self,
 		error: TransactionError,
@@ -1571,28 +1614,6 @@ impl<'a, P: JsonRpcProvider + 'static> TransactionBuilder<'a, P> {
 		self.fee_error = Some(error);
 		Ok(self)
 	}
-
-	async fn can_send_cover_fees(&self, fees: u64) -> Result<bool, BuilderError> {
-		let balance = self.get_sender_balance().await?;
-		Ok(balance >= fees)
-	}
-
-	// async fn get_sender_gas_balance(&self) -> Result<u64, BuilderError> {
-	// 	let sender_hash = self.signers[0].get_signer_hash();
-	// 	let result = NEO_INSTANCE
-	// 		.read()
-	// 		.unwrap()
-	// 		.invoke_function(
-	// 			&H160::from(Self::GAS_TOKEN_HASH),
-	// 			Self::BALANCE_OF_FUNCTION.to_string(),
-	// 			vec![sender_hash.into()],
-	// 			vec![],
-	// 		)
-	// 		.request()
-	// 		.await?;
-	//
-	// 	Ok(result.stack[0].as_int().unwrap() as u64)
-	// }
 }
 
 #[cfg(test)]
@@ -1600,137 +1621,308 @@ mod multisig_tests {
 	use super::*;
 	use crate::neo_crypto::{KeyPair, KeyPairExt};
 
-		#[test]
-		fn test_create_multi_sig_witness_for_account_success() {
-			// Create 3 key pairs
-			let key_pair1 = KeyPair::generate().unwrap();
-			let key_pair2 = KeyPair::generate().unwrap();
-			let key_pair3 = KeyPair::generate().unwrap();
-
-			let mut public_keys = vec![
-				key_pair1.public_key_ref(),
-				key_pair2.public_key_ref(),
-				key_pair3.public_key_ref(),
-			];
-
-			// Create a 2-of-3 multisig account
-			let threshold = 2u32;
-			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
-
-			// Sign a test message with 2 key pairs (meeting threshold)
-			let message = vec![0u8; 32];
-			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
-			let sig2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
-
-			let collected =
-				vec![(key_pair1.public_key_ref(), sig1), (key_pair2.public_key_ref(), sig2)];
-
-			// This should succeed
-			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-				&account,
-				&collected,
-			);
-			assert!(result.is_ok(), "Multi-sig witness creation should succeed with enough signatures");
-
-			let witness = result.unwrap();
-			// Verify the witness has a verification script
-			assert!(!witness.verification_script().is_empty());
-		}
-
-		#[test]
-		fn test_create_multi_sig_witness_for_account_below_threshold() {
-			// Create 3 key pairs
-			let key_pair1 = KeyPair::generate().unwrap();
-			let key_pair2 = KeyPair::generate().unwrap();
-			let key_pair3 = KeyPair::generate().unwrap();
-
-			let mut public_keys = vec![
-				key_pair1.public_key_ref(),
-				key_pair2.public_key_ref(),
-				key_pair3.public_key_ref(),
-			];
-
-			// Create a 2-of-3 multisig account
-			let threshold = 2u32;
-			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
-
-			// Sign with only 1 key pair (below threshold)
-			let message = vec![0u8; 32];
-			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
-
-			let collected = vec![(key_pair1.public_key_ref(), sig1)];
-
-			// This should fail
-			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-				&account,
-				&collected,
-			);
-			assert!(result.is_err(), "Multi-sig witness creation should fail below threshold");
-
-			let err = result.unwrap_err();
-			assert!(matches!(err, BuilderError::SignerConfiguration(_)));
-		}
-
-		#[test]
-		fn test_create_multi_sig_witness_ignores_non_participant_signatures() {
-			// Create 3 participant key pairs
-			let key_pair1 = KeyPair::generate().unwrap();
-			let key_pair2 = KeyPair::generate().unwrap();
-			let key_pair3 = KeyPair::generate().unwrap();
-
-			// Create an outsider key pair (not a participant)
-			let outsider_key_pair = KeyPair::generate().unwrap();
-
-			let mut public_keys = vec![
-				key_pair1.public_key_ref(),
-				key_pair2.public_key_ref(),
-				key_pair3.public_key_ref(),
-			];
-
-			// Create a 2-of-3 multisig account
-			let threshold = 2u32;
-			let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
-
-			// Sign with 1 participant and 1 outsider
-			let message = vec![0u8; 32];
-			let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
-			let outsider_sig = KeyPairExt::sign(&outsider_key_pair, &message).unwrap();
-
-			let collected =
-				vec![(key_pair1.public_key_ref(), sig1), (outsider_key_pair.public_key_ref(), outsider_sig)];
-
-			// This should fail because only 1 valid participant signature (outsider doesn't count)
-			let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
-				&account,
-				&collected,
-			);
-			assert!(result.is_err(), "Should reject non-participant signatures");
-		}
-
-		#[test]
-		fn test_add_multi_sig_signature_and_set_multi_sig_signatures() {
-			let builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
-				TransactionBuilder::new();
-
-			let key_pair = KeyPair::generate().unwrap();
-			let message = vec![0u8; 32];
-			let signature = KeyPairExt::sign(&key_pair, &message).unwrap();
-
-			let signer_hash = H160::random();
-
-			// Test add_multi_sig_signature
-			let builder = builder.add_multi_sig_signature(&signer_hash, key_pair.public_key_ref(), signature.clone());
-			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
-
-			// Add another signature
-			let key_pair2 = KeyPair::generate().unwrap();
-			let signature2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
-			let builder = builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key_ref(), signature2);
-			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 2);
-
-			// Test set_multi_sig_signatures (should replace)
-			let new_signatures = vec![(key_pair.public_key_ref(), signature)];
-			let builder = builder.set_multi_sig_signatures(&signer_hash, new_signatures);
-			assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
+	#[tokio::test]
+	async fn signing_rejects_locked_or_mismatched_accounts_before_fee_queries() {
+		use crate::{builder::AccountSigner, neo_clients::MockProvider};
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let mut account = Account::create().unwrap();
+		for locked in [true, false] {
+			account.is_locked = locked;
+			if !locked {
+				account.key_pair = Some(KeyPair::generate().unwrap());
+			}
+			let tx = TransactionBuilder::with_client(&client)
+				.extend_script(vec![0x40])
+				.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
+				.unwrap();
+			let err = tx.sign().await.unwrap_err();
+			assert!(err.to_string().contains(if locked { "locked" } else { "key" }), "{err}");
+			assert!(provider.take_requests().is_empty());
 		}
 	}
+
+	#[test]
+	fn builder_rejects_oracle_failure_with_a_result_before_fee_queries() {
+		use crate::{
+			builder::{AccountSigner, OracleResponse, OracleResponseCode},
+			neo_clients::MockProvider,
+		};
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let tx = TransactionBuilder::with_client(&client)
+			.extend_script(vec![0x40])
+			.set_signers(vec![AccountSigner::none_hash160(H160::zero()).unwrap().into()])
+			.unwrap()
+			.add_attributes(vec![TransactionAttribute::OracleResponse(OracleResponse::new(
+				7,
+				OracleResponseCode::Timeout,
+				vec![1],
+			))])
+			.unwrap();
+		assert!(tx.validate().is_err());
+	}
+
+	#[test]
+	fn checked_fees_cannot_wrap_or_hide_negative_node_values() {
+		assert_eq!(checked_fee(1, i64::MAX as u64 - 1).unwrap(), i64::MAX);
+		assert!(checked_fee(2, u64::MAX).is_err());
+		assert!(checked_fee(i64::MAX, 1).is_err());
+		assert!(checked_fee(-1, 10).is_err());
+	}
+
+	#[test]
+	fn excessive_additional_fees_are_rejected_before_any_rpc() {
+		use crate::neo_builder::AccountSigner;
+		use crate::neo_clients::MockProvider;
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = Account::create().unwrap();
+		let builder = TransactionBuilder::with_client(&client)
+			.set_signers(vec![AccountSigner::called_by_entry(&account).unwrap().into()])
+			.unwrap()
+			.set_script(Some(vec![1]));
+		assert!(builder.is_ready());
+		assert!(!builder.clone().set_additional_system_fee(u64::MAX).is_ready());
+		assert!(!builder.clone().set_additional_network_fee(u64::MAX).is_ready());
+		assert!(
+			!builder
+				.set_additional_system_fee(i64::MAX as u64)
+				.set_additional_network_fee(1)
+				.is_ready()
+		);
+		assert!(provider.take_requests().is_empty());
+	}
+
+	#[test]
+	fn multisig_witness_preserves_imported_key_order_and_rejects_inconsistent_metadata() {
+		use crate::neo_clients::HttpProvider;
+		type Builder = TransactionBuilder<'static, HttpProvider>;
+		let first = KeyPair::generate().unwrap();
+		let second = KeyPair::generate().unwrap();
+		let message = [7; 36];
+		let sig_a = KeyPairExt::sign(&first, &message).unwrap();
+		let sig_b = KeyPairExt::sign(&second, &message).unwrap();
+		let collected = [(first.public_key_ref(), sig_a), (second.public_key_ref(), sig_b)];
+		let mut keys = [first.public_key_ref(), second.public_key_ref()];
+		let mut raw = VerificationScript::from_multi_sig(&mut keys, 2).script().clone();
+		// Import the same two participants in the opposite script order.
+		let (left, right) = raw[1..71].split_at_mut(35);
+		left.swap_with_slice(right);
+		let script = VerificationScript::from(raw.clone());
+		let mut account = Account::from_verification_script(&script).unwrap();
+		let witness =
+			Builder::create_multi_sig_witness_for_account(&account, &collected, &message).unwrap();
+		assert_eq!(witness.verification_script(), raw);
+		let signatures =
+			crate::builder::InvocationScript::new_with_script(witness.invocation_script().to_vec())
+				.get_signatures();
+		assert_eq!(signatures.len(), 2);
+		for (key, sig) in keys.iter().rev().zip(signatures) {
+			key.verify(&message, &sig).unwrap();
+		}
+
+		let stale = Builder::create_multi_sig_witness_for_account(&account, &collected, &[8; 36]);
+		assert!(matches!(stale, Err(BuilderError::SignerConfiguration(_))));
+		let swapped = [
+			(collected[0].0.clone(), collected[1].1.clone()),
+			(collected[1].0.clone(), collected[0].1.clone()),
+		];
+		assert!(
+			Builder::create_multi_sig_witness_for_account(&account, &swapped, &message).is_err()
+		);
+		account.signing_threshold = Some(1);
+		assert!(
+			Builder::create_multi_sig_witness_for_account(&account, &collected, &message).is_err()
+		);
+		account.signing_threshold = Some(2);
+		account.nr_of_participants = Some(3);
+		assert!(
+			Builder::create_multi_sig_witness_for_account(&account, &collected, &message).is_err()
+		);
+		account.nr_of_participants = Some(2);
+		account.verification_script = Some(VerificationScript::from_multi_sig(&mut keys, 2));
+		assert!(
+			Builder::create_multi_sig_witness_for_account(&account, &collected, &message).is_err()
+		);
+	}
+
+	#[test]
+	fn repeated_keys_do_not_satisfy_a_multisig_threshold() {
+		let key = KeyPair::generate().unwrap();
+		let sig = KeyPairExt::sign(&key, &[7; 36]).unwrap();
+		let mut keys = vec![key.public_key_ref(), key.public_key_ref()];
+		assert!(
+			Witness::create_multi_sig_witness(2, vec![(key.public_key_ref(), sig)], keys.clone())
+				.is_err()
+		);
+		assert!(Account::multi_sig_from_public_keys(&mut keys, 2).is_err());
+	}
+
+	#[test]
+	fn test_create_multi_sig_witness_for_account_success() {
+		// Create 3 key pairs
+		let key_pair1 = KeyPair::generate().unwrap();
+		let key_pair2 = KeyPair::generate().unwrap();
+		let key_pair3 = KeyPair::generate().unwrap();
+
+		let mut public_keys = vec![
+			key_pair1.public_key_ref(),
+			key_pair2.public_key_ref(),
+			key_pair3.public_key_ref(),
+		];
+
+		// Create a 2-of-3 multisig account
+		let threshold = 2u32;
+		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+
+		// Sign a test message with 2 key pairs (meeting threshold)
+		let message = vec![0u8; 32];
+		let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+		let sig2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
+
+		let collected =
+			vec![(key_pair1.public_key_ref(), sig1), (key_pair2.public_key_ref(), sig2)];
+
+		// This should succeed
+		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+				&message,
+			);
+		assert!(result.is_ok(), "Multi-sig witness creation should succeed with enough signatures");
+
+		let witness = result.unwrap();
+		// Verify the witness has a verification script
+		assert!(!witness.verification_script().is_empty());
+	}
+
+	#[test]
+	fn test_create_multi_sig_witness_for_account_below_threshold() {
+		// Create 3 key pairs
+		let key_pair1 = KeyPair::generate().unwrap();
+		let key_pair2 = KeyPair::generate().unwrap();
+		let key_pair3 = KeyPair::generate().unwrap();
+
+		let mut public_keys = vec![
+			key_pair1.public_key_ref(),
+			key_pair2.public_key_ref(),
+			key_pair3.public_key_ref(),
+		];
+
+		// Create a 2-of-3 multisig account
+		let threshold = 2u32;
+		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+
+		// Sign with only 1 key pair (below threshold)
+		let message = vec![0u8; 32];
+		let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+
+		let collected = vec![(key_pair1.public_key_ref(), sig1)];
+
+		// This should fail
+		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+				&message,
+			);
+		assert!(result.is_err(), "Multi-sig witness creation should fail below threshold");
+
+		let err = result.unwrap_err();
+		assert!(matches!(err, BuilderError::SignerConfiguration(_)));
+	}
+
+	#[test]
+	fn test_create_multi_sig_witness_ignores_non_participant_signatures() {
+		// Create 3 participant key pairs
+		let key_pair1 = KeyPair::generate().unwrap();
+		let key_pair2 = KeyPair::generate().unwrap();
+		let key_pair3 = KeyPair::generate().unwrap();
+
+		// Create an outsider key pair (not a participant)
+		let outsider_key_pair = KeyPair::generate().unwrap();
+
+		let mut public_keys = vec![
+			key_pair1.public_key_ref(),
+			key_pair2.public_key_ref(),
+			key_pair3.public_key_ref(),
+		];
+
+		// Create a 2-of-3 multisig account
+		let threshold = 2u32;
+		let account = Account::multi_sig_from_public_keys(&mut public_keys, threshold).unwrap();
+
+		// Sign with 1 participant and 1 outsider
+		let message = vec![0u8; 32];
+		let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+		let outsider_sig = KeyPairExt::sign(&outsider_key_pair, &message).unwrap();
+
+		let collected = vec![
+			(key_pair1.public_key_ref(), sig1),
+			(outsider_key_pair.public_key_ref(), outsider_sig),
+		];
+
+		// This should fail because only 1 valid participant signature (outsider doesn't count)
+		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+				&message,
+			);
+		assert!(result.is_err(), "Should reject non-participant signatures");
+	}
+
+	#[test]
+	fn test_add_multi_sig_signature_and_set_multi_sig_signatures() {
+		let builder: TransactionBuilder<crate::neo_clients::HttpProvider> =
+			TransactionBuilder::new();
+
+		let key_pair = KeyPair::generate().unwrap();
+		let message = vec![0u8; 32];
+		let signature = KeyPairExt::sign(&key_pair, &message).unwrap();
+
+		let signer_hash = H160::random();
+
+		// Test add_multi_sig_signature
+		let builder = builder.add_multi_sig_signature(
+			&signer_hash,
+			key_pair.public_key_ref(),
+			signature.clone(),
+		);
+		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
+
+		// Add another signature
+		let key_pair2 = KeyPair::generate().unwrap();
+		let signature2 = KeyPairExt::sign(&key_pair2, &message).unwrap();
+		let builder =
+			builder.add_multi_sig_signature(&signer_hash, key_pair2.public_key_ref(), signature2);
+		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 2);
+
+		// Test set_multi_sig_signatures (should replace)
+		let new_signatures = vec![(key_pair.public_key_ref(), signature)];
+		let builder = builder.set_multi_sig_signatures(&signer_hash, new_signatures);
+		assert_eq!(builder.multi_sig_signatures.get(&signer_hash).unwrap().len(), 1);
+	}
+
+	#[test]
+	fn test_create_multi_sig_witness_deduplicates_same_participant_signature() {
+		let key_pair1 = KeyPair::generate().unwrap();
+		let key_pair2 = KeyPair::generate().unwrap();
+		let mut public_keys = vec![key_pair1.public_key_ref(), key_pair2.public_key_ref()];
+		let account = Account::multi_sig_from_public_keys(&mut public_keys, 2).unwrap();
+
+		let message = vec![0u8; 32];
+		let sig1 = KeyPairExt::sign(&key_pair1, &message).unwrap();
+		let collected =
+			vec![(key_pair1.public_key_ref(), sig1.clone()), (key_pair1.public_key_ref(), sig1)];
+
+		let result = TransactionBuilder::<crate::neo_clients::HttpProvider>::create_multi_sig_witness_for_account(
+				&account,
+				&collected,
+				&message,
+			);
+		assert!(
+			result.is_err(),
+			"Duplicate signatures from one participant must not meet threshold"
+		);
+	}
+}

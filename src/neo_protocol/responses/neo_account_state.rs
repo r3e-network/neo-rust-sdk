@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct AccountState {
 	pub balance: i64,
 	pub balance_height: Option<i64>,
-	#[serde(deserialize_with = "deserialize_public_key_option")]
+	#[serde(default, deserialize_with = "deserialize_public_key_option")]
 	#[serde(serialize_with = "serialize_public_key_option")]
 	pub public_key: Option<Secp256r1PublicKey>,
 }
@@ -34,5 +34,24 @@ impl AccountState {
 
 	pub fn with_no_balance() -> Self {
 		Self { balance: 0, balance_height: None, public_key: None }
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use serde_json::json;
+	#[test]
+	fn optional_voting_key_accepts_missing_and_null() {
+		for wire in [json!({"balance":0}), json!({"balance":0,"public_key":null})] {
+			assert_eq!(
+				serde_json::from_value::<AccountState>(wire).unwrap(),
+				AccountState::with_no_balance()
+			);
+		}
+		assert!(
+			serde_json::from_value::<AccountState>(json!({"balance":0,"public_key":"bad"}))
+				.is_err()
+		);
 	}
 }

@@ -15,17 +15,16 @@ pub use neo3_smart_contract::{MethodToken, NefFile};
 
 /// SDK-domain helpers for the canonical node [`NefFile`].
 pub trait NefFileExt: Sized {
-	/// Deserializes a NEF file from a byte array (C# `NefFile.Parse`
-	/// semantics; the canonical codec validates magic, bounds and checksum).
+	/// Decodes exactly one NEF file. The canonical codec validates the magic,
+	/// field bounds and checksum.
 	///
 	/// # Errors
 	///
 	/// Returns [`TypeError::InvalidEncoding`] when the canonical codec
-	/// rejects the payload.
+	/// rejects the payload or bytes follow the checksum.
 	fn from_bytes(data: &[u8]) -> Result<NefFile, TypeError>;
 
-	/// Fallible canonical binary encoding after verifying that the stored
-	/// checksum matches the recomputed payload checksum.
+	/// Encodes a NEF file and verifies the stored checksum against the encoded payload.
 	///
 	/// # Errors
 	///
@@ -33,9 +32,8 @@ pub trait NefFileExt: Sized {
 	/// the canonical codec rejects the payload.
 	fn try_to_array(&self) -> Result<Vec<u8>, TypeError>;
 
-	/// Canonical binary encoding with checksum repair: a stale checksum is
-	/// recomputed before encoding (the legacy SDK fallback behavior). Yields
-	/// an empty vector when the codec rejects the payload.
+	/// Returns canonical bytes with a recomputed checksum. This legacy helper
+	/// returns an empty vector when the codec rejects the payload.
 	#[must_use]
 	fn to_array(&self) -> Vec<u8>;
 
@@ -48,36 +46,52 @@ pub trait NefFileExt: Sized {
 	fn try_encode(&self, writer: &mut Encoder) -> Result<(), TypeError>;
 }
 
+// Serialize once through the node codec, then hash the exact payload that
+// will be sent. No script clone or second serialization is necessary.
+fn encode_nef(nef: &NefFile, repair_checksum: bool) -> Result<Vec<u8>, TypeError> {
+	let mut writer = BinaryWriter::new();
+	Serializable::serialize(nef, &mut writer).map_err(|err| {
+		TypeError::InvalidEncoding(format!("Failed to serialize NEF file: {err}"))
+	})?;
+	let mut bytes = writer.into_bytes();
+	let offset = bytes
+		.len()
+		.checked_sub(4)
+		.ok_or_else(|| TypeError::InvalidEncoding("Missing NEF checksum".into()))?;
+	let (payload, stored) = bytes.split_at_mut(offset);
+	let checksum = crate::neo_crypto::calculate_checksum(payload);
+	if repair_checksum {
+		stored.copy_from_slice(&checksum);
+	} else if stored != checksum {
+		return Err(TypeError::InvalidEncoding("Invalid checksum".into()));
+	}
+	Ok(bytes)
+}
+
 impl NefFileExt for NefFile {
 	fn from_bytes(data: &[u8]) -> Result<NefFile, TypeError> {
 		let mut reader = MemoryReader::new(data);
-		<NefFile as Serializable>::deserialize(&mut reader).map_err(|err| {
-			TypeError::InvalidEncoding(format!("Failed to deserialize NEF file: {}", err))
-		})
+		let nef = <NefFile as Serializable>::deserialize(&mut reader).map_err(|err| {
+			TypeError::InvalidEncoding(format!("Failed to deserialize NEF file: {err}"))
+		})?;
+		if reader.remaining() != 0 {
+			return Err(TypeError::InvalidEncoding(format!(
+				"Unexpected trailing bytes after NEF checksum: {}",
+				reader.remaining()
+			)));
+		}
+		Ok(nef)
 	}
 
 	fn try_to_array(&self) -> Result<Vec<u8>, TypeError> {
-		let mut verified = self.clone();
-		verified.update_checksum();
-		if verified.checksum != self.checksum {
-			return Err(TypeError::InvalidEncoding("Invalid checksum".to_string()));
-		}
-		let mut binary_writer = BinaryWriter::new();
-		Serializable::serialize(self, &mut binary_writer).map_err(|err| {
-			TypeError::InvalidEncoding(format!("Failed to serialize NEF file: {}", err))
-		})?;
-		Ok(binary_writer.into_bytes())
+		encode_nef(self, false)
 	}
 
 	fn to_array(&self) -> Vec<u8> {
-		let mut repaired = self.clone();
-		repaired.update_checksum();
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(&repaired, &mut binary_writer) {
+		encode_nef(self, true).unwrap_or_else(|err| {
 			tracing::warn!(error = %err, "Failed to serialize NEF file");
-			return Vec::new();
-		}
-		binary_writer.into_bytes()
+			Vec::new()
+		})
 	}
 
 	fn try_encode(&self, writer: &mut Encoder) -> Result<(), TypeError> {
@@ -111,6 +125,16 @@ mod tests {
 		let checksum = bytes.double_sha256();
 		bytes.extend_from_slice(&checksum[..4]);
 		bytes
+	}
+
+	#[test]
+	fn nef_file_rejects_trailing_bytes_and_concatenated_files() {
+		let bytes = create_valid_serialized_nef_bytes();
+		for tail in [&[0][..], bytes.as_slice()] {
+			let mut file = bytes.clone();
+			file.extend_from_slice(tail);
+			assert!(matches!(NefFile::from_bytes(&file), Err(TypeError::InvalidEncoding(_))));
+		}
 	}
 
 	#[test]
@@ -245,6 +269,28 @@ mod tests {
 			)
 			.is_err()
 		);
+	}
+
+	#[test]
+	fn nef_encoding_matches_node_for_method_tokens_and_long_scripts() {
+		let mut nef = NefFile::new("compiler".into(), vec![0x11; 65536]);
+		nef.source = "test-source".into();
+		nef.tokens.push(
+			MethodToken::new(
+				neo3_primitives::UInt160::zero(),
+				"transfer".into(),
+				4,
+				true,
+				neo3_primitives::CallFlags::ALL,
+			)
+			.unwrap(),
+		);
+		nef.update_checksum();
+		let expected = nef.to_bytes();
+		assert_eq!(nef.try_to_array().unwrap(), expected);
+		nef.checksum ^= 1;
+		assert!(nef.try_to_array().is_err());
+		assert_eq!(NefFileExt::to_array(&nef), expected);
 	}
 
 	#[test]

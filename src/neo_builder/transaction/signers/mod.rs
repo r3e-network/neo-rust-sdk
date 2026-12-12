@@ -44,8 +44,9 @@
 //!    # let account = Account::from_wif("YOUR_WIF_HERE").unwrap();
 //!    # let account_signer = AccountSigner::called_by_entry(&account).unwrap();
 //!    # use neo3::neo_clients::HttpProvider;
-//!    let mut tx_builder: TransactionBuilder<'_, HttpProvider> = TransactionBuilder::default();
-//!    tx_builder.set_signers(vec![account_signer.into()]);
+//!    let tx_builder = TransactionBuilder::<'_, HttpProvider>::default()
+//!        .set_signers(vec![account_signer.into()])
+//!        .unwrap();
 //!    // ... add other transaction details ...
 //!    # async {
 //!    let tx = tx_builder.build().await.unwrap();

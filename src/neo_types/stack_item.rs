@@ -2,8 +2,9 @@
 //!
 //! [`StackItem`] is a re-export of [`StackValue`]: the SDK keeps the familiar
 //! name and adds the [`StackValueExt`] accessors on top of the node type. The
-//! serde form is the JSON-RPC `{"type": ..., "value": ...}` envelope, so a
-//! `StackItem` parses from and renders to exactly what a Neo node sends.
+//! serde form uses the node's JSON-RPC envelope. For standalone RPC input,
+//! use [`crate::neo_types::parse_rpc_stack_item`] to check integer precision
+//! and VM map keys before accessing the value.
 //!
 //! - Integer, Boolean, ByteString and Buffer carry their payload as a tuple:
 //!   `StackItem::Integer(5)`, `StackItem::ByteString(b"Neo".to_vec())`.
@@ -105,6 +106,15 @@ pub trait StackValueExt {
 	fn get(&self, index: usize) -> Option<StackItem>;
 }
 
+// StackValue::as_bytes also borrows the representation of BigInteger.
+// Hashes and keys require a byte string or buffer, regardless of length.
+fn binary_value(item: &StackItem) -> Option<&[u8]> {
+	match item {
+		StackItem::ByteString(bytes) | StackItem::Buffer(bytes) => Some(bytes),
+		_ => None,
+	}
+}
+
 impl StackValueExt for StackValue {
 	fn as_bool(&self) -> Option<bool> {
 		match self {
@@ -167,25 +177,21 @@ impl StackValueExt for StackValue {
 	}
 
 	fn as_public_key(&self) -> Option<Secp256r1PublicKey> {
-		Secp256r1PublicKeyExt::from_bytes(self.as_bytes()?).ok()
+		Secp256r1PublicKeyExt::from_bytes(binary_value(self)?).ok()
 	}
 
 	fn as_hash160(&self) -> Option<H160> {
-		let bytes = self.as_bytes()?;
-		if bytes.len() != 20 {
-			return None;
-		}
-		// The node writes a `UInt160` little-endian; the SDK stores the display
-		// order, the reverse.
-		Some(H160::from_slice(&bytes.iter().rev().copied().collect::<Vec<u8>>()))
+		// The node writes little-endian wire bytes. Reverse a fixed array
+		// directly into SDK display order without a temporary allocation.
+		let mut bytes: [u8; 20] = binary_value(self)?.try_into().ok()?;
+		bytes.reverse();
+		Some(H160(bytes))
 	}
 
 	fn as_hash256(&self) -> Option<H256> {
-		let bytes = self.as_bytes()?;
-		if bytes.len() != 32 {
-			return None;
-		}
-		Some(H256::from_slice(&bytes.iter().rev().copied().collect::<Vec<u8>>()))
+		let mut bytes: [u8; 32] = binary_value(self)?.try_into().ok()?;
+		bytes.reverse();
+		Some(H256(bytes))
 	}
 
 	fn len(&self) -> Option<usize> {
@@ -299,6 +305,19 @@ mod tests {
 		assert_eq!(entries[0].0.as_string().as_deref(), Some("name"));
 		assert_eq!(entries[0].1.as_int(), Some(5));
 		assert_eq!(serde_json::to_string(&item).unwrap(), text);
+	}
+
+	#[test]
+	fn binary_accessors_reject_integers_with_matching_byte_lengths() {
+		let large = StackItem::BigInteger(vec![0x11; 20]);
+		assert_eq!(large.as_hash160(), None);
+		assert_eq!(large.as_address(), None);
+		assert_eq!(StackItem::BigInteger(vec![0x11; 32]).as_hash256(), None);
+		assert_eq!(StackItem::Buffer(vec![0x11; 20]).as_hash160(), Some(H160::repeat_byte(0x11)));
+		assert_eq!(
+			StackItem::ByteString(vec![0x11; 32]).as_hash256(),
+			Some(H256::repeat_byte(0x11))
+		);
 	}
 
 	#[test]

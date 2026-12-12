@@ -185,33 +185,27 @@ impl ScriptHashExtension for H160 {
 	}
 
 	fn from_public_key(public_key: &[u8]) -> Result<Self, TypeError> {
-		// Validate public key length: 33 bytes (compressed) or 65 bytes (uncompressed)
+		// Validate public key length and curve point before building the verification script
 		if public_key.len() != 33 && public_key.len() != 65 {
 			return Err(TypeError::InvalidPublicKey);
 		}
+		let parsed =
+			<crate::crypto::Secp256r1PublicKey as crate::crypto::Secp256r1PublicKeyExt>::from_bytes(
+				public_key,
+			)
+			.map_err(|_| TypeError::InvalidPublicKey)?;
+		let compressed = crate::crypto::Secp256r1PublicKeyExt::get_encoded(&parsed, true);
 
-		// Create a proper verification script for the public key
-		// Format: PushData1 + length + public_key + Syscall + SystemCryptoCheckSig.hash()
-		let mut script = Vec::new();
-
-		// PushData1 opcode (0x0c)
+		// Create a proper verification script for the compressed public key
+		// Format: PushData1 + length (33) + compressed_public_key + Syscall + SystemCryptoCheckSig.hash()
+		let mut script = Vec::with_capacity(40);
 		script.push(0x0c);
-
-		// Length of public key
-		script.push(public_key.len() as u8);
-
-		// Public key bytes
-		script.extend_from_slice(public_key);
-
-		// Syscall opcode (0x41)
+		script.push(compressed.len() as u8);
+		script.extend_from_slice(&compressed);
 		script.push(0x41);
-
-		// SystemCryptoCheckSig hash (4 bytes); interop descriptor hashes are
-		// single SHA256 digests of the UTF-8 name.
 		let interop_hash = "System.Crypto.CheckSig".as_bytes().sha256();
 		script.extend_from_slice(&interop_hash[..4]);
 
-		// Hash the script to get the script hash
 		Ok(Self::from_script(&script))
 	}
 }
@@ -223,7 +217,7 @@ impl ScriptHashExtension for H160 {
 /// Wrapper type for Neo addresses that provides type safety and convenient conversions.
 ///
 /// This type wraps a Neo N3 address string and provides conversions to/from `ScriptHash`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub struct Address(pub String);
 
 impl Address {
@@ -305,12 +299,6 @@ impl std::str::FromStr for Address {
 		// SDK keeps a single source of truth for address parsing.
 		UInt160::from_address(s).map_err(|_| TypeError::InvalidAddress)?;
 		Ok(Self(s.to_string()))
-	}
-}
-
-impl Default for Address {
-	fn default() -> Self {
-		Self(String::new())
 	}
 }
 

@@ -1,268 +1,132 @@
-# Tests
+# Testing neo3
 
-This directory contains comprehensive tests for the NeoRust SDK, organized by type and scope.
+Run commands from the workspace root. The SDK package is `neo3` and the CLI
+package is `neo-cli`. The commands below use the checked-in lockfile.
 
-## 📁 Test Organization
+## Run a focused test
 
-### Unit Tests (`unit/`)
-Component-specific tests that test individual modules in isolation:
-- `crypto/` - Cryptographic operations tests
-- `rpc/` - RPC client functionality tests  
-- `types/` - Core type validation tests
-- `builder/` - Transaction and script builder tests
+Library unit tests live beside their implementations under [src](../src).
+Use a module or test name as a filter. Integration targets are selected by
+file name without the `.rs` suffix.
 
-### Integration Tests (`integration/`)
-End-to-end tests that verify component interactions:
-- `wallet_operations.rs` - Complete wallet workflow tests
-- `transaction_lifecycle.rs` - Full transaction creation to confirmation
-- `contract_interaction.rs` - Smart contract deployment and invocation
-- `network_resilience.rs` - Network failure and recovery scenarios
-
-### Common Test Utilities (`common/`)
-Shared testing infrastructure and helpers:
-- `test_utils.rs` - Common testing utilities and helpers
-- `mock_provider.rs` - Mock RPC provider for offline testing
-- `test_accounts.rs` - Predefined test accounts and keys
-- `assertions.rs` - Custom assertion macros
-
-### Test Fixtures (`fixtures/`)
-Static test data and mock responses:
-- `rpc_responses/` - Sample RPC response data
-- `transactions/` - Example transaction data
-- `contracts/` - Test contract NEF files and manifests
-- `wallets/` - Test wallet files
-
-## 🚀 Running Tests
-
-### All Tests
-```bash
-# Run all tests
-cargo test
-
-# Run with output
-cargo test -- --nocapture
-
-# Run with parallel execution
-cargo test -- --test-threads=4
+```sh
+cargo test --locked -p neo3 --lib -- signing_context::tests
+cargo test --locked -p neo3 --test sdk_integration_tests -- offline_multisig_context_matches
+cargo test --locked -p neo3 --test script_parser_fuzz
 ```
 
-### Specific Test Categories
-```bash
-# Unit tests only
-cargo test --test unit_*
+To see the full test names, append `-- --list` to a Cargo test command
+without a filter. For an exact match, include the module path.
 
-# Integration tests only  
-cargo test --test integration_*
-
-# Specific module tests
-cargo test crypto
-cargo test rpc
+```sh
+cargo test --locked -p neo3 --test sdk_integration_tests -- sdk_tests::offline_multisig_context_matches_independent_wire_vector --exact --nocapture
 ```
 
-### Test Features
-```bash
-# Run tests with network access
-cargo test --features network-tests
+## Choose a target
 
-# Run tests with hardware wallet support
-cargo test --features hardware-tests
+| Target | What it exercises | Feature |
+| --- | --- | --- |
+| [sdk_integration_tests](sdk_integration_tests.rs) | High-level API, network selection, amounts and offline signing | Default, plus connection tests with `mock` |
+| [gas_estimator_integration_tests](gas_estimator_integration_tests.rs) | Gas estimation with a simulated RPC provider | `mock` |
+| [hd_wallet_regression_tests](hd_wallet_regression_tests.rs) | HD wallet regression cases | Default |
+| [integration_wallet_security](integration_wallet_security.rs) | Wallet encryption and account behavior | Default |
+| [ledger_tests](ledger_tests.rs) | HD path encoding without a physical device | `ledger` |
+| [script_parser_fuzz](fuzz/script_parser_fuzz.rs) | Script and wire decoding | Default |
+| [cryptographic_fuzz](fuzz/cryptographic_fuzz.rs) | Cryptographic operations and hash comparisons | Default |
+| [rpc_response_fuzz](fuzz/rpc_response_fuzz.rs) | RPC response parsing | Default |
 
-# Run all feature tests
-cargo test --all-features
-```
+Cargo registers the three targets under [fuzz](fuzz) explicitly in
+[Cargo.toml](../Cargo.toml). Run them with `cargo test --test` like other
+integration targets.
 
-## 🧪 Test Types
+## Control network access
 
-### Unit Tests
-- **Fast execution** - Run in milliseconds
-- **No external dependencies** - Fully isolated
-- **High coverage** - Test edge cases and error conditions
-- **Deterministic** - Same results every time
+The `mock` feature enables mock providers and also compiles the MainNet
+and TestNet connection tests in `sdk_integration_tests`. To skip the live
+checks that honor `NEORUST_SKIP_NETWORK_TESTS`, set it before running Cargo.
 
-### Integration Tests
-- **Real network interaction** - Test against TestNet
-- **Component interaction** - Verify module integration
-- **End-to-end workflows** - Complete user scenarios
-- **Performance validation** - Response time and throughput
-
-### Property-Based Tests
-- **Random input generation** - Test with varied inputs
-- **Invariant verification** - Ensure properties hold
-- **Edge case discovery** - Find unexpected scenarios
-- **Regression prevention** - Catch breaking changes
-
-## 🔧 Test Configuration
-
-### Environment Variables
-```bash
-# Network endpoints for testing
-export NEO_TESTNET_URL="https://testnet1.neo.org:443"
-export NEO_MAINNET_URL="https://mainnet1.neo.org:443"
-#
-# (Optional) Explicit RPC endpoint overrides (synonyms supported by some tests/tools)
-export NEO_TESTNET_RPC_URL="$NEO_TESTNET_URL"
-export NEO_MAINNET_RPC_URL="$NEO_MAINNET_URL"
-
-# Skip tests that require live RPC/network access
+```sh
+# Bash
 export NEORUST_SKIP_NETWORK_TESTS=1
-
-# Test account configuration
-export TEST_PRIVATE_KEY="your-test-private-key"
-export TEST_CONTRACT_HASH="test-contract-hash"
-
-# Test behavior configuration  
-export RUST_LOG=debug
-export TEST_TIMEOUT=30
 ```
 
-### Test Networks
-- **TestNet**: Default for integration tests
-- **Local**: Neo-Express for development
-- **MainNet**: Limited read-only tests only
-
-## 📊 Coverage
-
-### Current Coverage Targets
-- **Unit Tests**: >90% line coverage
-- **Integration Tests**: >80% scenario coverage
-- **Critical Paths**: 100% coverage for security-sensitive code
-
-### Coverage Reports
-```bash
-# Generate coverage report
-cargo tarpaulin --out Html
-
-# Coverage with specific features
-cargo tarpaulin --features network-tests --out Html
-
-# Open coverage report
-open tarpaulin-report.html
+```powershell
+# PowerShell
+$env:NEORUST_SKIP_NETWORK_TESTS = '1'
 ```
 
-## 🔒 Security Testing
+Those checks skip whenever the variable is present, even if its value is
+`0`. Unset it to opt back in. The connection tests prefer `NEO_TESTNET_RPC_URL`
+and `NEO_MAINNET_RPC_URL`, falling back to `NEO_TESTNET_URL` and
+`NEO_MAINNET_URL`, then the SDK defaults. Other tests can still start
+loopback servers. Cargo's `--offline` flag controls dependency access only.
 
-### Test Categories
-- **Input Validation**: Malformed data handling
-- **Key Management**: Private key security
-- **Network Security**: TLS and certificate validation
-- **Transaction Security**: Signature validation and replay protection
+## Run the full checks
 
-### Security Test Commands
-```bash
-# Run security-focused tests
-cargo test security
-
-# Test with sanitizers
-RUSTFLAGS="-Z sanitizer=address" cargo test
-
-# Memory leak detection
-valgrind cargo test
+```sh
+cargo test --locked -p neo3 --lib --tests --no-fail-fast
+cargo test --locked -p neo3 --all-features --lib --tests --no-fail-fast
+cargo test --locked -p neo3 --all-features --doc
+cargo test --locked -p neo-cli --bin neo-cli --tests
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 ```
 
-## 🚀 Performance Testing
+The [system contract guide](../docs/contracts/system-contracts.md) is
+compiled in every documentation test configuration. Run just its examples
+with `cargo test --locked -p neo3 --doc -- system_contracts_guide`.
 
-### Benchmarks
-```bash
-# Run benchmarks
-cargo bench
+With the `ws` feature enabled, documentation tests also compile and run
+the [root README](../README.md) examples according to their code block
+attributes. Run each configuration to completion before
+starting another build of the same targets on Windows. A running test
+executable can prevent the linker from replacing it.
 
-# Specific benchmark suites
-cargo bench --bench crypto
-cargo bench --bench rpc
+## Check the offline signing vector
+
+[neo_multisig_context.json](fixtures/neo_multisig_context.json) was built
+independently of the SDK with Python's `struct`, `hashlib` and `cryptography`.
+It uses sample network magic 42, nonce `0x12345678`, system and network fees
+123 and 456, expiry 100, a single CalledByEntry signer and a one-byte
+`RET` script. The standard 2-of-3 script lists the P-256 points `2G`, `G`,
+`3G` in that order. The first and third slots sign. The Neo JSON parameters
+store those signatures in reverse order.
+
+The integration test verifies the received signatures, checks the JSON
+round trip and compares the digest of the assembled 297-byte transaction
+against an independent expected value. Keep the expected digest independent
+of the SDK encoder when changing this fixture.
+
+## Reproduce wallet and script checks
+
+```sh
+cargo test --locked -p neo3 --test hd_wallet_regression_tests
+cargo test --locked -p neo3 --lib -- hd_wallet::tests
+cargo test --locked -p neo3 --test script_parser_fuzz
 ```
 
-### Load Testing
-- **Concurrent connections** - Multiple RPC clients
-- **Transaction throughput** - Batch transaction processing
-- **Memory usage** - Long-running process validation
-- **Network resilience** - Connection failure recovery
+The wallet regression tests use a public test mnemonic and fixed addresses
+from the earlier implementation. The library tests compare batches with
+individual derivations and check how older exports with raw child numbers
+are restored. Keep real wallet material out of fixtures.
 
-## 🤝 Contributing Tests
+The script tests feed arbitrary bytes into `ScriptReader::instructions`.
+A valid instruction must consume its complete operand. A parse error must
+identify the next byte offset and terminate the stream. The fixed cases
+cover truncated operands and all three `PUSHDATA` length widths.
 
-### Adding New Tests
+## Benchmarks
 
-1. **Choose appropriate category**:
-   - Unit tests for isolated functionality
-   - Integration tests for component interaction
-   - End-to-end tests for user workflows
+Run a named target in [benches](../benches), for example
+`cargo bench --locked -p neo3 --bench script_builder_benchmarks`.
+The other targets are `crypto_benchmarks`, `gas_estimator_benchmarks`,
+`production_benchmarks` and `wallet_benchmarks`.
 
-2. **Follow naming conventions**:
-   - `test_` prefix for test functions
-   - Descriptive names: `test_wallet_creation_with_valid_entropy`
-   - Module organization: `crypto::test_signature_verification`
+To compare 32 individual HD derivations with one 32-address batch, run
+`cargo bench --locked -p neo3 --bench wallet_benchmarks -- wallet/hd`.
+Both cases start from the same public test mnemonic with a cold account
+cache. Criterion excludes wallet initialization from the timed operation.
+Compare the results on the same machine and build profile.
 
-3. **Include proper documentation**:
-   ```rust
-   /// Tests wallet creation with various entropy sources
-   /// 
-   /// This test verifies that wallets can be created with:
-   /// - System entropy (default)
-   /// - User-provided entropy
-   /// - Hardware entropy sources
-   #[test]
-   fn test_wallet_creation_with_entropy() {
-       // Test implementation
-   }
-   ```
-
-### Test Quality Guidelines
-
-- **Arrange-Act-Assert**: Clear test structure
-- **Single responsibility**: One concept per test
-- **Descriptive assertions**: Clear failure messages
-- **Cleanup**: Proper resource cleanup
-- **Deterministic**: Reproducible results
-
-### Mock and Fixture Guidelines
-
-- **Realistic data**: Use production-like test data
-- **Edge cases**: Include boundary conditions
-- **Error scenarios**: Test failure modes
-- **Version compatibility**: Support multiple Neo N3 versions
-
-## 🔍 Debugging Tests
-
-### Failed Tests
-```bash
-# Run specific failed test
-cargo test test_name -- --exact
-
-# Show test output
-cargo test test_name -- --nocapture
-
-# Stop on first failure
-cargo test -- --fail-fast
-```
-
-### Test Debugging
-```bash
-# Debug mode with logging
-RUST_LOG=debug cargo test
-
-# Run under debugger
-rust-gdb --args cargo test test_name
-
-# Memory debugging
-valgrind cargo test test_name
-```
-
-## 📈 Continuous Integration
-
-### GitHub Actions
-- **Automated testing** on every PR
-- **Multi-platform testing** (Linux, Windows, macOS)
-- **Coverage reporting** with codecov
-- **Security scanning** with cargo-audit
-
-### Test Environments
-- **Clean environments** for each test run
-- **Dependency caching** for faster execution
-- **Parallel execution** for improved performance
-- **Artifact preservation** for debugging
-
-## 🔗 Additional Resources
-
-- [Rust Testing Guide](https://doc.rust-lang.org/book/ch11-00-testing.html)
-- [Cargo Test Documentation](https://doc.rust-lang.org/cargo/commands/cargo-test.html)
-- [Neo N3 Testing Best Practices](https://docs.neo.org/develop/test)
-- [Property-Based Testing in Rust](https://github.com/AltSysrq/proptest)
+Use `cargo metadata --locked --no-deps --format-version 1` to inspect
+the registered targets after adding a new test or benchmark.

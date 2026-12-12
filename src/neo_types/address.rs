@@ -1,4 +1,3 @@
-#![allow(clippy::items_after_test_module)]
 // This module demonstrates extensions for blockchain address manipulation, focusing on converting between addresses, script hashes,
 // and handling various formats like Base58 and hexadecimal strings. It leverages cryptographic functions, serialization, and
 // deserialization to work with blockchain-specific data types.
@@ -13,8 +12,7 @@ use crate::{
 	config::DEFAULT_ADDRESS_VERSION,
 	crypto::HashableForVec,
 	neo_crypto::utils::FromHexString,
-	neo_error::NeoError,
-	neo_types::{ScriptHash, ScriptHashExtension, StringExt, TypeError},
+	neo_types::{ScriptHash, ScriptHashExtension, TypeError},
 };
 
 pub type Address = String;
@@ -94,7 +92,7 @@ impl AddressExtension for String {
 	}
 
 	fn hex_to_script_hash(&self) -> Result<ScriptHash, TypeError> {
-		if self.is_valid_hex() {
+		if self.len().is_multiple_of(2) && self.chars().all(|c| c.is_ascii_hexdigit()) {
 			ScriptHash::from_hex(self.as_str())
 				.map_err(|_| TypeError::InvalidFormat("Invalid hex format".to_string()))
 		} else {
@@ -115,15 +113,22 @@ impl AddressExtension for String {
 
 impl AddressExtension for &str {
 	fn address_to_script_hash(&self) -> Result<ScriptHash, TypeError> {
-		self.to_string().address_to_script_hash()
+		<H160 as ScriptHashExtension>::from_address(self)
 	}
 
 	fn script_to_script_hash(&self) -> Result<ScriptHash, TypeError> {
-		self.to_string().script_to_script_hash()
+		self.from_hex_string()
+			.map(|data| ScriptHash::from_script(data.as_slice()))
+			.map_err(|_| TypeError::InvalidScript("Invalid hex string".to_string()))
 	}
 
 	fn hex_to_script_hash(&self) -> Result<ScriptHash, TypeError> {
-		self.to_string().hex_to_script_hash()
+		if self.len().is_multiple_of(2) && self.chars().all(|c| c.is_ascii_hexdigit()) {
+			ScriptHash::from_hex(self)
+				.map_err(|_| TypeError::InvalidFormat("Invalid hex format".to_string()))
+		} else {
+			Err(TypeError::InvalidFormat("Invalid hex format".to_string()))
+		}
 	}
 
 	fn random() -> Self {
@@ -131,6 +136,11 @@ impl AddressExtension for &str {
 		// Users should use String::random() instead
 		""
 	}
+}
+
+#[allow(deprecated)]
+pub fn from_script_hash(script_hash: &H160) -> Result<String, crate::neo_error::NeoError> {
+	Ok(script_hash.to_address())
 }
 
 #[cfg(test)]
@@ -177,8 +187,4 @@ mod tests {
 			.expect("random address should parse");
 		assert_eq!(hash.to_address(), address);
 	}
-}
-
-pub fn from_script_hash(script_hash: &H160) -> Result<String, NeoError> {
-	Ok(script_hash.to_address())
 }

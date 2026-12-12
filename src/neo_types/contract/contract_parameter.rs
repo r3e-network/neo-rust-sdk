@@ -17,12 +17,108 @@ use crate::{
 	ContractParameterType, NNSName, NefFile, NefFileExt, ValueExtension,
 	crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 	neo_contract::Role,
-	neo_crypto::utils::{FromHexString, ToHexString},
-	neo_types::{TypeError, script_hash::ScriptHashExtension},
+	neo_crypto::utils::FromHexString,
+	neo_types::{
+		TypeError, h256_from_uint256, script_hash_from_uint160, uint160_from_script_hash,
+		uint256_from_h256,
+	},
 };
-use neo3_primitives::{UInt160, UInt256};
+use num_traits::ToPrimitive;
 use primitive_types::{H160, H256};
 use serde_json::Value;
+
+pub(super) const MAX_MAP_KEY_BYTES: usize = 64;
+
+pub(super) const MAX_PARAMETER_DEPTH: usize = 32;
+
+// Signed 256-bit integers have one extra negative value, -2^255.
+pub(crate) fn fits_vm_integer(n: &num_bigint::BigInt) -> bool {
+	n.bits() <= 255
+		|| (n.bits() == 256
+			&& n.sign() == num_bigint::Sign::Minus
+			&& n.trailing_zeros() == Some(255))
+}
+
+// Use the value the VM sees. Text, hashes, signatures and public keys
+// all become ByteString keys, regardless of their ABI type.
+#[derive(PartialEq, Eq, Hash)]
+enum MapKey<'a> {
+	Boolean(bool),
+	Integer(&'a num_bigint::BigInt),
+	Bytes(std::borrow::Cow<'a, [u8]>),
+}
+
+fn map_key(key: &ContractParameter) -> Result<MapKey<'_>, String> {
+	use ContractParameterValue as V;
+	use std::borrow::Cow;
+	let bytes = match &key.value {
+		V::Boolean(flag) => return Ok(MapKey::Boolean(*flag)),
+		V::Integer(n) if fits_vm_integer(n) => return Ok(MapKey::Integer(n)),
+		V::Integer(_) => return Err("Integer is outside the signed 256-bit VM range".into()),
+		V::Hash160(h) => Cow::Owned(h.to_bytes()),
+		V::Hash256(h) => Cow::Owned(h.to_bytes()),
+		V::ByteArray(bytes) | V::PublicKey(bytes) | V::Signature(bytes) => {
+			Cow::Borrowed(bytes.as_slice())
+		},
+		V::String(text) => Cow::Borrowed(text.as_bytes()),
+		_ => return Err("VM map keys must be booleans, integers or byte strings".into()),
+	};
+	if bytes.len() > MAX_MAP_KEY_BYTES {
+		return Err(format!(
+			"VM map key has {} bytes, maximum is {MAX_MAP_KEY_BYTES}",
+			bytes.len()
+		));
+	}
+	Ok(MapKey::Bytes(bytes))
+}
+
+pub(crate) fn validate_map_keys(
+	entries: &[(ContractParameter, ContractParameter)],
+) -> Result<(), String> {
+	let mut seen =
+		std::collections::HashSet::with_capacity(if entries.len() > 1 { entries.len() } else { 0 });
+	for (i, (key, _)) in entries.iter().enumerate() {
+		let key = map_key(key).map_err(|e| format!("Map[{i}].key {e}"))?;
+		if entries.len() > 1 && !seen.insert(key) {
+			return Err(format!("Map[{i}].key Duplicate VM map key"));
+		}
+	}
+	Ok(())
+}
+
+// Validate programmatically built arguments before the RPC serializer
+// recursively materializes the parameter tree.
+pub(crate) fn validate_rpc_parameter(
+	param: &ContractParameter,
+	depth: usize,
+) -> Result<(), String> {
+	use ContractParameterValue as V;
+	match &param.value {
+		V::Array(_) | V::Map(_) if depth >= MAX_PARAMETER_DEPTH => {
+			return Err(format!("Contract parameter nesting exceeds {MAX_PARAMETER_DEPTH} levels"));
+		},
+		V::Array(items) => {
+			for (i, child) in items.iter().enumerate() {
+				validate_rpc_parameter(child, depth + 1).map_err(|e| format!("[{i}] {e}"))?;
+			}
+		},
+		V::Map(entries) => {
+			validate_map_keys(entries)?;
+			for (i, (_, value)) in entries.iter().enumerate() {
+				validate_rpc_parameter(value, depth + 1)
+					.map_err(|e| format!("Map[{i}].value {e}"))?;
+			}
+		},
+		V::Integer(n) if !fits_vm_integer(n) => {
+			return Err("Integer is outside the signed 256-bit VM range".into());
+		},
+		V::Void | V::InteropInterface => {
+			return Err("Cannot pass Void or InteropInterface as a contract argument".into());
+		},
+		_ => {},
+	}
+	Ok(())
+}
 
 /// Ergonomic helpers for the canonical [`ContractParameter`].
 ///
@@ -57,6 +153,8 @@ pub trait ContractParameterExt: Sized {
 	fn from_nef_file(value: &NefFile) -> Self;
 
 	/// Lossy conversion of an arbitrary JSON value into a parameter.
+	/// Integers that fit i64 or u64 are exact. For larger integers use
+	/// [crate::neo_types::parse_contract_data] on the original JSON input.
 	fn from_json_value(value: Value) -> Self;
 
 	/// The `ContractParameterType` this value represents.
@@ -111,13 +209,11 @@ impl ContractParameterExt for ContractParameter {
 	}
 
 	fn h160(value: &H160) -> Self {
-		// `ScriptHashExtension::to_hex` renders the display (big-endian) form
-		// that `UInt160::parse` reverses into the contract's byte order.
-		Self::hash160(UInt160::parse(&value.to_hex()).expect("valid script hash hex"))
+		Self::hash160(uint160_from_script_hash(value))
 	}
 
 	fn h256(value: &H256) -> Self {
-		Self::hash256(UInt256::parse(&value.0.to_hex_string()).expect("valid hash hex"))
+		Self::hash256(uint256_from_h256(value))
 	}
 
 	fn public_key(value: &Secp256r1PublicKey) -> Self {
@@ -161,6 +257,8 @@ impl ContractParameterExt for ContractParameter {
 			Value::Number(n) => {
 				if let Some(i) = n.as_i64() {
 					Self::integer(i.into())
+				} else if let Some(u) = n.as_u64() {
+					Self::integer(u.into())
 				} else {
 					Self::string(n.to_string())
 				}
@@ -202,8 +300,9 @@ impl ContractParameterExt for ContractParameter {
 
 	fn to_integer(&self) -> Result<i64, String> {
 		match &self.value {
-			ContractParameterValue::Integer(value) => i64::try_from(value.clone())
-				.map_err(|_| format!("Integer {value} exceeds the i64 range")),
+			ContractParameterValue::Integer(value) => {
+				value.to_i64().ok_or_else(|| format!("Integer {value} exceeds the i64 range"))
+			},
 			other => Err(format!("Cannot convert {other:?} to i64")),
 		}
 	}
@@ -224,42 +323,14 @@ impl ContractParameterExt for ContractParameter {
 
 	fn to_h160(&self) -> Result<H160, String> {
 		match &self.value {
-			ContractParameterValue::Hash160(hash) => {
-				// `UInt160` renders the 0x-prefixed big-endian display form;
-				// the SDK `H160` stores those same display bytes.
-				let display = hash.to_string();
-				let text = display.strip_prefix("0x").unwrap_or(&display);
-				let bytes = text
-					.to_string()
-					.from_hex_string()
-					.map_err(|e| format!("Failed to decode hex: {e}"))?;
-				if bytes.len() != 20 {
-					return Err("Invalid H160 length".to_string());
-				}
-				let mut arr = [0u8; 20];
-				arr.copy_from_slice(&bytes);
-				Ok(H160(arr))
-			},
+			ContractParameterValue::Hash160(hash) => Ok(script_hash_from_uint160(hash)),
 			other => Err(format!("Cannot convert {other:?} to H160")),
 		}
 	}
 
 	fn to_h256(&self) -> Result<H256, String> {
 		match &self.value {
-			ContractParameterValue::Hash256(hash) => {
-				let display = hash.to_string();
-				let text = display.strip_prefix("0x").unwrap_or(&display);
-				let bytes = text
-					.to_string()
-					.from_hex_string()
-					.map_err(|e| format!("Failed to decode hex: {e}"))?;
-				if bytes.len() != 32 {
-					return Err("Invalid H256 length".to_string());
-				}
-				let mut arr = [0u8; 32];
-				arr.copy_from_slice(&bytes);
-				Ok(H256(arr))
-			},
+			ContractParameterValue::Hash256(hash) => Ok(h256_from_uint256(hash)),
 			other => Err(format!("Cannot convert {other:?} to H256")),
 		}
 	}
@@ -745,6 +816,12 @@ mod tests {
 				.value,
 			ContractParameterValue::Void
 		));
+	}
+
+	#[test]
+	fn unsigned_json_numbers_remain_integer_parameters() {
+		let value = ContractParameter::from_json_value(serde_json::json!(u64::MAX));
+		assert_eq!(value, ContractParameter::integer(BigInt::from(u64::MAX)));
 	}
 
 	#[test]

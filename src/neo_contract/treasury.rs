@@ -11,8 +11,9 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+	neo_builder::Signer,
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{ContractError, traits::SmartContractTrait},
+	neo_contract::{ContractError, SmartContractTrait, simulate_contract_verify},
 	neo_types::{
 		ScriptHash,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
@@ -21,13 +22,10 @@ use crate::{
 
 /// The Treasury native contract for managing treasury funds.
 ///
-/// This contract was introduced in Neo 3.9 (HF_Faun) and supports:
-/// - NEP-26 (Treasury standard)
-/// - NEP-27 (Token callbacks)
-/// - NEP-30 (Native contract interface)
-///
-/// The Treasury can receive both NEP-17 (fungible) and NEP-11 (non-fungible) tokens.
-/// All operations that modify the treasury require committee approval.
+/// Available from HF_Faun. Treasury supports NEP-26 (NEP-11 payments),
+/// NEP-27 (NEP-17 payments) and NEP-30 (contract witness verification).
+/// Anyone can send tokens to Treasury. Its verifier checks for the
+/// committee witness when Treasury is used as a signer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreasuryContract<'a, P: JsonRpcProvider> {
 	#[serde(deserialize_with = "deserialize_script_hash")]
@@ -46,16 +44,21 @@ impl<'a, P: JsonRpcProvider + 'static> TreasuryContract<'a, P> {
 		Self { script_hash: Self::calc_native_contract_hash_unchecked(Self::NAME), provider }
 	}
 
-	/// Verifies that the current transaction is signed by the committee.
-	///
-	/// This method is used internally by the Treasury contract to validate
-	/// committee signatures before processing certain operations.
-	///
-	/// # Returns
-	///
-	/// Returns `true` if the transaction is signed by the committee, `false` otherwise.
+	/// Simulate Treasury verification without supplying any signers.
+	/// This normally returns `false`. Use [Self::verify_with_signers] to
+	/// model a transaction that includes the committee.
 	pub async fn verify(&self) -> Result<bool, ContractError> {
-		self.call_function_returning_bool("verify", vec![]).await
+		self.verify_with_signers(vec![]).await
+	}
+
+	/// Simulate the committee witness check using the supplied signer scopes.
+	/// A positive result describes the hypothetical signer context only.
+	/// No signatures are collected or authenticated.
+	pub async fn verify_with_signers(&self, signers: Vec<Signer>) -> Result<bool, ContractError> {
+		let client = self.provider.ok_or_else(|| {
+			ContractError::ProviderNotSet("Treasury verification requires an RPC client".into())
+		})?;
+		simulate_contract_verify(client, self.script_hash, vec![], signers).await
 	}
 
 	/// Gets the supported standards of the Treasury contract.
@@ -103,10 +106,82 @@ mod tests {
 		assert!(standards.contains(&"NEP-30"));
 	}
 
+	#[tokio::test]
+	async fn treasury_simulates_verification_without_assuming_a_committee_signer() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let treasury = TreasuryContract::new(Some(&client));
+		provider.push_result(
+			"invokecontractverify",
+			serde_json::json!({
+				"gasconsumed":"30","state":"HALT","stack":[{"type":"Boolean","value":false}]
+			}),
+		);
+		assert!(!treasury.verify().await.unwrap());
+		provider
+			.assert_request(
+				"invokecontractverify",
+				serde_json::json!(["156326f25b1b5d839a4d326aeaa75383c9563ac1", [], []]),
+			)
+			.unwrap();
+	}
+
+	#[tokio::test]
+	async fn treasury_distinguishes_vm_errors_from_rejection_and_closes_sessions() {
+		use crate::neo_builder::AccountSigner;
+		use serde_json::json;
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let treasury = TreasuryContract::new(Some(&client));
+		let account = H160::repeat_byte(1);
+		let signer = AccountSigner::called_by_entry_hash160(account).unwrap();
+		for (state, stack, expected) in [
+			("HALT", json!([{"type":"Boolean","value":true}]), "accepted"),
+			("HALT", json!([{"type":"Boolean","value":false}]), "rejected"),
+			("FAULT", json!([{"type":"Boolean","value":true}]), "fault"),
+			("HALT", json!([{"type":"Integer","value":"1"}]), "type"),
+			("HALT", json!([]), "arity"),
+			(
+				"HALT",
+				json!([{"type":"Boolean","value":true},{"type":"Boolean","value":false}]),
+				"arity",
+			),
+		] {
+			provider.push_result(
+				"invokecontractverify",
+				json!({"gasconsumed":"30","state":state,"stack":stack,"session":"test-session"}),
+			);
+			provider.push_result("terminatesession", json!(true));
+			let result = treasury.verify_with_signers(vec![signer.clone().into()]).await;
+			let actual = match result {
+				Ok(true) => "accepted",
+				Ok(false) => "rejected",
+				Err(ContractError::InvocationFailed(_)) => "fault",
+				Err(ContractError::UnexpectedReturnType(_)) => "type",
+				Err(ContractError::InvalidResponse(_)) => "arity",
+				Err(e) => panic!("{e}"),
+			};
+			assert_eq!(actual, expected);
+			provider
+				.assert_request(
+					"invokecontractverify",
+					json!([
+						"156326f25b1b5d839a4d326aeaa75383c9563ac1", [],
+						[{"account":account,"scopes":"CalledByEntry","allowedcontracts":[],"allowedgroups":[],"rules":[]}]
+					]),
+				)
+				.unwrap();
+			provider.assert_request("terminatesession", json!(["test-session"])).unwrap();
+		}
+		assert!(matches!(
+			TreasuryContract::<MockProvider>::new(None).verify().await,
+			Err(ContractError::ProviderNotSet(_))
+		));
+	}
+
 	#[test]
 	fn test_treasury_contract_hash() {
-		// The Treasury contract should have a deterministic hash based on its name
 		let treasury = TreasuryContract::<MockProvider>::new(None);
-		assert!(!treasury.script_hash.is_zero());
+		assert_eq!(hex::encode(treasury.script_hash()), "156326f25b1b5d839a4d326aeaa75383c9563ac1");
 	}
 }

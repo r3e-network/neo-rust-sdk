@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("=== NeoRust Gas Estimation Example ===\n");
 
 	// Connect to Neo TestNet
-	let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	let client = RpcClient::new(provider);
 
 	println!("Connected to Neo TestNet");
@@ -76,7 +76,7 @@ async fn example_simple_transfer(
 			&[
 				ContractParameter::h160(&account.get_script_hash()),
 				ContractParameter::h160(&recipient),
-				ContractParameter::integer(100_000_000), // 1 NEO
+				ContractParameter::integer(100_000_000i64.into()), // 1 NEO
 				ContractParameter::any(),
 			],
 			None,

@@ -20,9 +20,9 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v4
-    - name: Setup Rust 1.99.1
+    - name: Setup Rust 1.100.0
       id: msrv
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
     - name: Check library with MSRV
       run: cargo +${{ steps.msrv.outputs.name }} check -p neo3 --lib --locked --all-features
 
@@ -33,7 +33,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
       with:
         components: rustfmt, clippy
     - name: Cache cargo
@@ -65,7 +65,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
     - name: Cache cargo
       uses: actions/cache@v4
       with:
@@ -89,7 +89,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
     - name: Cache cargo
       uses: actions/cache@v4
       with:
@@ -102,6 +102,8 @@ jobs:
         restore-keys: ${{ runner.os }}-doc-
     - name: Build documentation
       run: cargo doc --locked --no-deps --no-default-features
+    - name: Check SDK and README examples
+      run: cargo test --locked -p neo3 --features ws,ipc,mock --doc
 
   security:
     name: Security Audit
@@ -131,7 +133,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
       with:
         components: llvm-tools-preview
     - name: Cache cargo
@@ -164,7 +166,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@1.99.1
+      uses: dtolnay/rust-toolchain@1.100.0
       with:
         components: llvm-tools-preview
     - name: Cache cargo

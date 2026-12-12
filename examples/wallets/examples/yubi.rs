@@ -7,7 +7,8 @@ use neo3::{
 	neo_builder::ScriptBuilder,
 	neo_clients::{APITrait, HttpProvider, RpcClient},
 	neo_crypto::KeyPair,
-	neo_types::{ContractParameter, ScriptHash, ScriptHashExtension},
+	neo_types::{ContractParameter, ScriptHash},
+	prelude::*,
 };
 use std::collections::HashMap;
 
@@ -143,13 +144,13 @@ impl YubiHsm {
 		println!("   📤 Retrieving public key for key ID {key_id}...");
 
 		// Simulate public key retrieval
-		let key_pair = KeyPair::new_random(); // In reality, this would be the actual stored key
-		let public_key = key_pair.public_key().get_encoded_point(false);
+		let key_pair = KeyPair::generate()?; // In reality, this would be the actual stored key
+		let public_key = key_pair.public_key_ref().get_encoded(false);
 
 		println!("   ✅ Public key retrieved");
-		println!("       Key: {}", hex::encode(public_key));
+		println!("       Key: {}", hex::encode(&public_key));
 
-		Ok(public_key.as_bytes().to_vec())
+		Ok(public_key)
 	}
 
 	/// Sign data using a stored private key
@@ -172,16 +173,12 @@ impl YubiHsm {
 		std::thread::sleep(std::time::Duration::from_millis(300));
 
 		// In reality, this would use the HSM's cryptographic capabilities
-		let key_pair = KeyPair::new_random();
+		let key_pair = KeyPair::generate()?;
 		let signature = key_pair.sign(data).map_err(|e| format!("HSM signing failed: {e}"))?;
 
 		println!("   ✅ Data signed successfully with HSM");
 
-		Ok(HsmSignature {
-			signature: signature.to_bytes().to_vec(),
-			key_id,
-			algorithm: "secp256r1".to_string(),
-		})
+		Ok(HsmSignature { signature, key_id, algorithm: "secp256r1".to_string() })
 	}
 
 	/// List all stored keys in the HSM
@@ -202,7 +199,7 @@ impl YubiHsm {
 
 		// Convert public key to Neo address
 		// In reality, this would use the actual public key from HSM
-		let key_pair = KeyPair::new_random(); // Simulated
+		let key_pair = KeyPair::generate()?; // Simulated
 		let script_hash = key_pair.get_script_hash();
 		let address = script_hash.to_address();
 
@@ -276,7 +273,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 5. Connect to Neo network
 	println!("\n5️⃣ Connecting to Neo TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")?;
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	let client = RpcClient::new(provider);
 
 	if let Ok(block_count) = client.get_block_count().await {

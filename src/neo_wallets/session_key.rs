@@ -41,7 +41,7 @@ impl SessionKeyConfig {
 	pub fn transfer_only(expiry_block: u32, max_gas_atoms: u64) -> Self {
 		Self {
 			expiry_block,
-			permissions: CallFlagsWrapper::READ_ONLY,
+			permissions: CallFlagsWrapper::ALL,
 			max_spend_limit: Some(max_gas_atoms),
 		}
 	}
@@ -128,19 +128,27 @@ fn serialize_config(config: &SessionKeyConfig) -> Vec<u8> {
 	result
 }
 
-/// Derives a session key pair from a parent private key and configuration.
-pub fn derive_session_key(
-	private_key: &Secp256r1PrivateKey,
+fn derive_session_private_key(
+	parent_key: &Secp256r1PrivateKey,
 	config: &SessionKeyConfig,
-) -> Result<(Secp256r1PublicKey, Vec<u8>), WalletError> {
+) -> Result<(Vec<u8>, Secp256r1PrivateKey), WalletError> {
 	let config_bytes = serialize_config(config);
 	let mut hasher = Sha256::new();
-	hasher.update(private_key.to_raw_bytes());
+	hasher.update(parent_key.to_raw_bytes());
 	hasher.update(b"session-key-v1");
 	hasher.update(&config_bytes);
 	let derivation_seed = hasher.finalize();
 
 	let session_private_key = Secp256r1PrivateKey::from_bytes(&derivation_seed[..])?;
+	Ok((config_bytes, session_private_key))
+}
+
+/// Derives a session key pair from a parent private key and configuration.
+pub fn derive_session_key(
+	private_key: &Secp256r1PrivateKey,
+	config: &SessionKeyConfig,
+) -> Result<(Secp256r1PublicKey, Vec<u8>), WalletError> {
+	let (config_bytes, session_private_key) = derive_session_private_key(private_key, config)?;
 	let session_public_key = session_private_key.to_public_key();
 
 	// Create proof by signing metadata with derived session key
@@ -285,50 +293,28 @@ impl SessionSigner {
 		self.validate(tx_hash)?;
 
 		// Derive the session private key internally (as done in proof creation)
-		let config_bytes = serialize_config(&self.config);
-		let mut hasher = Sha256::new();
-		hasher.update(self.parent_key.to_raw_bytes());
-		hasher.update(b"session-key-v1");
-		hasher.update(&config_bytes);
-		let derivation_seed = hasher.finalize();
-		let session_private_key = Secp256r1PrivateKey::from_bytes(&derivation_seed[..])?;
+		let (_, session_private_key) = derive_session_private_key(&self.parent_key, &self.config)?;
 
 		// Sign with the DERIVED session key, not the parent key
-		let hashed = Sha256::digest(tx_hash.as_ref());
 		session_private_key
-			.sign_tx(&hashed)
+			.sign_tx(tx_hash.as_ref())
 			.map_err(|e| WalletError::SigningError(format!("Failed to sign transaction: {}", e)))
 	}
 
 	/// Creates a session proof for authorization.
 	pub fn create_proof(&self) -> Result<Vec<u8>, WalletError> {
-		let config_bytes = serialize_config(&self.config);
-
-		// Re-derive the session private key to sign with it
-		let mut hasher = Sha256::new();
-		hasher.update(self.parent_key.to_raw_bytes());
-		hasher.update(b"session-key-v1");
-		hasher.update(&config_bytes);
-		let derivation_seed = hasher.finalize();
-		let session_private_key = Secp256r1PrivateKey::from_bytes(&derivation_seed[..])?;
+		let (config_bytes, session_private_key) =
+			derive_session_private_key(&self.parent_key, &self.config)?;
 
 		create_session_proof(&config_bytes, &session_private_key)
 	}
 
-	/// Gets the session address.
+	/// Gets the Neo N3 session address.
 	pub fn address(&self) -> String {
 		use crate::neo_builder::VerificationScript;
-		let vs = VerificationScript::from_public_key(&self.pubkey);
-		let script_hash = vs.hash();
+		use crate::neo_types::ScriptHashExtension;
 
-		let mut address_bytes = vec![0x34u8];
-		address_bytes.extend_from_slice(script_hash.as_ref());
-
-		let hash = sha2::Sha256::digest(&address_bytes);
-		let hash = &sha2::Sha256::digest(hash)[..4];
-
-		address_bytes.extend_from_slice(hash);
-		bs58::encode(&address_bytes).into_string()
+		VerificationScript::from_public_key(&self.pubkey).hash().to_address()
 	}
 
 	/// Rotates to a new session with updated configuration.

@@ -1,321 +1,158 @@
-/// Neo N3 Event Subscription by Type Example
-///
-/// This example demonstrates how to subscribe to and filter specific types of contract events
-/// on the Neo N3 blockchain using polling-based monitoring with event type filtering.
-use neo3::neo_clients::APITrait;
-use std::{collections::HashMap, str::FromStr};
+//! Scan the latest 15 TestNet blocks for native token notifications.
+//! Requires ApplicationLogs. Read each transaction log once and apply all
+//! filters locally. Only report totals after the whole range succeeds.
 
-#[derive(Debug, Clone)]
-struct EventFilter {
-	contract_hashes: Vec<neo3::neo_types::ScriptHash>,
-	event_names: Vec<String>,
-	from_block: u32,
-}
+use eyre::{Result, WrapErr, ensure};
+use neo3::{
+	neo_builder::GAS_TOKEN_HASH,
+	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
+	neo_contract::ContractEventQuery,
+	prelude::H256,
+	sdk::Neo,
+};
+use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
 
-#[derive(Debug, Clone)]
-struct ContractEvent {
-	block_height: u32,
-	transaction_hash: String,
-	#[allow(dead_code)]
-	contract_hash: neo3::neo_types::ScriptHash,
-	event_name: String,
-	#[allow(dead_code)]
-	state: Option<neo3::neo_types::StackItem>,
+#[derive(Default, Debug)]
+struct Summary {
+	// A sorted map makes results reproducible across runs.
+	by_type: BTreeMap<(&'static str, String), usize>,
+	transfers: Vec<(u32, H256, &'static str)>,
+	faulted: usize,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	println!("🎯 Neo N3 Event Subscription by Type Example");
-	println!("============================================\n");
-
-	// Connect to TestNet
-	let client = connect_to_testnet().await?;
-
-	// 1. Subscribe to Transfer events from NEP-17 tokens
-	println!("1️⃣ Subscribing to Transfer Events...");
-	subscribe_to_transfers(&client).await?;
-
-	// 2. Monitor specific contract events
-	println!("\n2️⃣ Monitoring Contract-Specific Events...");
-	monitor_contract_specific_events(&client).await?;
-
-	// 3. Multi-event type subscription
-	println!("\n3️⃣ Multi-Event Type Subscription...");
-	multi_event_subscription(&client).await?;
-
-	// 4. Custom event filtering
-	println!("\n4️⃣ Custom Event Filtering...");
-	demonstrate_custom_filtering(&client).await?;
-
-	println!("\n✅ Event subscription by type example completed!");
-	println!("💡 This demonstrates various event filtering patterns for Neo N3");
-
+async fn main() -> Result<()> {
+	let neo = Neo::testnet().await?;
+	let tip = neo.client().get_block_height().await?;
+	let first = tip.saturating_sub(14);
+	println!("Scanning TestNet blocks {first} through {tip}");
+	let summary = tokio::time::timeout(Duration::from_secs(60), scan(neo.client(), first..=tip))
+		.await
+		.wrap_err("Timed out before completing the event scan")??;
+	for (index, tx, token) in &summary.transfers {
+		println!("Block {index}  {token} Transfer  {tx:#x}");
+	}
+	println!("{} native token transfers", summary.transfers.len());
+	for ((token, name), count) in summary.by_type {
+		println!("{token} {name}  {count}");
+	}
+	println!("Excluded {} faulted transactions", summary.faulted);
 	Ok(())
 }
 
-async fn connect_to_testnet()
--> Result<neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>, Box<dyn std::error::Error>>
-{
-	let endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
-		"http://seed1t5.neo.org:20332",
-	];
-
-	for endpoint in endpoints {
-		if let Ok(provider) = neo3::neo_clients::HttpProvider::new(endpoint) {
-			let client = neo3::neo_clients::RpcClient::new(provider);
-			if let Ok(height) = client.get_block_count().await {
-				println!("   ✅ Connected to: {endpoint}");
-				println!("   📦 Block height: {height}\n");
-				return Ok(client);
+async fn scan<P: JsonRpcProvider>(
+	client: &RpcClient<P>,
+	blocks: RangeInclusive<u32>,
+) -> Result<Summary> {
+	let neo = "ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5".parse()?;
+	let contracts =
+		[("GAS", ContractEventQuery::new(*GAS_TOKEN_HASH)), ("NEO", ContractEventQuery::new(neo))];
+	let mut summary = Summary::default();
+	for index in blocks {
+		let ids = client
+			.get_block_transaction_hashes(index)
+			.await
+			.wrap_err_with(|| format!("Could not read block {index}"))?;
+		for tx in ids {
+			let log = client
+				.get_application_log(tx)
+				.await
+				.wrap_err_with(|| format!("Could not read the log for {tx:#x} in block {index}"))?;
+			ensure!(!log.executions.is_empty(), "Empty log for {tx:#x} in block {index}");
+			if !log.is_successful() {
+				summary.faulted += 1;
+				continue;
 			}
-		}
-	}
-
-	Err("Failed to connect to TestNet".into())
-}
-
-async fn subscribe_to_transfers(
-	client: &neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>,
-) -> Result<(), Box<dyn std::error::Error>> {
-	println!("   💸 Monitoring Transfer events from NEP-17 tokens...");
-
-	// Common NEP-17 token contracts on TestNet
-	let nep17_contracts = [
-		("GAS", "d2a4cff31913016155e38e474a2c06d08be276cf"),
-		("NEO", "ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5"),
-	];
-
-	let current_height = client.get_block_count().await?;
-	let start_height = current_height.saturating_sub(10);
-
-	println!(
-		"   📊 Scanning blocks {} to {} for Transfer events",
-		start_height,
-		current_height - 1
-	);
-
-	let mut transfer_events = Vec::new();
-
-	for height in start_height..current_height {
-		if let Ok(block) = client.get_block_by_index(height, true).await
-			&& let Some(transactions) = &block.transactions
-		{
-			for tx in transactions {
-				if let Ok(app_log) = client.get_application_log(tx.hash).await {
-					for execution in &app_log.executions {
-						for notification in &execution.notifications {
-							// Filter for Transfer events only
-							if notification.event_name == "Transfer" {
-								let contract_hex = format!("{:x}", notification.contract);
-
-								// Check if it's from a known NEP-17 contract
-								if let Some((name, _)) =
-									nep17_contracts.iter().find(|(_, hash)| *hash == contract_hex)
-								{
-									transfer_events.push(ContractEvent {
-										block_height: height,
-										transaction_hash: tx.hash.to_string(),
-										contract_hash: notification.contract,
-										event_name: notification.event_name.clone(),
-										state: Some(notification.state.clone()),
-									});
-
-									println!("      📢 {name} Transfer found:");
-									println!("         Block: {height}");
-									println!("         TX: {}", tx.hash);
-									{
-										let state = &notification.state;
-										println!("         State: {state:?}");
-									}
-								}
-							}
-						}
-					}
+			for notification in log.executions.iter().flat_map(|run| &run.notifications) {
+				let Some(&(token, _)) =
+					contracts.iter().find(|(_, filter)| filter.matches(notification))
+				else {
+					continue;
+				};
+				let name = &notification.event_name;
+				*summary.by_type.entry((token, name.clone())).or_default() += 1;
+				if name == "Transfer" {
+					summary.transfers.push((index, tx, token));
 				}
 			}
 		}
 	}
-
-	println!("   📈 Transfer Summary:");
-	println!("      Total Transfer events found: {}", transfer_events.len());
-
-	Ok(())
+	Ok(summary)
 }
 
-async fn monitor_contract_specific_events(
-	client: &neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>,
-) -> Result<(), Box<dyn std::error::Error>> {
-	println!("   🎯 Monitoring events from specific contracts...");
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use neo3::neo_clients::MockProvider;
+	use serde_json::json;
 
-	// Set up filter for GAS contract events
-	let gas_hash =
-		neo3::neo_types::ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-	let filter = EventFilter {
-		contract_hashes: vec![gas_hash],
-		event_names: vec!["Transfer".to_string(), "Approval".to_string()],
-		from_block: client.get_block_count().await?.saturating_sub(5),
-	};
+	#[tokio::test]
+	async fn reads_each_block_and_log_once_and_excludes_faults_and_unrelated_events() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let notification = |contract: &str, name: &str| {
+			json!({
+				"contract":contract, "eventname":name, "state":{"type":"Array","value":[]}
+			})
+		};
+		let gas = "0xd2a4cff31913016155e38e474a2c06d08be276cf";
+		let neo = "0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5";
+		for (index, state) in [(1u32, "HALT"), (2, "FAULT")] {
+			let tx = H256::from_low_u64_be(index.into());
+			provider.push_result_with_params(
+				"getblock",
+				json!([index, 1]),
+				json!({
+					"index":index,"tx":[{"hash":tx}],"merkleroot":tx
+				}),
+			);
+			provider.push_result_with_params(
+				"getapplicationlog",
+				json!([format!("{tx:x}")]),
+				json!({
+					"txid":tx,"executions":[{"trigger":"Application","vmstate":state,"gasconsumed":"0",
+					"notifications":[notification(gas,"Transfer"),notification(neo,"Vote"),
+						notification(&"00".repeat(20),"Transfer"), notification(neo,"Transfer")]}]
+				}),
+			);
+		}
+		let summary = scan(&client, 1..=2).await.unwrap();
+		let tx = H256::from_low_u64_be(1);
+		assert_eq!(summary.transfers, [(1, tx, "GAS"), (1, tx, "NEO")]);
+		assert_eq!(summary.by_type.len(), 3);
+		assert_eq!(summary.by_type[&("NEO", "Vote".to_owned())], 1);
+		assert_eq!(summary.faulted, 1);
+		assert_eq!(provider.take_requests().len(), 4);
+	}
 
-	let events = get_events_with_filter(client, &filter).await?;
-
-	println!("   📊 GAS Contract Events:");
-	for event in events {
-		println!(
-			"      • {} in block {} (TX: {})",
-			event.event_name, event.block_height, event.transaction_hash
+	#[tokio::test]
+	async fn missing_block_or_log_never_returns_a_partial_summary() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let tx = H256::from_low_u64_be(42);
+		provider.push_result_with_params(
+			"getblock",
+			json!([0, 1]),
+			json!({
+				"index":0,"tx":[],"merkleroot":H256::zero()
+			}),
 		);
+		assert!(scan(&client, 0..=1).await.unwrap_err().to_string().contains("block 1"));
+		provider.push_result_with_params(
+			"getblock",
+			json!([1, 1]),
+			json!({
+				"index":1,"tx":[{"hash":tx}],"merkleroot":tx
+			}),
+		);
+		assert!(
+			scan(&client, 0..=1)
+				.await
+				.unwrap_err()
+				.to_string()
+				.contains(&format!("{tx:#x}"))
+		);
+		provider.push_result("getapplicationlog", json!({"txid":tx,"executions":[]}));
+		assert!(scan(&client, 0..=1).await.unwrap_err().to_string().contains("Empty log"));
 	}
-
-	Ok(())
-}
-
-async fn multi_event_subscription(
-	client: &neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>,
-) -> Result<(), Box<dyn std::error::Error>> {
-	println!("   🔄 Subscribing to multiple event types...");
-
-	// Monitor multiple event types from multiple contracts
-	let gas_hash =
-		neo3::neo_types::ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-	let neo_hash =
-		neo3::neo_types::ScriptHash::from_str("ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5")?;
-
-	let filter = EventFilter {
-		contract_hashes: vec![gas_hash, neo_hash],
-		event_names: vec![
-			"Transfer".to_string(),
-			"Approval".to_string(),
-			"Mint".to_string(),
-			"Burn".to_string(),
-		],
-		from_block: client.get_block_count().await?.saturating_sub(8),
-	};
-
-	let events = get_events_with_filter(client, &filter).await?;
-
-	// Group events by type
-	let mut event_counts: HashMap<String, u32> = HashMap::new();
-	for event in &events {
-		*event_counts.entry(event.event_name.clone()).or_insert(0) += 1;
-	}
-
-	println!("   📈 Event Type Distribution:");
-	for (event_type, count) in event_counts {
-		println!("      • {event_type}: {count} events");
-	}
-
-	Ok(())
-}
-
-async fn demonstrate_custom_filtering(
-	client: &neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>,
-) -> Result<(), Box<dyn std::error::Error>> {
-	println!("   🔍 Demonstrating custom event filtering...");
-
-	let current_height = client.get_block_count().await?;
-	let start_height = current_height.saturating_sub(15);
-
-	println!("   🎯 Custom filters in action:");
-
-	// Filter 1: Only Transfer events with large amounts (conceptual)
-	println!("\n   Filter 1: Large Transfer Events");
-	let mut large_transfers = 0;
-
-	// Filter 2: Events from contracts deployed recently
-	println!("   Filter 2: Events from Recently Deployed Contracts");
-	let mut recent_contract_events = 0;
-
-	// Filter 3: Events matching specific patterns
-	println!("   Filter 3: Pattern-Based Event Filtering");
-	let mut pattern_matches = 0;
-
-	for height in start_height..current_height {
-		if let Ok(block) = client.get_block_by_index(height, true).await
-			&& let Some(transactions) = &block.transactions
-		{
-			for tx in transactions {
-				if let Ok(app_log) = client.get_application_log(tx.hash).await {
-					for execution in &app_log.executions {
-						for notification in &execution.notifications {
-							// Custom filter logic
-							match notification.event_name.as_str() {
-								"Transfer" => {
-									// Example: filter by amount (this is conceptual)
-									large_transfers += 1;
-								},
-								_ => {
-									// Count events from any contract
-									recent_contract_events += 1;
-								},
-							}
-
-							// Pattern matching example
-							if notification.event_name.contains("Transfer")
-								|| notification.event_name.contains("Mint")
-							{
-								pattern_matches += 1;
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	println!("      Large transfers found: {large_transfers}");
-	println!("      Recent contract events: {recent_contract_events}");
-	println!("      Pattern matches: {pattern_matches}");
-
-	println!("\n   💡 Custom filtering capabilities:");
-	println!("      • Filter by event parameters/values");
-	println!("      • Time-based filtering");
-	println!("      • Contract age filtering");
-	println!("      • Complex boolean logic");
-	println!("      • Pattern matching on event names");
-
-	Ok(())
-}
-
-async fn get_events_with_filter(
-	client: &neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>,
-	filter: &EventFilter,
-) -> Result<Vec<ContractEvent>, Box<dyn std::error::Error>> {
-	let mut events = Vec::new();
-	let current_height = client.get_block_count().await?;
-
-	for height in filter.from_block..current_height {
-		if let Ok(block) = client.get_block_by_index(height, true).await
-			&& let Some(transactions) = &block.transactions
-		{
-			for tx in transactions {
-				if let Ok(app_log) = client.get_application_log(tx.hash).await {
-					for execution in &app_log.executions {
-						for notification in &execution.notifications {
-							// Check contract filter
-							let contract_match = filter.contract_hashes.is_empty()
-								|| filter.contract_hashes.contains(&notification.contract);
-
-							// Check event name filter
-							let event_match = filter.event_names.is_empty()
-								|| filter.event_names.contains(&notification.event_name);
-
-							if contract_match && event_match {
-								events.push(ContractEvent {
-									block_height: height,
-									transaction_hash: tx.hash.to_string(),
-									contract_hash: notification.contract,
-									event_name: notification.event_name.clone(),
-									state: Some(notification.state.clone()),
-								});
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	Ok(events)
 }

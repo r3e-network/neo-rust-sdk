@@ -1,14 +1,9 @@
 use async_trait::async_trait;
 use primitive_types::H160;
-use std::collections::HashMap;
 
 use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{
-		ContractError,
-		traits::{NonFungibleTokenTrait, SmartContractTrait, TokenTrait},
-	},
-	neo_types::{Bytes, ContractParameter, NNSName, StackItem, StackValueExt},
+	neo_contract::traits::{NonFungibleTokenTrait, SmartContractTrait, TokenTrait},
 };
 
 #[derive(Debug)]
@@ -57,14 +52,6 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NftContract<'a, P> {
 	fn set_symbol(&mut self, symbol: String) {
 		self.symbol = Option::from(symbol);
 	}
-
-	async fn resolve_nns_text_record(&self, _name: &NNSName) -> Result<H160, ContractError> {
-		// NFT contracts don't typically resolve NNS text records
-		// Return an error indicating this operation is not supported
-		Err(ContractError::UnsupportedOperation(
-			"NNS text record resolution is not supported for NFT contracts".to_string(),
-		))
-	}
 }
 
 #[async_trait]
@@ -76,7 +63,12 @@ impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NftContract<'a, P> {
 	}
 
 	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
+		if self.script_hash != script_hash {
+			self.script_hash = script_hash;
+			self.total_supply = None;
+			self.decimals = None;
+			self.symbol = None;
+		}
 	}
 
 	fn provider(&self) -> Option<&RpcClient<P>> {
@@ -85,63 +77,4 @@ impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NftContract<'a, P> {
 }
 
 #[async_trait]
-impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P> {
-	const TOKEN_URI: &'static str = "tokenURI";
-
-	async fn owner_of(&mut self, token_id: Bytes) -> Result<H160, ContractError> {
-		self.throw_if_divisible_nft().await?;
-
-		self.call_function_returning_script_hash(
-			<NftContract<P> as NonFungibleTokenTrait<P>>::OWNER_OF,
-			vec![ContractParameter::byte_array(token_id)],
-		)
-		.await
-	}
-
-	async fn token_uri(&mut self, token_id: Bytes) -> Result<String, ContractError> {
-		self.throw_if_divisible_nft().await?;
-
-		self.call_function_returning_string(
-			Self::TOKEN_URI,
-			vec![ContractParameter::byte_array(token_id)],
-		)
-		.await
-	}
-
-	async fn properties(
-		&mut self,
-		token_id: Bytes,
-	) -> Result<HashMap<String, StackItem>, ContractError> {
-		self.custom_properties(token_id).await
-	}
-
-	async fn custom_properties(
-		&mut self,
-		token_id: Bytes,
-	) -> Result<HashMap<String, StackItem>, ContractError> {
-		let invocation_result = self
-			.call_invoke_function(
-				<NftContract<P> as NonFungibleTokenTrait<P>>::PROPERTIES,
-				vec![ContractParameter::byte_array(token_id)],
-				vec![],
-			)
-			.await?;
-		self.throw_if_fault_state(&invocation_result)?;
-
-		let stack_item = invocation_result
-			.get_first_stack_item()
-			.map_err(|e| ContractError::InvalidResponse(e.to_string()))?;
-		let map = stack_item.as_map().ok_or_else(|| {
-			ContractError::UnexpectedReturnType(format!("Expected Map, got {stack_item:?}"))
-		})?;
-
-		map.into_iter()
-			.map(|(k, v)| {
-				let key = k
-					.as_string()
-					.ok_or_else(|| ContractError::UnexpectedReturnType("String".to_string()))?;
-				Ok((key, v.clone()))
-			})
-			.collect()
-	}
-}
+impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NftContract<'a, P> {}

@@ -6,6 +6,7 @@ pub use invocation_script::*;
 pub use neo3_primitives::CallFlags;
 pub use neo3_primitives::OracleResponseCode;
 pub use signers::*;
+pub use signing_context::TransactionSigningContext;
 pub use transaction::*;
 pub use transaction_attribute::*;
 pub(crate) use transaction_builder::fee_estimate_witness;
@@ -16,11 +17,16 @@ pub use verification_script::*;
 pub use witness::*;
 pub use witness_rule::*;
 pub use witness_scope::*;
+pub use witness_verification::WitnessVerification;
 
 mod contract_parameters_context;
 mod gas_estimator;
 mod invocation_script;
+mod policy;
+#[cfg(test)]
+mod policy_tests;
 mod signers;
+mod signing_context;
 mod transaction;
 mod transaction_attribute;
 mod transaction_builder;
@@ -32,6 +38,9 @@ mod verification_script;
 mod witness;
 mod witness_rule;
 mod witness_scope;
+mod witness_verification;
+#[cfg(test)]
+mod witness_verification_tests;
 
 #[cfg(test)]
 pub use test_utils::init_logger;

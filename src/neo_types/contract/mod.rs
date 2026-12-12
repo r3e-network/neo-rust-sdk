@@ -7,6 +7,8 @@ pub use invocation_result::*;
 pub use native_contract_state::*;
 pub use nef_file::*;
 pub use neo3_primitives::ContractParameterType;
+pub use parameter_input::{parse_contract_arguments, parse_contract_data};
+pub use stack_wire::parse_rpc_stack_item;
 
 mod contract_manifest;
 mod contract_method_token;
@@ -16,6 +18,8 @@ mod contract_state;
 mod invocation_result;
 mod native_contract_state;
 mod nef_file;
+mod parameter_input;
+mod stack_wire;
 
 #[cfg(test)]
 mod contract_parameter_type_tests {

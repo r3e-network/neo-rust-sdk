@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::ops::{Deref, DerefMut};
 
@@ -5,7 +6,9 @@ use neo3_json::JToken;
 use neo3_rpc_client::models::RpcInvokeResult;
 use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 
+use super::stack_wire::{self, Source};
 use crate::TypeError;
 use crate::neo_types::VmStateExt;
 use neo3::prelude::StackItem;
@@ -13,17 +16,36 @@ use neo3::prelude::StackItem;
 /// The result of a contract invocation as reported by `invokefunction`.
 ///
 /// The wire fields are the node's [`RpcInvokeResult`], reached through
-/// `Deref`. Session iterators are the one value the node's [`StackItem`]
-/// cannot carry: an `InteropInterface` stack item has no payload, while the
-/// session needs its `id`. Those ids are kept in
-/// [`iterator_ids`](Self::iterator_ids), aligned with `stack`, and are restored
-/// onto the wire form on serialization.
+/// `Deref`. Top-level iterator handles and preloaded values are stored by
+/// stack position because the VM's interop item has no JSON payload.
+/// A response can contain both a session handle and preloaded items.
+///
+/// Use [`Self::iterator_id`] and [`Self::iterator_expansion`] to inspect
+/// these fields, and [`Self::with_stack`] to replace the result stack.
+///
+/// The RPC client validates completed invocations, notifications and nested
+/// diagnostics. When a query omits GAS, the result has an empty
+/// `gas_consumed` string. Use [`Self::gas_consumed_units`] to distinguish
+/// a missing amount from a reported zero.
+/// Direct deserialization also supports older saved reports
+/// with missing fields and skips malformed notifications for compatibility.
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct InvocationResult {
 	/// The invocation result as the node's RPC client models it.
 	pub result: RpcInvokeResult,
 	/// Session iterator id per stack item, aligned with `stack`.
 	pub iterator_ids: Vec<Option<String>>,
+	/// Preloaded iterator results, keyed by top-level stack position.
+	pub iterator_expansions: BTreeMap<usize, IteratorExpansion>,
+}
+
+/// Values returned directly in an iterator's RPC envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct IteratorExpansion {
+	/// Items already consumed on the node, in iterator order.
+	pub values: Vec<StackItem>,
+	/// Whether the node omitted additional items without a continuation.
+	pub truncated: bool,
 }
 
 /// The storage changes and invoked contracts of an invocation; the node's model.
@@ -51,7 +73,7 @@ impl DerefMut for InvocationResult {
 
 impl From<RpcInvokeResult> for InvocationResult {
 	fn from(result: RpcInvokeResult) -> Self {
-		Self { result, iterator_ids: Vec::new() }
+		Self { result, iterator_ids: Vec::new(), iterator_expansions: BTreeMap::new() }
 	}
 }
 
@@ -60,97 +82,185 @@ impl From<RpcInvokeResult> for InvocationResult {
 /// facade alias so existing imports keep working.
 pub use neo3_vm::VmState as NeoVMStateType;
 
+// Decode one envelope at a time so a large application log does not
+// require a second JSON representation of the entire response.
+#[derive(Deserialize)]
+#[serde(try_from = "Value")]
+pub(crate) struct WireStackItem(pub(crate) StackItem);
+
+pub(crate) fn deserialize_event_state<'de, D: serde::Deserializer<'de>>(
+	deserializer: D,
+) -> Result<StackItem, D::Error> {
+	WireStackItem::deserialize(deserializer).map(|item| item.0)
+}
+
+impl TryFrom<Value> for WireStackItem {
+	type Error = String;
+
+	fn try_from(item: Value) -> Result<Self, String> {
+		stack_wire::decode(item, Source::Rpc).map(Self)
+	}
+}
+
+#[derive(Deserialize)]
+pub(crate) struct WireNotification {
+	#[serde(deserialize_with = "crate::neo_protocol::deserialize_rpc_script_hash")]
+	contract: primitive_types::H160,
+	eventname: String,
+	state: WireStackItem,
+}
+
+impl From<WireNotification> for Notification {
+	fn from(row: WireNotification) -> Self {
+		Self {
+			contract: crate::neo_types::uint160_from_script_hash(&row.contract),
+			event_name: row.eventname,
+			state: row.state.0,
+		}
+	}
+}
+
+pub(crate) fn decode_iterator_values(raw: Value) -> Result<Vec<StackItem>, String> {
+	let Value::Array(values) = raw else {
+		return Err("Expected an array of iterator values".into());
+	};
+	values
+		.into_iter()
+		.enumerate()
+		.map(|(index, item)| {
+			WireStackItem::try_from(item)
+				.map(|item| item.0)
+				.map_err(|e| format!("Item {index}: {e}"))
+		})
+		.collect()
+}
+
+// Keep decimal text intact for consumers that parse it as GAS. JSON floats
+// can lose digits before this point and cannot safely represent base units.
+pub(crate) fn gas_consumed_text(amount: Value) -> Result<String, String> {
+	match amount {
+		Value::String(text) if !text.trim().is_empty() => Ok(text),
+		Value::Number(n) if n.as_i64().is_some_and(|i| i >= 0) => Ok(n.to_string()),
+		_ => {
+			Err("Expected gasconsumed as nonnegative integer base units or quoted GAS text".into())
+		},
+	}
+}
+
 /// Reads the node's invocation result from a buffered wire value.
 ///
 /// The node's own codec refuses a response without `script`, `state` and
 /// `gasconsumed`; an invocation that was never executed may omit them, so
-/// they default here as they always did in the SDK.
-fn decode_result(value: serde_json::Value) -> Result<RpcInvokeResult, String> {
-	let script = string_field(&value, "script").unwrap_or_default();
+/// preserve a missing GAS amount as an empty string.
+fn decode_result(
+	mut value: Map<String, Value>,
+	source: Source,
+) -> Result<InvocationResult, String> {
+	let script = take_string(&mut value, "script").unwrap_or_default();
 	let state = value
 		.get("state")
-		.cloned()
-		.and_then(|state| serde_json::from_value::<String>(state).ok())
-		.map(|s| NeoVMStateType::from_rpc_str(&s))
+		.and_then(Value::as_str)
+		.map(NeoVMStateType::from_rpc_str)
 		.unwrap_or(neo3_vm::VmState::None);
-	let gas_consumed = match value.get("gasconsumed") {
-		Some(serde_json::Value::String(text)) => text.clone(),
-		Some(serde_json::Value::Number(number)) => number.to_string(),
-		_ => "0".to_string(),
+	let gas_consumed = match value.remove("gasconsumed") {
+		None => String::new(),
+		Some(Value::Null) if source == Source::Saved => String::new(),
+		Some(Value::String(text)) if source == Source::Saved && text.is_empty() => text,
+		Some(amount) => gas_consumed_text(amount)?,
 	};
-	let exception = string_field(&value, "exception");
-	let tx = string_field(&value, "tx");
-	let session = string_field(&value, "session");
-
-	let stack = match value.get("stack") {
-		Some(serde_json::Value::Array(_)) => {
-			serde_json::from_value::<Vec<StackItem>>(value["stack"].clone())
-				.map_err(|err| format!("Invalid 'stack' field: {err}"))?
+	let exception = take_string(&mut value, "exception");
+	let tx = take_string(&mut value, "tx");
+	let session = take_string(&mut value, "session");
+	let mut iterator_ids = Vec::new();
+	let mut iterator_expansions = BTreeMap::new();
+	let stack = match value.remove("stack") {
+		None | Some(Value::Null) => Vec::new(),
+		Some(Value::Array(items)) => {
+			iterator_ids.reserve(items.len());
+			let mut stack = Vec::with_capacity(items.len());
+			for (index, mut item) in items.into_iter().enumerate() {
+				iterator_ids.push(iterator_id_from_value(&item));
+				if item["type"] == "InteropInterface"
+					&& let Some(fields) = item.as_object_mut()
+				{
+					if let Some(expanded) = fields.remove("iterator") {
+						let truncated = match fields.remove("truncated") {
+							Some(Value::Bool(flag)) => flag,
+							None => false,
+							_ => return Err(format!("Invalid truncated flag at stack[{index}]")),
+						};
+						let values = decode_iterator_values(expanded)
+							.map_err(|e| format!("Invalid iterator at stack[{index}]: {e}"))?;
+						iterator_expansions.insert(index, IteratorExpansion { values, truncated });
+					} else if fields.contains_key("truncated") {
+						return Err(format!("Missing iterator values at stack[{index}]"));
+					}
+				}
+				stack.push(
+					stack_wire::decode(item, source)
+						.map_err(|e| format!("Invalid stack[{index}]: {e}"))?,
+				);
+			}
+			stack
 		},
+		Some(_) => return Err("Invalid 'stack' field: expected an array".into()),
+	};
+
+	// Saved reports can contain incomplete rows. Keep valid events without
+	// passing integer values through the node's floating-point JSON adapter.
+	let notifications = match value.remove("notifications") {
+		Some(Value::Array(items)) => items
+			.into_iter()
+			.filter_map(|row| serde_json::from_value::<WireNotification>(row).ok())
+			.map(Into::into)
+			.collect(),
 		_ => Vec::new(),
 	};
 
-	// Notifications and diagnostics are decoded by the node models, through
-	// the same lossy object parsing the node applies to its own responses.
-	let mut notifications = Vec::new();
-	if let Some(items) = value.get("notifications").and_then(serde_json::Value::as_array) {
-		for item in items {
-			let decoded = JToken::deserialize(item.clone())
-				.ok()
-				.as_ref()
-				.and_then(JToken::as_object)
-				.and_then(|obj| Notification::from_json(obj, &settings()).ok());
-			notifications.extend(decoded);
-		}
-	}
-
 	let diagnostics = value
-		.get("diagnostics")
+		.remove("diagnostics")
 		.filter(|diagnostics| diagnostics.is_object())
-		.and_then(|diagnostics| JToken::deserialize(diagnostics.clone()).ok())
+		.and_then(|mut diagnostics| {
+			normalize_diagnostics(&mut diagnostics).ok()?;
+			JToken::deserialize(diagnostics).ok()
+		})
 		.as_ref()
 		.and_then(JToken::as_object)
 		.and_then(|obj| Diagnostics::from_json(obj).ok());
 
-	Ok(RpcInvokeResult {
-		script,
-		state,
-		gas_consumed,
-		stack,
-		notifications,
-		diagnostics,
-		tx,
-		exception,
-		session,
+	Ok(InvocationResult {
+		result: RpcInvokeResult {
+			script,
+			state,
+			gas_consumed,
+			stack,
+			notifications,
+			diagnostics,
+			tx,
+			exception,
+			session,
+		},
+		iterator_ids,
+		iterator_expansions,
 	})
 }
 
-fn settings() -> neo3_protocol::ProtocolSettings {
-	neo3_protocol::ProtocolSettings::default_settings()
-}
-
-fn string_field(value: &serde_json::Value, field: &str) -> Option<String> {
-	value.get(field)?.as_str().map(str::to_string)
+fn take_string(value: &mut Map<String, Value>, field: &str) -> Option<String> {
+	match value.remove(field) {
+		Some(Value::String(text)) => Some(text),
+		_ => None,
+	}
 }
 
 impl<'de> Deserialize<'de> for InvocationResult {
 	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
 		// Iterator ids only exist on the wire; buffer the response so they can be
 		// lifted out of `stack` before the stack items are decoded.
-		let value = serde_json::Value::deserialize(deserializer)?;
-		let iterator_ids = iterator_ids_from_value(&value);
-		let result = decode_result(value).map_err(serde::de::Error::custom)?;
-		Ok(Self { result, iterator_ids })
+		let Value::Object(value) = Value::deserialize(deserializer)? else {
+			return Err(serde::de::Error::custom("Expected an invocation result object"));
+		};
+		decode_result(value, Source::Saved).map_err(serde::de::Error::custom)
 	}
-}
-
-/// Returns the session iterator id carried by each top-level stack item.
-fn iterator_ids_from_value(value: &serde_json::Value) -> Vec<Option<String>> {
-	value
-		.get("stack")
-		.and_then(serde_json::Value::as_array)
-		.map(|stack| stack.iter().map(iterator_id_from_value).collect())
-		.unwrap_or_default()
 }
 
 /// Reads the `id` of an `InteropInterface` stack item, as text or number.
@@ -167,10 +277,11 @@ fn iterator_id_from_value(item: &serde_json::Value) -> Option<String> {
 
 impl Serialize for InvocationResult {
 	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		let stack = StackWithIteratorIds { items: &self.stack, iterator_ids: &self.iterator_ids };
+		let stack = StackWithIterators(self);
 		let mut state = serializer.serialize_struct("InvocationResult", 9)?;
 		state.serialize_field("script", &self.script)?;
-		state.serialize_field("state", &self.state)?;
+		state
+			.serialize_field("state", crate::neo_types::vm_state_helpers::rpc_name(&self.state))?;
 		state.serialize_field("gasconsumed", &self.gas_consumed)?;
 		state.serialize_field("exception", &self.exception)?;
 		state.serialize_field("notifications", &self.notifications)?;
@@ -182,60 +293,148 @@ impl Serialize for InvocationResult {
 	}
 }
 
-/// A stack rendered with the session iterator ids restored.
-struct StackWithIteratorIds<'a> {
-	items: &'a [StackItem],
-	iterator_ids: &'a [Option<String>],
-}
+struct StackWithIterators<'a>(&'a InvocationResult);
 
-impl Serialize for StackWithIteratorIds<'_> {
+impl Serialize for StackWithIterators<'_> {
 	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		let mut sequence = serializer.serialize_seq(Some(self.items.len()))?;
-		for (item, id) in self.items.iter().zip(self.iterator_ids.iter()) {
-			let item = SessionStackItem { item, id: id.as_deref() };
-			sequence.serialize_element(&item)?;
-		}
-		// Extra items without a recorded id keep the plain stack item form.
-		for item in self.items.iter().skip(self.iterator_ids.len()) {
-			sequence.serialize_element(item)?;
+		let mut sequence = serializer.serialize_seq(Some(self.0.stack.len()))?;
+		for (index, item) in self.0.stack.iter().enumerate() {
+			let id = self.0.iterator_id(index);
+			let expansion = self.0.iterator_expansion(index);
+			if id.is_some() || expansion.is_some() {
+				sequence.serialize_element(&InteropWireItem { id, expansion })?;
+			} else {
+				sequence.serialize_element(item)?;
+			}
 		}
 		sequence.end()
 	}
 }
 
-/// The `InteropInterface` envelope of a session iterator.
 struct InteropWireItem<'a> {
-	id: &'a str,
+	id: Option<&'a str>,
+	expansion: Option<&'a IteratorExpansion>,
 }
 
 impl Serialize for InteropWireItem<'_> {
 	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		let mut state = serializer.serialize_struct("InteropInterface", 3)?;
+		let fields = 1
+			+ 2 * usize::from(self.id.is_some())
+			+ self.expansion.map_or(0, |v| 1 + usize::from(v.truncated));
+		let mut state = serializer.serialize_struct("InteropInterface", fields)?;
 		state.serialize_field("type", "InteropInterface")?;
-		state.serialize_field("id", self.id)?;
-		state.serialize_field("interface", "IIterator")?;
+		if let Some(id) = self.id {
+			state.serialize_field("id", id)?;
+			state.serialize_field("interface", "IIterator")?;
+		}
+		if let Some(expansion) = self.expansion {
+			state.serialize_field("iterator", &expansion.values)?;
+			if expansion.truncated {
+				state.serialize_field("truncated", &true)?;
+			}
+		}
 		state.end()
 	}
 }
 
-/// One stack item, with its session id when it is an iterator handle.
-struct SessionStackItem<'a> {
-	item: &'a StackItem,
-	id: Option<&'a str>,
+// NeoGo wraps the entry script in a list and omits the value of deleted
+// keys. Normalize these shapes before either the saved-report or RPC decoder
+// runs. The node model has one root and uses an empty string for no value.
+fn normalize_diagnostics(raw: &mut Value) -> Result<(), &'static str> {
+	if let Some(root) = raw.get_mut("invokedcontracts")
+		&& let Value::Array(roots) = root
+	{
+		*root = match roots.len() {
+			0 => Value::Null,
+			1 if roots[0].is_object() => roots.pop().expect("one root"),
+			1 => return Err("Expected an invocation root object"),
+			_ => return Err("Multiple invocation roots cannot be represented"),
+		};
+	}
+	if let Some(Value::Array(changes)) = raw.get_mut("storagechanges") {
+		for change in changes {
+			if change.get("state").and_then(Value::as_str) == Some("Deleted")
+				&& change["value"].is_null()
+			{
+				change["value"] = Value::String(String::new());
+			}
+		}
+	}
+	Ok(())
 }
 
-impl Serialize for SessionStackItem<'_> {
-	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		match (self.item, self.id) {
-			(StackItem::Interop(_) | StackItem::Iterator(_), Some(id)) => {
-				InteropWireItem { id }.serialize(serializer)
-			},
-			_ => self.item.serialize(serializer),
+// The upstream diagnostic decoder filters invalid rows. Keep the exact RPC
+// structure until every nested call and storage entry has been checked.
+#[derive(Deserialize)]
+struct WireDiagnostics {
+	invokedcontracts: Option<WireCall>,
+	#[serde(default)]
+	storagechanges: Vec<StorageChange>,
+}
+
+#[derive(Deserialize)]
+struct WireCall {
+	hash: primitive_types::H160,
+	#[serde(default)]
+	call: Vec<WireCall>,
+}
+
+impl From<WireCall> for InvokedContract {
+	fn from(call: WireCall) -> Self {
+		Self {
+			hash: crate::neo_types::uint160_from_script_hash(&call.hash),
+			call: call.call.into_iter().map(Into::into).collect(),
 		}
 	}
 }
 
 impl InvocationResult {
+	/// Check live RPC results without changing the tolerant deserializer for
+	/// previously stored invocation reports.
+	pub(crate) fn from_rpc_value(method: &str, value: Value) -> Result<Self, String> {
+		let Value::Object(mut fields) = value else {
+			return Err("Expected an invocation result object".into());
+		};
+		if fields.get("exception").is_some_and(|v| !v.is_null() && !v.is_string()) {
+			return Err("Expected a string or null for invocation exception".into());
+		}
+		let notifications = match fields.remove("notifications") {
+			None | Some(Value::Null) => Vec::new(),
+			Some(rows) => serde_json::from_value::<Vec<WireNotification>>(rows)
+				.map_err(|e| format!("Invalid invocation notifications: {e}"))?
+				.into_iter()
+				.map(Into::into)
+				.collect(),
+		};
+		let diagnostics = match fields.remove("diagnostics") {
+			None | Some(Value::Null) => None,
+			Some(mut raw) => {
+				normalize_diagnostics(&mut raw)
+					.map_err(|err| format!("Invalid invocation diagnostics: {err}"))?;
+				let wire: WireDiagnostics = serde_json::from_value(raw)
+					.map_err(|err| format!("Invalid invocation diagnostics: {err}"))?;
+				Some(Diagnostics {
+					invoked_contracts: wire.invokedcontracts.map(Into::into),
+					storage_changes: wire.storagechanges,
+				})
+			},
+		};
+		if fields.get("session").is_some_and(|v| !v.is_null() && !v.is_string()) {
+			return Err("Expected a string or null for invocation session".into());
+		}
+		let mut result = decode_result(fields, Source::Rpc)?;
+		// Compact function results can still answer read-only queries.
+		if method != "invokefunction"
+			&& result.state.final_name().is_some()
+			&& result.gas_consumed.is_empty()
+		{
+			return Err("Missing gasconsumed for a completed invocation".into());
+		}
+		result.notifications = notifications;
+		result.diagnostics = diagnostics;
+		Ok(result)
+	}
+
 	// constructor and helper methods
 	#[allow(clippy::too_many_arguments)]
 	pub fn new(
@@ -262,8 +461,35 @@ impl InvocationResult {
 		})
 	}
 
+	/// Only a HALT result without an exception is a successful invocation.
 	pub fn has_state_fault(&self) -> bool {
-		self.state != neo3_vm::VmState::Halt
+		self.state != neo3_vm::VmState::Halt || self.exception.is_some()
+	}
+
+	/// Check a single NEP-11 or NEP-17 transfer whose return value is on the stack.
+	/// A clean halt alone does not imply that the contract accepted the transfer.
+	/// This does not check the recipient or confirm persistence.
+	pub fn require_transfer_success(&self) -> Result<(), TypeError> {
+		if self.has_state_fault() {
+			return Err(TypeError::Transaction(format!(
+				"Transfer simulation failed ({:?}): {}",
+				self.state,
+				self.exception.as_deref().unwrap_or("no VM exception supplied")
+			)));
+		}
+		Self::require_transfer_stack(&self.stack)
+	}
+
+	pub(crate) fn require_transfer_stack(stack: &[StackItem]) -> Result<(), TypeError> {
+		match stack {
+			[StackItem::Boolean(true)] => Ok(()),
+			[StackItem::Boolean(false)] => Err(TypeError::Transaction(
+				"Transfer rejected by token contract (returned false)".into(),
+			)),
+			_ => Err(TypeError::UnexpectedReturnType(
+				"Expected one Boolean from token transfer".into(),
+			)),
+		}
 	}
 
 	/// The VM state in the SDK's upper-case RPC form.
@@ -274,7 +500,22 @@ impl InvocationResult {
 
 	/// Returns the session iterator id of the top-level stack item at `index`.
 	pub fn iterator_id(&self, index: usize) -> Option<&str> {
-		self.iterator_ids.get(index).and_then(Option::as_deref)
+		match self.stack.get(index)? {
+			StackItem::Interop(_) | StackItem::Iterator(_) => {
+				self.iterator_ids.get(index)?.as_deref()
+			},
+			_ => None,
+		}
+	}
+
+	/// Return preloaded values for this iterator. An empty expansion and
+	/// an absent expansion are distinct RPC responses.
+	#[must_use]
+	pub fn iterator_expansion(&self, index: usize) -> Option<&IteratorExpansion> {
+		match self.stack.get(index)? {
+			StackItem::Interop(_) | StackItem::Iterator(_) => self.iterator_expansions.get(&index),
+			_ => None,
+		}
 	}
 
 	/// Replaces the per-stack-item session iterator ids.
@@ -284,6 +525,30 @@ impl InvocationResult {
 		self
 	}
 
+	/// Returns the reported GAS in base units, or `None` when omitted.
+	///
+	/// Integer text is already in base units. Decimal text is measured in GAS.
+	///
+	/// # Errors
+	///
+	/// Returns an error for malformed, negative or out-of-range amounts.
+	///
+	/// ```
+	/// use neo3::InvocationResult;
+	/// let result: InvocationResult = serde_json::from_str(r#"{"state":"HALT"}"#)?;
+	/// assert_eq!(result.gas_consumed_units()?, None);
+	/// assert_eq!(result.clone().with_gas_consumed("0").gas_consumed_units()?, Some(0));
+	/// assert_eq!(result.with_gas_consumed("0.00000001").gas_consumed_units()?, Some(1));
+	/// # Ok::<(), Box<dyn std::error::Error>>(())
+	/// ```
+	pub fn gas_consumed_units(&self) -> Result<Option<i64>, crate::neo_builder::TransactionError> {
+		if self.gas_consumed.is_empty() {
+			Ok(None)
+		} else {
+			crate::neo_builder::parse_gas_consumed(&self.gas_consumed).map(Some)
+		}
+	}
+
 	/// Sets the consumed GAS, as the decimal text the node reports.
 	#[must_use]
 	pub fn with_gas_consumed(mut self, gas_consumed: impl Into<String>) -> Self {
@@ -291,10 +556,12 @@ impl InvocationResult {
 		self
 	}
 
-	/// Replaces the result stack.
+	/// Replaces the result stack and discards iterator IDs and expansions from the old stack.
 	#[must_use]
 	pub fn with_stack(mut self, stack: Vec<StackItem>) -> Self {
 		self.result.stack = stack;
+		self.iterator_ids.clear();
+		self.iterator_expansions.clear();
 		self
 	}
 
@@ -361,6 +628,20 @@ mod tests {
 	use neo3_primitives::UInt160;
 
 	#[test]
+	fn saved_invocations_use_rpc_state_names_and_accept_legacy_case() {
+		for name in ["HALT", "FAULT", "BREAK", "NONE"] {
+			let legacy = serde_json::json!({"state": name.to_ascii_lowercase()});
+			let result: InvocationResult = serde_json::from_value(legacy).unwrap();
+			let wire = serde_json::to_value(&result).unwrap();
+			assert_eq!(wire["state"], name);
+			assert_eq!(
+				serde_json::from_value::<InvocationResult>(wire).unwrap().state,
+				result.state
+			);
+		}
+	}
+
+	#[test]
 	fn deserialize_missing_state_defaults_to_none() {
 		let result: InvocationResult =
 			serde_json::from_str(r#"{"script":"00","gasconsumed":"1","stack":[]}"#).unwrap();
@@ -398,6 +679,189 @@ mod tests {
 	}
 
 	#[test]
+	fn saved_reports_preserve_missing_amounts_and_exact_events() {
+		use serde_json::json;
+		let raw = json!({"state":"HALT","notifications":[
+			{"contract":primitive_types::H160::zero(),"eventname":"Valid","state":{"type":"Integer","value":9007199254740993u64}},
+			{"contract":primitive_types::H160::zero(),"eventname":"Invalid","state":{"type":"Integer","value":0.75}}
+		]});
+		let result: InvocationResult = serde_json::from_value(raw).unwrap();
+		assert_eq!(result.gas_consumed_units().unwrap(), None);
+		let saved: InvocationResult =
+			serde_json::from_value(serde_json::to_value(&result).unwrap()).unwrap();
+		assert_eq!(saved, result);
+		assert_eq!(saved.clone().with_gas_consumed("0").gas_consumed_units().unwrap(), Some(0));
+		assert!(saved.with_gas_consumed("1.000000001").gas_consumed_units().is_err());
+		assert_eq!(result.notifications.len(), 1);
+		assert_eq!(result.notifications[0].state, StackItem::Integer(9007199254740993));
+		for gas in [json!(1.5), json!(false), json!(-1), json!(u64::MAX)] {
+			assert!(
+				serde_json::from_value::<InvocationResult>(json!({"gasconsumed":gas})).is_err()
+			);
+		}
+	}
+
+	#[test]
+	fn exact_rpc_integers_at_deeply_nested_positions() {
+		let raw = format!(
+			r#"{{"stack":[{}{{"type":"Integer","value":"42"}}{}]}}"#,
+			r#"{"type":"Array","value":["#.repeat(60),
+			"]}".repeat(60)
+		);
+		let result =
+			InvocationResult::from_rpc_value("invokefunction", serde_json::from_str(&raw).unwrap())
+				.unwrap();
+		let mut item = &result.stack[0];
+		for _ in 0..60 {
+			let StackItem::Array(children) = item else { panic!("Missing child") };
+			item = &children[0];
+		}
+		assert_eq!(item, &StackItem::Integer(42));
+	}
+
+	#[test]
+	fn exact_rpc_integers_reject_lossy_conversion_at_every_position() {
+		use serde_json::json;
+		let boundary = num_bigint::BigInt::from(1) << 255usize;
+		for value in [
+			json!(1.75),
+			json!(1.0),
+			json!(-1.2),
+			json!(1e20),
+			json!("1_0"),
+			json!("+1"),
+			json!(boundary.to_string()),
+			json!((-&boundary - 1u8).to_string()),
+			json!("1".repeat(1024)),
+		] {
+			let integer = json!({"type":"Integer","value":value});
+			let nested = json!({"type":"Struct","value":[{"type":"Map","value":[
+				{"key":{"type":"Integer","value":"1"},"value":integer}]}]});
+			for raw in [
+				json!({"state":"HALT","stack":[integer]}),
+				json!({"state":"HALT","stack":[nested]}),
+				json!({"state":"HALT","stack":[{"type":"InteropInterface","iterator":[nested]}]}),
+				json!({"state":"HALT","notifications":[{"contract":primitive_types::H160::zero(),
+					"eventname":"Transfer","state":nested}]}),
+			] {
+				let result = InvocationResult::from_rpc_value("invokefunction", raw);
+				assert!(result.is_err(), "{value} became {result:?}");
+			}
+			assert!(decode_iterator_values(json!([nested])).is_err());
+		}
+	}
+
+	#[test]
+	fn exact_rpc_integers_round_trip_both_signed_bounds_and_unsigned_numbers() {
+		use serde_json::json;
+		let bound = num_bigint::BigInt::from(1) << 255usize;
+		for n in [
+			json!((-&bound).to_string()),
+			json!((&bound - 1u8).to_string()),
+			json!(u64::MAX),
+			json!(i64::MIN),
+			json!(-1),
+			json!(0),
+		] {
+			let text = n.as_str().map(str::to_owned).unwrap_or_else(|| n.to_string());
+			let item = json!({"type":"Integer","value":n});
+			let wire = json!({"state":"HALT","stack":[item],"gasconsumed":"0",
+				"notifications":[{"contract":primitive_types::H160::zero(),"eventname":"Value","state":item}]});
+			let result = InvocationResult::from_rpc_value("invokefunction", wire).unwrap();
+			assert_eq!(result.stack[0].to_bigint().unwrap().to_string(), text);
+			let saved = serde_json::to_value(&result).unwrap();
+			assert_eq!(saved["stack"][0]["value"], text);
+			assert_eq!(saved["notifications"][0]["state"]["value"], text);
+			let parsed = serde_json::from_value::<InvocationResult>(saved).unwrap();
+			assert_eq!(result.stack, parsed.stack);
+			assert_eq!(result.notifications, parsed.notifications);
+		}
+	}
+
+	#[test]
+	fn exact_rpc_maps_only_accept_distinct_primitive_keys() {
+		use serde_json::json;
+		let make = |key: Value| json!({"key":key,"value":{"type":"Any"}});
+		let decode = |pairs: Value| decode_iterator_values(json!([{"type":"Map","value":pairs}]));
+		for key in [
+			json!({"type":"Any"}),
+			json!({"type":"Pointer","value":1}),
+			json!({"type":"Array","value":[]}),
+			json!({"type":"Buffer","value":"AA=="}),
+			json!({"type":"ByteString","value":"AAAA".repeat(22)}),
+		] {
+			assert!(decode(json!([make(key)])).is_err());
+		}
+		let one = make(json!({"type":"Integer","value":"1"}));
+		let same = make(json!({"type":"Integer","value":1}));
+		assert!(decode(json!([one, same])).is_err());
+		let other = make(json!({"type":"Boolean","value":true}));
+		let items = decode(json!([other, one])).unwrap();
+		assert_eq!(serde_json::to_value(items).unwrap()[0]["value"], json!([other, one]));
+	}
+
+	#[test]
+	fn rpc_rejects_unknown_types_in_notification_state() {
+		let value = serde_json::json!({"state":"HALT","gasconsumed":"0","notifications":[{
+			"contract":primitive_types::H160::zero(),"eventname":"Transfer",
+			"state":{"type":"Array","value":[{"type":"FutureType","value":"x"}]}
+		}]});
+		assert!(InvocationResult::from_rpc_value("invokefunction", value).is_err());
+	}
+
+	#[test]
+	fn rpc_rejects_unknown_types_in_nested_stack_items_and_iterator_values() {
+		use serde_json::json;
+		let unknown = json!({"type":"FutureType","value":"text"});
+		for item in [
+			unknown.clone(),
+			json!({"type":"Array","value":[{"type":"Struct","value":[unknown]}]}),
+			json!({"type":"Map","value":[{"key":unknown,"value":{"type":"Any"}}]}),
+			json!({"type":"Map","value":[{"key":{"type":"Integer","value":"2"},"value":unknown}]}),
+		] {
+			let raw = json!({"state":"HALT","stack":[item]});
+			assert!(serde_json::from_value::<InvocationResult>(raw.clone()).is_ok());
+			assert!(InvocationResult::from_rpc_value("invokefunction", raw).is_err());
+			let expanded = json!({"stack":[{"type":"InteropInterface","iterator":[item]}]});
+			assert!(serde_json::from_value::<InvocationResult>(expanded).is_err());
+		}
+	}
+
+	#[test]
+	fn rpc_rejects_misleading_null_and_iterator_metadata() {
+		use serde_json::json;
+		for item in [
+			json!({"type":"Any","value":"not null"}),
+			json!({"type":"InteropInterface","id":false,"iterator":[]}),
+		] {
+			let raw = json!({"state":"HALT","stack":[item]});
+			assert!(InvocationResult::from_rpc_value("invokefunction", raw).is_err());
+		}
+		let valid = json!({"state":"HALT","stack":[{"type":"Any","value":null}]});
+		let parsed = InvocationResult::from_rpc_value("invokefunction", valid).unwrap();
+		assert_eq!(parsed.stack, [StackItem::Null]);
+	}
+
+	#[test]
+	fn expanded_iterators_roundtrip_with_their_stack_positions() {
+		let stack = serde_json::json!([
+			{"type":"Integer","value":"3"},
+			{"type":"InteropInterface","iterator":[]},
+			{"type":"InteropInterface","iterator":[{"type":"Integer","value":"7"}],"truncated":true},
+			{"type":"InteropInterface","interface":"IIterator","id":"it","iterator":[{"type":"Boolean","value":false}]}
+		]);
+		let wire = serde_json::json!({"state":"HALT","session":"s","stack":stack});
+		let result: InvocationResult = serde_json::from_value(wire).unwrap();
+		assert_eq!(result.iterator_id(3), Some("it"));
+		assert_eq!(serde_json::to_value(&result).unwrap()["stack"], stack);
+		let replaced = result.with_stack(vec![StackItem::Interop(0); 4]);
+		assert_eq!(
+			serde_json::to_value(replaced).unwrap()["stack"][1],
+			serde_json::json!({"type":"InteropInterface"})
+		);
+	}
+
+	#[test]
 	fn session_iterator_ids_survive_the_roundtrip() {
 		let wire = serde_json::json!({
 			"script": "00",
@@ -430,6 +894,32 @@ mod tests {
 	}
 
 	#[test]
+	fn replacing_the_stack_does_not_reuse_old_iterator_ids() {
+		let mut result: InvocationResult = serde_json::from_value(serde_json::json!({
+			"stack": [{"type": "InteropInterface", "id": "previous"}]
+		}))
+		.unwrap();
+		result.stack[0] = StackItem::Integer(1);
+		assert_eq!(result.iterator_id(0), None);
+		let result = result.with_stack(vec![StackItem::Interop(0)]);
+		assert_eq!(result.iterator_id(0), None);
+		let wire = serde_json::to_value(result).unwrap();
+		assert!(wire["stack"][0].get("id").is_none());
+	}
+
+	#[test]
+	fn invalid_result_or_stack_shape_is_not_an_empty_success() {
+		for malformed in
+			["null", "[]", "42", r#"{"state":"HALT","stack":{}}"#, r#"{"stack":"bad"}"#]
+		{
+			assert!(serde_json::from_str::<InvocationResult>(malformed).is_err(), "{malformed}");
+		}
+		for empty in [r#"{}"#, r#"{"stack":null}"#, r#"{"stack":[]}"#] {
+			assert!(serde_json::from_str::<InvocationResult>(empty).unwrap().stack.is_empty());
+		}
+	}
+
+	#[test]
 	fn numeric_iterator_ids_are_read_as_text() {
 		let result: InvocationResult = serde_json::from_value(serde_json::json!({
 			"stack": [{"type": "InteropInterface", "id": 7}]
@@ -445,6 +935,37 @@ mod tests {
 		}))
 		.unwrap();
 		assert_eq!(result.iterator_ids, vec![None]);
+	}
+
+	#[test]
+	fn neo_go_diagnostics_preserve_nested_calls_and_deletions() {
+		let hash = "0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5";
+		let wire = serde_json::json!({
+			"state":"HALT","gasconsumed":"42","script":"EQ==",
+			"diagnostics":{
+				"invokedcontracts":[{"hash":hash,"call":[{"hash":hash}]}],
+				"storagechanges":[
+					{"state":"Deleted","key":"AQ=="},
+					{"state":"Deleted","key":"Ag==","value":null},
+					{"state":"Added","key":"Aw==","value":""},
+					{"state":"Changed","key":"BA==","value":"BQ=="}
+				]
+			}
+		});
+		let live = InvocationResult::from_rpc_value("invokescript", wire.clone()).unwrap();
+		let saved: InvocationResult = serde_json::from_value(wire.clone()).unwrap();
+		assert_eq!(live, saved);
+		let diag = live.diagnostics.as_ref().unwrap();
+		let root = diag.invoked_contracts.as_ref().unwrap();
+		assert_eq!(root.call[0].hash, UInt160::parse(hash).unwrap());
+		assert_eq!(diag.storage_changes.len(), 4);
+		assert_eq!(diag.storage_changes[0].state, "Deleted");
+		assert_eq!(diag.storage_changes[0].value, "");
+		assert_eq!(diag.storage_changes[3].value, "BQ==");
+		let mut empty = wire;
+		empty["diagnostics"]["invokedcontracts"] = serde_json::json!([]);
+		let result = InvocationResult::from_rpc_value("invokescript", empty).unwrap();
+		assert!(result.diagnostics.as_ref().unwrap().invoked_contracts.is_none());
 	}
 
 	#[test]

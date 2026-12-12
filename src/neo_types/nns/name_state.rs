@@ -1,16 +1,17 @@
-#![allow(dead_code)]
-
+use crate::{ScriptHash, deserialize_script_hash_option, serialize_script_hash_option};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct NameState {
-	pub(crate) name: String,
-	pub(crate) expiration: Option<i64>,
-	pub(crate) admin: Option<[u8; 20]>,
-}
-
-impl NameState {
-	pub(crate) fn new(name: String, expiration: Option<i64>, admin: Option<[u8; 20]>) -> Self {
-		Self { name, expiration, admin }
-	}
+/// Registration information returned by the NeoNS properties method.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NameState {
+	/// Registered second-level domain.
+	pub name: String,
+	/// Expiration as returned by the contract. Current NeoNS contracts use Unix
+	/// milliseconds. Older responses using seconds are preserved as received.
+	pub expiration: u64,
+	/// Administrator in SDK display order, if one is set.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[serde(deserialize_with = "deserialize_script_hash_option")]
+	#[serde(serialize_with = "serialize_script_hash_option")]
+	pub admin: Option<ScriptHash>,
 }

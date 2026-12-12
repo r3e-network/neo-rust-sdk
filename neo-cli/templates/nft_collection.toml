@@ -26,13 +26,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("🖼️  NFT Collection Scaffold");
 
     // Connect to Neo TestNet
-    let neo = Neo::testnet().await?;
+    let neo = Neo::from_env().await?;
     let height = neo.get_block_height().await?;
     println!("✅ Connected (height = {})", height);
 
-    let contract_hash = std::env::var("NEP11_CONTRACT_HASH")
-        .expect("set NEP11_CONTRACT_HASH to an existing NEP-11 contract script hash");
-    let contract = ScriptHash::from_str(&contract_hash)?;
+    let contract = ScriptHash::from_str(&std::env::var("NEP11_CONTRACT_HASH")?)?;
     println!("📦 NFT contract: {:?}", contract);
 
     Ok(())
@@ -47,8 +45,7 @@ edition = "2021"
 
 [dependencies]
 neo3 = "{{neo3_version}}"
-tokio = { version = "1.45", features = ["full"] }
-anyhow = "1.0"
+tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 '''
 
 "README.md" = '''

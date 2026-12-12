@@ -13,7 +13,7 @@ use crate::{
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash_option,
 };
 use lazy_static::lazy_static;
-use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
@@ -66,8 +66,7 @@ pub struct TransactionSigner {
 	#[serde(default)]
 	pub allowed_groups: Option<Vec<Secp256r1PublicKey>>,
 
-	#[serde(rename = "rules")]
-	#[serde(default)]
+	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub rules: Option<Vec<WitnessRule>>,
 }
 
@@ -112,26 +111,27 @@ impl TransactionSigner {
 		allowed_groups: Vec<Secp256r1PublicKey>,
 		rules: Vec<WitnessRule>,
 	) -> Result<Self, BuilderError> {
-		validate_scope(scope)?;
-		Ok(Self {
+		let signer = Self {
 			account,
 			scope,
 			allowed_contracts: Some(allowed_contracts),
 			allowed_groups: Some(allowed_groups),
 			rules: Some(rules),
-		})
+		};
+		validate_signer_serialization(&signer)
+			.map_err(super::signer::signer_configuration_error)?;
+		Ok(signer)
 	}
 
 	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
 		validate_signer_serialization(self)?;
-		self.encode(writer);
-		Ok(())
+		super::signer::write_signer(self.to_canonical(), writer)
 	}
 
 	pub fn try_to_array(&self) -> Result<Vec<u8>, TransactionError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 
 	/// Converts this signer into the canonical node payload, mapping the
@@ -226,12 +226,14 @@ impl NeoSerializable for TransactionSigner {
 	}
 
 	/// Encodes through the canonical wire codec (`neo3_protocol::Signer`).
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(&self.to_canonical(), &mut binary_writer) {
+		if let Err(err) = self.try_encode(writer) {
 			tracing::warn!(error = %err, "Failed to encode transaction signer");
 		}
-		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	/// Decodes through the canonical wire codec (`neo3_protocol::Signer`).
@@ -239,16 +241,10 @@ impl NeoSerializable for TransactionSigner {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
+		// Parse with the canonical codec directly from the unread slice, then
 		// advance the real decoder by exactly the bytes the signer used.
-		let mut peek = reader.clone();
-		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to read transaction signer: {}",
-				err
-			))
-		})?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let canonical = <CanonicalSigner as Serializable>::deserialize(&mut memory_reader)
 			.map_err(|err| {
 				TransactionError::TransactionConfiguration(format!(
@@ -257,7 +253,7 @@ impl NeoSerializable for TransactionSigner {
 				))
 			})?;
 		let consumed = bytes.len() - memory_reader.remaining();
-		reader.read_bytes(consumed).map_err(|err| {
+		reader.advance(consumed).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
 				"Failed to consume transaction signer: {}",
 				err
@@ -269,13 +265,8 @@ impl NeoSerializable for TransactionSigner {
 	/// Converts the `TransactionSigner` into a byte array.
 	fn to_array(&self) -> Vec<u8> {
 		self.try_to_array().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = %err,
-				"Failed to serialize transaction signer via safe path; falling back to legacy encoder"
-			);
-			let writer = &mut Encoder::new();
-			self.encode(writer);
-			writer.to_bytes()
+			tracing::warn!(error = %err, "Failed to encode transaction signer");
+			Vec::new()
 		})
 	}
 }

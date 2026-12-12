@@ -1,9 +1,7 @@
 use primitive_types::{H160, H256};
 use serde::{Deserialize, Serialize};
 
-use crate::neo3::prelude::{
-	deserialize_h256, deserialize_script_hash, serialize_h256, serialize_script_hash,
-};
+use crate::neo3::prelude::{deserialize_script_hash, serialize_h256, serialize_script_hash};
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Hash, Clone)]
 pub struct OracleRequest {
@@ -11,7 +9,7 @@ pub struct OracleRequest {
 	pub request_id: i32,
 
 	#[serde(rename = "originaltxid")]
-	#[serde(deserialize_with = "deserialize_h256")]
+	#[serde(deserialize_with = "super::deserialize_rpc_hash")]
 	#[serde(serialize_with = "serialize_h256")]
 	pub original_transaction_hash: H256,
 

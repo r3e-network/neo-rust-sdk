@@ -7,10 +7,10 @@ use crate::{
 	config::neo_config_lock,
 	neo_clients::{JsonRpcProvider, ProviderError, RpcClient},
 	neo_protocol::{
-		ApplicationLog, MemPoolDetails, NeoAddress, NeoBlock, NeoNetworkFee, NeoVersion,
-		Nep11Balances, Nep11Transfers, Nep17Balances, Nep17Transfers, Peers, Plugin, RTransaction,
-		RawTransaction, StateHeight, StateRoot, States, SubmitBlock, UnclaimedGas, ValidateAddress,
-		Validator, WalletBalance,
+		ApplicationLog, FindStorageResult, MemPoolDetails, NeoAddress, NeoBlock, NeoNetworkFee,
+		NeoVersion, Nep11Balances, Nep11Transfers, Nep17Balances, Nep17Transfers, Peers, Plugin,
+		RTransaction, RawTransaction, StateHeight, StateRoot, States, SubmitBlock, UnclaimedGas,
+		ValidateAddress, Validator, WalletBalance,
 	},
 };
 use async_trait::async_trait;
@@ -33,7 +33,9 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Returns the network magic number of the connected Neo network.
 	///
-	/// Returns the network identifier from the node.
+	/// A pinned RPC client checks the node against its expected magic.
+	/// An unpinned client uses the global offline override when configured
+	/// and otherwise reads the node version.
 	///
 	/// # Errors
 	///
@@ -45,17 +47,20 @@ pub trait APITrait: Sync + Send + Debug {
 		neo_config_lock().nns_resolver
 	}
 
-	/// Returns the block interval in milliseconds.
+	/// Returns the cached node block interval in milliseconds. Before the first
+	/// successful node lookup the local configuration supplies the fallback.
 	fn block_interval(&self) -> u32 {
 		neo_config_lock().milliseconds_per_block
 	}
 
-	/// Returns the polling interval in milliseconds.
+	/// Returns the configured polling interval in milliseconds, or the block
+	/// interval when no polling override has been set.
 	fn polling_interval(&self) -> u32 {
 		neo_config_lock().milliseconds_per_block
 	}
 
-	/// Returns the maximum valid-until-block increment.
+	/// Returns the cached node limit for transaction validity. Without a node
+	/// snapshot the local block interval supplies an offline fallback.
 	fn max_valid_until_block_increment(&self) -> u32 {
 		neo_config_lock().get_max_valid_until_block_increment()
 	}
@@ -90,7 +95,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the serialized raw block identified by the given block hash.
 	///
-	/// Returns the raw block string from the node.
+	/// Returns the Base64 wire payload. The RPC client checks canonical encoding,
+	/// block identity, duplicate transaction IDs and the Merkle root.
 	///
 	/// # Errors
 	///
@@ -107,9 +113,9 @@ pub trait APITrait: Sync + Send + Debug {
 	/// Returns a [`ProviderError`] if the request fails.
 	async fn get_block_header_count(&self) -> Result<u32, Self::Error>;
 
-	/// Gets the current block height (number of blocks) in the chain.
+	/// Gets the total number of blocks, including genesis.
 	///
-	/// Returns the block count from the node.
+	/// The latest block has index `count - 1` for a nonempty chain.
 	///
 	/// # Errors
 	///
@@ -134,11 +140,10 @@ pub trait APITrait: Sync + Send + Debug {
 	/// Returns a [`ProviderError`] if the request fails or the index is invalid.
 	async fn get_block_header_by_index(&self, index: u32) -> Result<NeoBlock, Self::Error>;
 
-	// Smart contract methods
-
 	/// Gets the serialized raw block header identified by the given block hash.
 	///
-	/// Returns the raw block header string from the node.
+	/// Returns the Base64 wire header, including its witness. The RPC client
+	/// checks canonical encoding and identity without requesting the block body.
 	///
 	/// # Errors
 	///
@@ -147,7 +152,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the serialized raw block header at the specified block index.
 	///
-	/// Returns the raw block header string from the node.
+	/// Returns the Base64 wire header, including its witness. The RPC client
+	/// checks canonical encoding and identity without requesting the block body.
 	///
 	/// # Errors
 	///
@@ -227,7 +233,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the serialized raw transaction identified by the given transaction hash.
 	///
-	/// Returns the raw transaction string from the node.
+	/// Returns Base64 wire data. `RpcClient` verifies the encoding and requested
+	/// transaction ID before returning it. The ID does not cover witnesses.
 	///
 	/// # Errors
 	///
@@ -236,7 +243,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the value stored at the given key in the contract's storage.
 	///
-	/// Returns the stored value as a string from the node.
+	/// Supply a hexadecimal key. The returned string is Base64. For binary input
+	/// and output use `RpcClient::get_storage_bytes`.
 	///
 	/// # Errors
 	///
@@ -245,7 +253,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Finds storage entries of a contract matching the given prefix, starting at the given index.
 	///
-	/// Returns the matching storage entries from the node.
+	/// Returns one page. Continue with `next` only when `truncated` is true,
+	/// or use the corresponding `RpcClient` storage cursor to advance automatically.
 	///
 	/// # Errors
 	///
@@ -255,11 +264,12 @@ pub trait APITrait: Sync + Send + Debug {
 		contract_hash: H160,
 		prefix_hex_string: &str,
 		start_index: u64,
-	) -> Result<String, ProviderError>;
+	) -> Result<FindStorageResult, ProviderError>;
 
 	/// Finds storage entries of a contract (by id) matching the given prefix, starting at the given index.
 	///
-	/// Returns the matching storage entries from the node.
+	/// Returns one page. Continue with `next` only when `truncated` is true,
+	/// or use the corresponding `RpcClient` storage cursor to advance automatically.
 	///
 	/// # Errors
 	///
@@ -269,7 +279,7 @@ pub trait APITrait: Sync + Send + Debug {
 		contract_id: i64,
 		prefix_hex_string: &str,
 		start_index: u64,
-	) -> Result<String, ProviderError>;
+	) -> Result<FindStorageResult, ProviderError>;
 
 	// Blockchain methods
 
@@ -330,14 +340,21 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Broadcasts a raw transaction (hex-encoded) to the network.
 	///
-	/// Returns the submitted transaction from the node.
+	/// RpcClient checks an explicit network pin. The node is responsible for
+	/// validating the raw payload. For local standard signature checks and
+	/// transaction ID comparison, use [Self::send_transaction].
 	///
 	/// # Errors
 	///
-	/// Returns a [`ProviderError`] if the request fails or the transaction is invalid.
+	/// Returns a [ProviderError] if the request fails or the transaction is invalid.
 	async fn send_raw_transaction(&self, hex: String) -> Result<RawTransaction, Self::Error>;
 
-	/// Sends a transaction to the network
+	/// Sends a transaction to the network.
+	///
+	/// RpcClient checks the current height with `getblockcount` before
+	/// sending. It checks the upper validity limit when the node version
+	/// is known. High-priority transactions require a current committee
+	/// lookup. Nonstandard scripts still require execution by the node.
 	///
 	/// # Arguments
 	///
@@ -345,7 +362,9 @@ pub trait APITrait: Sync + Send + Debug {
 	///
 	/// # Returns
 	///
-	/// A `Result` containing the transaction hash or a `ProviderError`
+	/// The transaction ID computed from the unsigned bytes. A different
+	/// ID in the node response produces [`ProviderError::BroadcastHashMismatch`].
+	/// Check the expected ID before resubmitting.
 	async fn send_transaction<'a>(
 		&self,
 		tx: Transaction<'a, Self::Provider>,
@@ -388,6 +407,18 @@ pub trait APITrait: Sync + Send + Debug {
 		hex: String,
 		signers: Vec<Signer>,
 	) -> Result<InvocationResult, Self::Error>;
+
+	/// Invoke a binary script with borrowed signers.
+	///
+	/// Custom providers can reuse their hexadecimal implementation. The built-in
+	/// RPC client encodes bytes directly for the node.
+	async fn invoke_script_bytes(
+		&self,
+		script: &[u8],
+		signers: &[Signer],
+	) -> Result<InvocationResult, Self::Error> {
+		self.invoke_script(hex::encode(script), signers.to_vec()).await
+	}
 
 	// More smart contract methods
 
@@ -569,7 +600,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the application log of the given transaction.
 	///
-	/// Returns the application log from the node.
+	/// The log must identify this transaction. For a block log use
+	/// `RpcClient::get_block_application_log`.
 	///
 	/// # Errors
 	///
@@ -672,7 +704,10 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the properties of the given NEP-11 token.
 	///
-	/// Returns the token properties from the node.
+	/// Accepts a hexadecimal token ID with an optional `0x` or `0X` prefix.
+	/// Returns non-null property strings in node wire format. To preserve null
+	/// values and use raw ID bytes, see
+	/// [RpcClient::get_nep11_properties_bytes](crate::neo_clients::RpcClient::get_nep11_properties_bytes).
 	///
 	/// # Errors
 	///
@@ -695,7 +730,9 @@ pub trait APITrait: Sync + Send + Debug {
 	// State service methods
 	/// Gets the proof of the given storage key against the given state root.
 	///
-	/// Returns the proof string from the node.
+	/// The key is hexadecimal and the proof string is Base64. Use
+	/// `RpcClient::get_proof_bytes` to pass the result directly to
+	/// `RpcClient::verify_proof_bytes`.
 	///
 	/// # Errors
 	///
@@ -709,7 +746,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Verifies the given proof against the given state root and returns the value.
 	///
-	/// Returns the verified value from the node.
+	/// Pass the proof as hexadecimal. The node returns a Base64 value.
+	/// The binary API accepts the result of `RpcClient::get_proof_bytes`.
 	///
 	/// # Errors
 	///
@@ -727,7 +765,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the value stored at the given key in the contract's storage for the given state root.
 	///
-	/// Returns the stored value from the node.
+	/// Supply a hexadecimal key. The result is Base64. Use
+	/// `RpcClient::get_state_bytes` for a binary key and decoded value.
 	///
 	/// # Errors
 	///
@@ -741,7 +780,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Finds states matching the given key prefix under the given state root.
 	///
-	/// Returns the matching states from the node.
+	/// Supply the key prefix and optional start key as hexadecimal.
+	/// Returned keys, values and optional proofs are decoded bytes.
 	///
 	/// # Errors
 	///
@@ -855,7 +895,8 @@ pub trait APITrait: Sync + Send + Debug {
 
 	/// Gets the serialized raw block at the given index.
 	///
-	/// Returns the raw block string from the node.
+	/// Returns the Base64 wire payload. The RPC client checks canonical encoding,
+	/// block identity, duplicate transaction IDs and the Merkle root.
 	///
 	/// # Errors
 	///

@@ -28,15 +28,15 @@ pub fn parse_gas_consumed(gas_consumed: &str) -> Result<i64, TransactionError> {
 		return Err(invalid());
 	}
 
-	let base_units = if text.contains('.') {
+	if text.contains('.') {
 		DecimalAmount::parse(text, GAS_DECIMALS)
 			.map_err(|_| invalid())?
 			.raw()
-			.to_string()
+			.parse::<i64>()
+			.map_err(|_| invalid())
 	} else {
-		text.to_string()
-	};
-	base_units.parse::<i64>().map_err(|_| invalid())
+		text.parse::<i64>().map_err(|_| invalid())
+	}
 }
 
 /// Enhanced gas estimation utilities for Neo N3 transactions
@@ -54,7 +54,7 @@ impl GasEstimator {
 	/// * `signers` - The transaction signers
 	///
 	/// # Returns
-	/// The estimated gas consumption in GAS units
+	/// The estimated GAS consumption in base units.
 	pub async fn estimate_gas_realtime<T>(
 		client: &T,
 		script: &[u8],
@@ -64,12 +64,8 @@ impl GasEstimator {
 		T: APITrait,
 		T::Error: Into<ProviderError>,
 	{
-		// Convert script to hex string
-		let script_hex = hex::encode(script);
-
-		// Call invokescript RPC method for real-time gas calculation
 		let result = client
-			.invoke_script(script_hex, signers)
+			.invoke_script_bytes(script, &signers)
 			.await
 			.map_err(|e| TransactionError::ProviderError(e.into()))?;
 
@@ -77,14 +73,11 @@ impl GasEstimator {
 		if result.has_state_fault() {
 			return Err(TransactionError::TransactionConfiguration(format!(
 				"Script execution failed: {}",
-				result.exception.clone().unwrap_or_else(|| "Unknown error".to_string())
+				result.exception.as_deref().unwrap_or("Unknown error")
 			)));
 		}
 
-		// Parse and return gas consumed
-		let gas_consumed = parse_gas_consumed(&result.gas_consumed)?;
-
-		Ok(gas_consumed)
+		parse_gas_consumed(&result.gas_consumed)
 	}
 
 	/// Estimate gas with safety margin
@@ -99,7 +92,8 @@ impl GasEstimator {
 	/// * `margin_percent` - Safety margin as percentage (e.g., 10 for 10% extra)
 	///
 	/// # Returns
-	/// The estimated gas with safety margin applied
+	/// The estimate in GAS base units. This method truncates fractional margin
+	/// units for compatibility. [crate::sdk::FeePriority::margin] rounds up.
 	pub async fn estimate_gas_with_margin<T>(
 		client: &T,
 		script: &[u8],
@@ -111,49 +105,50 @@ impl GasEstimator {
 		T::Error: Into<ProviderError>,
 	{
 		let base_gas = Self::estimate_gas_realtime(client, script, signers).await?;
-		let margin =
-			base_gas.checked_mul(i64::from(margin_percent)).map(|value| value / 100).ok_or(
-				TransactionError::IllegalState("Gas margin calculation overflowed".to_string()),
-			)?;
-		base_gas.checked_add(margin).ok_or(TransactionError::IllegalState(
-			"Gas estimate calculation overflowed".to_string(),
-		))
+		let margin = i128::from(base_gas) * i128::from(margin_percent) / 100;
+		i64::try_from(i128::from(base_gas) + margin).map_err(|_| {
+			TransactionError::IllegalState("Gas estimate calculation overflowed".to_string())
+		})
 	}
 
-	/// Batch estimate gas for multiple scripts
+	/// Estimate GAS in input order, with at most 16 concurrent requests.
 	///
-	/// Efficiently estimates gas for multiple scripts in parallel.
-	///
-	/// # Arguments
-	/// * `client` - The RPC client
-	/// * `scripts` - Vector of scripts with their signers
-	///
-	/// # Returns
-	/// Vector of gas estimates corresponding to each script
+	/// Use [Self::batch_estimate_gas_with_concurrency] to customize the limit.
 	pub async fn batch_estimate_gas<T>(
 		client: &T,
 		scripts: Vec<(&[u8], Vec<Signer>)>,
 	) -> Result<Vec<i64>, TransactionError>
 	where
-		T: APITrait + Clone + 'static,
+		T: APITrait,
 		T::Error: Into<ProviderError>,
 	{
-		use futures::future::join_all;
+		Self::batch_estimate_gas_with_concurrency(client, scripts, 16).await
+	}
 
-		let futures = scripts.into_iter().map(|(script, signers)| {
-			let client_clone = client.clone();
-			async move { Self::estimate_gas_realtime(&client_clone, script, signers).await }
-		});
-
-		let results = join_all(futures).await;
-
-		// Collect results, propagating any errors
-		let mut estimates = Vec::new();
-		for result in results {
-			estimates.push(result?);
+	/// Estimate GAS in input order, limiting the number of in-flight requests.
+	///
+	/// A zero limit returns an error before any requests are made. The first
+	/// failure in input order cancels outstanding work and skips remaining scripts.
+	pub async fn batch_estimate_gas_with_concurrency<T>(
+		client: &T,
+		scripts: Vec<(&[u8], Vec<Signer>)>,
+		max_concurrency: usize,
+	) -> Result<Vec<i64>, TransactionError>
+	where
+		T: APITrait,
+		T::Error: Into<ProviderError>,
+	{
+		use futures_util::{StreamExt, TryStreamExt, stream};
+		if max_concurrency == 0 {
+			return Err(TransactionError::IllegalState(
+				"Batch concurrency must be positive".into(),
+			));
 		}
-
-		Ok(estimates)
+		stream::iter(scripts)
+			.map(|(script, signers)| Self::estimate_gas_realtime(client, script, signers))
+			.buffered(max_concurrency)
+			.try_collect()
+			.await
 	}
 
 	/// Compare estimated gas with actual gas after execution
@@ -171,7 +166,7 @@ impl GasEstimator {
 			return 0.0;
 		}
 
-		let diff = (estimated - actual).abs() as f64;
+		let diff = estimated.abs_diff(actual) as f64;
 		(diff / actual as f64) * 100.0
 	}
 }
@@ -260,6 +255,98 @@ mod tests {
 
 		// Edge case: actual is 0
 		assert_eq!(GasEstimator::calculate_estimation_accuracy(100, 0), 0.0);
+	}
+
+	#[derive(Debug, Default)]
+	struct CountingProvider {
+		active: std::sync::atomic::AtomicUsize,
+		peak: std::sync::atomic::AtomicUsize,
+		calls: std::sync::atomic::AtomicUsize,
+	}
+
+	#[async_trait::async_trait]
+	impl JsonRpcProvider for CountingProvider {
+		type Error = ProviderError;
+
+		async fn fetch<T, R>(&self, method: &str, params: T) -> Result<R, ProviderError>
+		where
+			T: std::fmt::Debug + serde::Serialize + Send + Sync,
+			R: serde::de::DeserializeOwned + Send,
+		{
+			use std::sync::atomic::Ordering::Relaxed;
+			assert_eq!(method, "invokescript");
+			self.calls.fetch_add(1, Relaxed);
+			let active = self.active.fetch_add(1, Relaxed) + 1;
+			self.peak.fetch_max(active, Relaxed);
+			let params = serde_json::to_value(params)?;
+			let gas = match params[0].as_str().unwrap() {
+				"AQ==" => {
+					tokio::task::yield_now().await;
+					10
+				},
+				"Ag==" => 20,
+				_ => 0,
+			};
+			self.active.fetch_sub(1, Relaxed);
+			if gas == 0 {
+				return Err(ProviderError::CustomError("unexpected script".into()));
+			}
+			Ok(serde_json::from_value(serde_json::json!({
+				"state": "HALT", "gasconsumed": gas.to_string(), "script": params[0], "stack": [],
+			}))?)
+		}
+	}
+
+	#[tokio::test]
+	async fn batch_estimation_bounds_parallelism_and_preserves_order() {
+		use std::sync::atomic::Ordering::Relaxed;
+		let client = crate::neo_clients::RpcClient::new(CountingProvider::default());
+		let scripts =
+			vec![(&[1][..], vec![]), (&[2][..], vec![]), (&[2][..], vec![]), (&[1][..], vec![])];
+		assert!(
+			GasEstimator::batch_estimate_gas_with_concurrency(&client, scripts.clone(), 0)
+				.await
+				.is_err()
+		);
+		assert_eq!(client.as_ref().calls.load(Relaxed), 0);
+		let estimates = GasEstimator::batch_estimate_gas_with_concurrency(&client, scripts, 2)
+			.await
+			.unwrap();
+		assert_eq!(estimates, [10, 20, 20, 10]);
+		assert_eq!(client.as_ref().peak.load(Relaxed), 2);
+		assert_eq!(client.as_ref().calls.load(Relaxed), 4);
+		assert!(GasEstimator::batch_estimate_gas(&client, vec![]).await.unwrap().is_empty());
+		let invalid = vec![(&[3][..], vec![]), (&[1][..], vec![])];
+		assert!(
+			GasEstimator::batch_estimate_gas_with_concurrency(&client, invalid, 1)
+				.await
+				.is_err()
+		);
+		assert_eq!(client.as_ref().calls.load(Relaxed), 5);
+	}
+
+	#[tokio::test]
+	async fn gas_margins_truncate_and_only_reject_final_overflow() {
+		for (gas, margin, expected) in [
+			(1, 1, Some(1)),
+			(25, 10, Some(27)),
+			(i64::MAX / 2, 100, Some(i64::MAX - 1)),
+			(i64::MAX, 0, Some(i64::MAX)),
+			(i64::MAX, 1, None),
+		] {
+			let mut mock = MockClient::new().await;
+			mock.mock_response_ignore_param(
+				"invokescript",
+				serde_json::json!({
+					"state": "HALT", "gasconsumed": gas.to_string(), "script": "AQ==", "stack": [],
+				}),
+			)
+			.await;
+			let result =
+				GasEstimator::estimate_gas_with_margin(&mock.into_client(), &[1], vec![], margin)
+					.await;
+			assert_eq!(result.ok(), expected, "base {gas}, margin {margin}");
+		}
 	}
 
 	#[tokio::test]

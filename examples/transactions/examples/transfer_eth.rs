@@ -3,9 +3,11 @@
 /// This example demonstrates how to build and understand GAS (utility token) transfers
 /// on the Neo N3 blockchain, including balance checking, transaction building, and fee calculation.
 use neo3::{
-	neo_builder::{ScriptBuilder, TransactionBuilder},
+	neo_builder::{ScriptBuilder, ScriptBuilderExt, TransactionBuilder},
 	neo_clients::APITrait,
-	neo_types::{ContractParameter, ScriptHash, ScriptHashExtension},
+	neo_types::{
+		ContractParameter, ContractParameterExt, ScriptHash, ScriptHashExtension, StackValueExt,
+	},
 };
 use std::str::FromStr;
 
@@ -51,17 +53,17 @@ async fn connect_to_testnet()
 -> Result<neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>, Box<dyn std::error::Error>>
 {
 	let endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
+		neo3::sdk::Network::TestNet.rpc_url(),
+		"https://testnet2.neo.coz.io:443/",
 		"http://seed1t5.neo.org:20332",
 	];
 
 	for endpoint in endpoints {
 		if let Ok(provider) = neo3::neo_clients::HttpProvider::new(endpoint) {
 			let client = neo3::neo_clients::RpcClient::new(provider);
-			if let Ok(height) = client.get_block_count().await {
+			if let Ok(count) = client.get_block_count().await {
 				println!("   ✅ Connected to: {endpoint}");
-				println!("   📦 Block height: {height}\n");
+				println!("   📦 Block count: {count}\n");
 				return Ok(client);
 			}
 		}
@@ -75,7 +77,7 @@ async fn setup_transfer_accounts() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Example addresses for demonstration
 	let sender_address = "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1";
-	let recipient_address = "NTrezV3bgHEjFfWw3Jwz8XnCxwU8cJNTSi";
+	let recipient_address = "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc";
 	let transfer_amount = 10_00000000u64; // 10 GAS
 
 	println!("      📤 Sender: {sender_address}");
@@ -159,7 +161,7 @@ async fn build_transfer_transaction(
 
 	let gas_hash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
 	let sender = "NPvKVTGZapmFWABLsyvfreuqn73jCjJtN1";
-	let recipient = "NTrezV3bgHEjFfWw3Jwz8XnCxwU8cJNTSi";
+	let recipient = "NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc";
 	let amount = 5_00000000i64; // 5 GAS
 
 	// 1. Build the script
@@ -171,7 +173,7 @@ async fn build_transfer_transaction(
 		&[
 			ContractParameter::h160(&ScriptHash::from_address(sender)?),
 			ContractParameter::h160(&ScriptHash::from_address(recipient)?),
-			ContractParameter::integer(amount),
+			ContractParameter::integer(amount.into()),
 			ContractParameter::any(), // data parameter (null)
 		],
 		Some(neo3::neo_builder::CallFlags::ALL),
@@ -190,18 +192,21 @@ async fn build_transfer_transaction(
 	let tx_builder = tx_builder.set_script(Some(script));
 
 	// Set valid until block
-	let current_height = client.get_block_count().await?;
-	let tx_builder = tx_builder.valid_until_block(current_height + 1000)?; // Valid for ~4 hours
+	let expiry = neo3::neo_builder::checked_valid_until_block(
+		client.get_block_count().await?,
+		client.max_valid_until_block_increment().min(1000),
+	)?;
+	let tx_builder = tx_builder.valid_until_block(expiry)?;
 
 	println!("         ✅ Transaction created");
-	println!("         ⏰ Valid until block: {}", current_height + 1000);
-	println!("         🕐 Estimated validity: ~4 hours");
+	println!("         ⏰ Valid until block: {expiry}");
 
 	// 3. Add signers
 	println!("\n      Step 3: Adding signers");
 	let sender_hash = ScriptHash::from_address(sender)?;
 	let signer = neo3::neo_builder::AccountSigner::called_by_entry_hash160(sender_hash)?;
-	let tx_builder = tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
+	let _tx_builder =
+		tx_builder.set_signers(vec![neo3::neo_builder::Signer::AccountSigner(signer)])?;
 
 	println!("         ✅ Signer added");
 	println!("         🔐 Witness scope: CalledByEntry");
@@ -223,8 +228,8 @@ async fn calculate_transaction_fees(
 	println!("   💰 Transaction fee breakdown:");
 
 	// Get current block for fee context
-	let current_height = client.get_block_count().await?;
-	println!("      📦 Current block: {current_height}");
+	let count = client.get_block_count().await?;
+	println!("      📦 Block count: {count}");
 
 	// Fee components
 	println!("\n      💵 Fee Components:");

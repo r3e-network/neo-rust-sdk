@@ -135,24 +135,55 @@ impl NetworkFailover {
 
 	/// Get the current best endpoint
 	pub fn get_best_endpoint(&self) -> Result<String, CliError> {
-		let endpoints = self.endpoints.read().unwrap();
+		let endpoints = self.endpoints.read().unwrap_or_else(|e| e.into_inner());
 
-		// Find the best healthy endpoint based on score
+		// Find the best healthy endpoint based on score (prefer earlier entry on tie)
 		let best = endpoints
 			.iter()
-			.filter(|e| e.is_healthy)
-			.max_by(|a, b| a.score().partial_cmp(&b.score()).unwrap());
+			.enumerate()
+			.filter(|(_, e)| e.is_healthy)
+			.max_by(|(i, a), (j, b)| a.score().total_cmp(&b.score()).then(j.cmp(i)))
+			.map(|(_, e)| e);
 
 		match best {
 			Some(endpoint) => Ok(endpoint.url.clone()),
 			None => {
-				// All endpoints unhealthy, try the first one
+				// All endpoints unhealthy, try the currently indexed one or first available
+				let current = *self.current_index.read().unwrap_or_else(|e| e.into_inner());
 				endpoints
-					.first()
+					.get(current)
+					.or_else(|| endpoints.first())
 					.map(|e| e.url.clone())
 					.ok_or_else(|| CliError::Network("No RPC endpoints available".to_string()))
 			},
 		}
+	}
+
+	fn select_failover_endpoint(&self, tried: &[String]) -> Result<String, CliError> {
+		let endpoints = self.endpoints.read().unwrap_or_else(|e| e.into_inner());
+		if endpoints.is_empty() {
+			return Err(CliError::Network("No RPC endpoints available".to_string()));
+		}
+
+		if let Some(best_untried) = endpoints
+			.iter()
+			.enumerate()
+			.filter(|(_, e)| e.is_healthy && !tried.contains(&e.url))
+			.max_by(|(i, a), (j, b)| a.score().total_cmp(&b.score()).then(j.cmp(i)))
+			.map(|(_, e)| e)
+		{
+			return Ok(best_untried.url.clone());
+		}
+
+		let current = *self.current_index.read().unwrap_or_else(|e| e.into_inner());
+		if let Some(rotated) = endpoints.get(current)
+			&& (rotated.is_healthy || !tried.contains(&rotated.url))
+		{
+			return Ok(rotated.url.clone());
+		}
+
+		drop(endpoints);
+		self.get_best_endpoint()
 	}
 
 	/// Execute RPC call with automatic failover
@@ -161,11 +192,12 @@ impl NetworkFailover {
 		F: Fn(String) -> Fut,
 		Fut: std::future::Future<Output = Result<T, CliError>>,
 	{
-		let mut last_error: Option<String> = None;
+		let mut last_error: Option<CliError> = None;
+		let mut tried: Vec<String> = Vec::new();
 		let mut attempts = 0;
 
 		while attempts < self.config.max_retries {
-			let endpoint = self.get_best_endpoint()?;
+			let endpoint = self.select_failover_endpoint(&tried)?;
 			let start = Instant::now();
 
 			match timeout(self.config.request_timeout, operation(endpoint.clone())).await {
@@ -176,14 +208,16 @@ impl NetworkFailover {
 				},
 				Ok(Err(e)) => {
 					let msg = e.to_string();
-					last_error = Some(msg.clone());
+					last_error = Some(e);
+					tried.push(endpoint.clone());
 					self.update_endpoint_health(&endpoint, false, start.elapsed(), Some(msg));
 
 					// Try failover to next endpoint
 					self.failover_to_next();
 				},
 				Err(_) => {
-					last_error = Some("RPC request timed out".to_string());
+					last_error = Some(CliError::Network("RPC request timed out".to_string()));
+					tried.push(endpoint.clone());
 					self.update_endpoint_health(
 						&endpoint,
 						false,
@@ -199,7 +233,7 @@ impl NetworkFailover {
 			attempts += 1;
 		}
 
-		Err(CliError::Network(last_error.unwrap_or_else(|| "All RPC endpoints failed".to_string())))
+		Err(last_error.unwrap_or_else(|| CliError::Network("All RPC endpoints failed".to_string())))
 	}
 
 	/// Update endpoint health status
@@ -210,7 +244,7 @@ impl NetworkFailover {
 		response_time: Duration,
 		error: Option<String>,
 	) {
-		let mut endpoints = self.endpoints.write().unwrap();
+		let mut endpoints = self.endpoints.write().unwrap_or_else(|e| e.into_inner());
 
 		if let Some(endpoint) = endpoints.iter_mut().find(|e| e.url == url) {
 			if success {
@@ -223,8 +257,14 @@ impl NetworkFailover {
 
 	/// Failover to the next available endpoint
 	fn failover_to_next(&self) {
-		let endpoints = self.endpoints.read().unwrap();
-		let mut current = self.current_index.write().unwrap();
+		let endpoints = self.endpoints.read().unwrap_or_else(|e| e.into_inner());
+		if endpoints.is_empty() {
+			return;
+		}
+		let mut current = self.current_index.write().unwrap_or_else(|e| e.into_inner());
+		if *current >= endpoints.len() {
+			*current = 0;
+		}
 
 		// Find next healthy endpoint
 		let start_index = *current;
@@ -250,14 +290,14 @@ impl NetworkFailover {
 		config: &FailoverConfig,
 	) {
 		let endpoint_urls: Vec<String> = {
-			let eps = endpoints.read().unwrap();
+			let eps = endpoints.read().unwrap_or_else(|e| e.into_inner());
 			eps.iter().map(|e| e.url.clone()).collect()
 		};
 
 		for url in endpoint_urls {
 			let health = Self::check_endpoint_health(&url, config).await;
 
-			let mut eps = endpoints.write().unwrap();
+			let mut eps = endpoints.write().unwrap_or_else(|e| e.into_inner());
 			if let Some(endpoint) = eps.iter_mut().find(|e| e.url == url) {
 				if health.0 {
 					endpoint.success(health.1);
@@ -297,12 +337,12 @@ impl NetworkFailover {
 
 	/// Get health statistics for all endpoints
 	pub fn get_health_stats(&self) -> Vec<EndpointHealth> {
-		self.endpoints.read().unwrap().clone()
+		self.endpoints.read().unwrap_or_else(|e| e.into_inner()).clone()
 	}
 
 	/// Add a new endpoint
 	pub fn add_endpoint(&self, url: String) {
-		let mut endpoints = self.endpoints.write().unwrap();
+		let mut endpoints = self.endpoints.write().unwrap_or_else(|e| e.into_inner());
 		if !endpoints.iter().any(|e| e.url == url) {
 			endpoints.push(EndpointHealth::new(url));
 		}
@@ -310,13 +350,13 @@ impl NetworkFailover {
 
 	/// Remove an endpoint
 	pub fn remove_endpoint(&self, url: &str) {
-		let mut endpoints = self.endpoints.write().unwrap();
+		let mut endpoints = self.endpoints.write().unwrap_or_else(|e| e.into_inner());
 		endpoints.retain(|e| e.url != url);
 	}
 
 	/// Reset all endpoint health stats
 	pub fn reset_health_stats(&self) {
-		let mut endpoints = self.endpoints.write().unwrap();
+		let mut endpoints = self.endpoints.write().unwrap_or_else(|e| e.into_inner());
 		for endpoint in endpoints.iter_mut() {
 			endpoint.is_healthy = true;
 			endpoint.failure_count = 0;
@@ -401,5 +441,41 @@ mod tests {
 
 		let best = failover.get_best_endpoint();
 		assert!(best.is_ok());
+	}
+
+	#[test]
+	fn test_failover_empty_endpoints_does_not_panic() {
+		let failover = NetworkFailover::new(vec![], FailoverConfig::default());
+		failover.failover_to_next();
+		assert!(failover.get_best_endpoint().is_err());
+	}
+
+	#[tokio::test]
+	async fn test_execute_with_failover_switches_to_secondary_endpoint() {
+		let endpoints =
+			vec!["http://primary:10332".to_string(), "http://secondary:10332".to_string()];
+		let failover = NetworkFailover::new(endpoints, FailoverConfig::default());
+		let visited = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+		let result = failover
+			.execute_with_failover(|url| {
+				let visited = visited.clone();
+				async move {
+					visited.lock().unwrap().push(url.clone());
+					if url == "http://primary:10332" {
+						Err(CliError::Network("primary down".to_string()))
+					} else {
+						Ok(url)
+					}
+				}
+			})
+			.await
+			.unwrap();
+
+		assert_eq!(result, "http://secondary:10332");
+		assert_eq!(
+			*visited.lock().unwrap(),
+			vec!["http://primary:10332".to_string(), "http://secondary:10332".to_string()]
+		);
 	}
 }

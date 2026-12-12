@@ -19,12 +19,9 @@
 //!
 //! ## Overview
 //!
-//! This module provides Rust bindings to interact with NeoFS services, including:
-//!
-//! - **Container Management**: Create, retrieve, list, and delete NeoFS containers
-//! - **Object Operations**: Upload, download, and manage objects in containers
-//! - **Access Control**: Manage permissions and generate access tokens
-//! - **Extended Features**: Support for multipart uploads and specialized storage operations
+//! - Send container and object requests to compatible REST gateways.
+//! - Upload objects in parts on gateways that support multipart operations.
+//! - Represent permissions and access tokens for use with a native signing backend.
 //!
 //! ## Backend Scope
 //!
@@ -53,12 +50,17 @@
 //!         .insecure(false)
 //!         .build();
 //!
-//!     let client = NeoFSClient::new(config);
+//!     let client = NeoFSClient::try_new(config)?;
 //!     let containers = client.list_containers().await?;
 //!     println!("Found {} containers", containers.len());
 //!     Ok(())
 //! }
 //! ```
+
+// Compile the standalone guide's examples with the public crate API.
+#[cfg(doctest)]
+#[doc = include_str!("README.md")]
+struct GatewayExamples;
 
 pub mod acl;
 pub mod client;
@@ -110,7 +112,7 @@ pub struct NeoFSConfig {
 	/// The NeoFS service endpoint URL.
 	///
 	/// Prefer a REST API base URL (e.g. `DEFAULT_TESTNET_REST_API`). If a gRPC host:port string is
-	/// provided (e.g. `grpc.testnet.fs.neo.org:8082`), `NeoFSClient::new` will map it to a default
+	/// one of the built-in constants, the client maps it to the corresponding
 	/// REST base URL.
 	pub endpoint: String,
 	/// Authentication information, typically from a Neo wallet
@@ -194,7 +196,7 @@ impl Default for NeoFSConfig {
 pub struct NeoFSAuth {
 	/// The wallet account used for authentication
 	pub wallet_address: String,
-	/// The private key to sign NeoFS requests
+	/// Reserved for native signers. The REST client rejects a supplied private key.
 	pub private_key: Option<String>,
 }
 
@@ -281,4 +283,35 @@ pub trait NeoFSService {
 
 	/// Aborts a multipart upload
 	async fn abort_multipart_upload(&self, upload: &MultipartUpload) -> NeoFSResult<bool>;
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use serde_json::json;
+	#[test]
+	fn optional_creation_times_round_trip_for_new_metadata() {
+		let id = ContainerId("container".into());
+		let owner = OwnerId("owner".into());
+		let container = Container::new(id.clone(), owner.clone());
+		let object = Object::new(id, owner);
+		let mut c = json!(container);
+		let mut o = json!(object);
+		assert!(c.get("creation").is_none());
+		assert!(o.get("created_at").is_none());
+		for value in [None, Some(json!(null)), Some(json!(1700000000))] {
+			if let Some(value) = value {
+				c["creation"] = value.clone();
+				o["created_at"] = value;
+			}
+			let actual_c: Container = serde_json::from_value(c.clone()).unwrap();
+			let actual_o: Object = serde_json::from_value(o.clone()).unwrap();
+			assert_eq!(actual_c.creation.map(|t| t.unix_timestamp()), c["creation"].as_i64());
+			assert_eq!(actual_o.created_at.map(|t| t.unix_timestamp()), o["created_at"].as_i64());
+		}
+		c["creation"] = json!("bad");
+		o["created_at"] = json!("bad");
+		assert!(serde_json::from_value::<Container>(c).is_err());
+		assert!(serde_json::from_value::<Object>(o).is_err());
+	}
 }

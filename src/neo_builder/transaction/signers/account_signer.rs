@@ -14,7 +14,7 @@ use crate::{
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
-use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
@@ -89,16 +89,25 @@ impl AccountSigner {
 		self.account.get_script_hash()
 	}
 
-	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
-		validate_signer_serialization(self)?;
-		self.encode(writer);
+	pub(super) fn validate_account(&self) -> Result<(), TransactionError> {
+		if self.signer_hash != self.account.get_script_hash() {
+			return Err(TransactionError::SignerConfiguration(
+				"Signer hash does not match the attached account".into(),
+			));
+		}
 		Ok(())
+	}
+
+	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
+		self.validate_account()?;
+		validate_signer_serialization(self)?;
+		super::signer::write_signer(self.to_canonical(), writer)
 	}
 
 	pub fn try_to_array(&self) -> Result<Vec<u8>, TransactionError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 
 	/// Converts this signer into the canonical node payload, mapping the
@@ -121,7 +130,7 @@ impl AccountSigner {
 	/// Restores an SDK signer from the canonical node payload (the inverse
 	/// of [`AccountSigner::to_canonical`]).
 	#[must_use]
-	fn from_canonical(signer: CanonicalSigner) -> Self {
+	pub(crate) fn from_canonical(signer: CanonicalSigner) -> Self {
 		let signer_hash = script_hash_from_uint160(&signer.account);
 		Self {
 			signer_hash,
@@ -147,12 +156,14 @@ impl NeoSerializable for AccountSigner {
 	}
 
 	/// Encodes through the canonical wire codec (`neo3_protocol::Signer`).
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(&self.to_canonical(), &mut binary_writer) {
+		if let Err(err) = self.try_encode(writer) {
 			tracing::warn!(error = %err, "Failed to encode account signer");
 		}
-		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	/// Decodes through the canonical wire codec (`neo3_protocol::Signer`).
@@ -162,14 +173,8 @@ impl NeoSerializable for AccountSigner {
 	{
 		// Parse with the canonical codec on a copy of the decoder, then
 		// advance the real decoder by exactly the bytes the signer used.
-		let mut peek = reader.clone();
-		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to read account signer: {}",
-				err
-			))
-		})?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let canonical = <CanonicalSigner as Serializable>::deserialize(&mut memory_reader)
 			.map_err(|err| {
 				TransactionError::TransactionConfiguration(format!(
@@ -178,7 +183,7 @@ impl NeoSerializable for AccountSigner {
 				))
 			})?;
 		let consumed = bytes.len() - memory_reader.remaining();
-		reader.read_bytes(consumed).map_err(|err| {
+		reader.advance(consumed).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
 				"Failed to consume account signer: {}",
 				err
@@ -189,13 +194,8 @@ impl NeoSerializable for AccountSigner {
 
 	fn to_array(&self) -> Vec<u8> {
 		self.try_to_array().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = %err,
-				"Failed to serialize account signer via safe path; falling back to legacy encoder"
-			);
-			let mut writer = Encoder::new();
-			self.encode(&mut writer);
-			writer.to_bytes()
+			tracing::warn!(error = %err, "Failed to encode account signer");
+			Vec::new()
 		})
 	}
 }

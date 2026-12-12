@@ -26,7 +26,7 @@ mod tests {
 			}
 		}
 
-		let provider = providers::HttpProvider::new("https://testnet1.neo.org:443/")
+		let provider = providers::HttpProvider::new(crate::sdk::Network::TestNet.rpc_url())
 			.expect("Failed to create provider");
 		providers::RpcClient::new(provider)
 	}
@@ -238,13 +238,13 @@ mod tests {
 		assert_eq!(OpCode::SYSCALL as u8, 0x41);
 	}
 
-		#[test]
-		fn test_vm_state_enum() {
-			// Test VM state representation
-			assert_eq!(format!("{:?}", VmState::Halt), "Halt");
-			assert_eq!(format!("{:?}", VmState::Fault), "Fault");
-			assert_eq!(format!("{:?}", VmState::Break), "Break");
-		}
+	#[test]
+	fn test_vm_state_enum() {
+		// Test VM state representation
+		assert_eq!(format!("{:?}", VmState::Halt), "Halt");
+		assert_eq!(format!("{:?}", VmState::Fault), "Fault");
+		assert_eq!(format!("{:?}", VmState::Break), "Break");
+	}
 
 	#[test]
 	fn test_stack_item_creation() {

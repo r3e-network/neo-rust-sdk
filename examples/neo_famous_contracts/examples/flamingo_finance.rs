@@ -1,6 +1,6 @@
 use neo3::{
 	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_types::ScriptHash,
+	neo_types::{ScriptHash, StackValueExt},
 };
 use std::str::FromStr;
 
@@ -13,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Connect to Neo N3 MainNet (Flamingo is on MainNet)
 	println!("\n📡 Connecting to Neo N3 MainNet...");
-	let provider = HttpProvider::new("https://mainnet1.neo.org:443/")
+	let provider = HttpProvider::new(neo3::sdk::Network::MainNet.rpc_url())
 		.map_err(|e| format!("Failed to create provider: {e}"))?;
 	let client = RpcClient::new(provider);
 	println!("   ✅ Connected successfully");

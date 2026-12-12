@@ -1,5 +1,23 @@
-use crate::{Bytes, OpCode, builder::InteropService, neo_crypto::utils::ToHexString};
-use neo3_vm::Instruction;
+use crate::{
+	Bytes,
+	builder::{BuilderError, InteropService},
+};
+pub use neo3_vm::Instruction;
+use std::{fmt::Write, iter::FusedIterator};
+
+/// A malformed instruction and the byte offset of its opcode.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Invalid NeoVM instruction at byte {offset}: {reason}")]
+pub struct ScriptParseError {
+	pub offset: usize,
+	pub reason: String,
+}
+
+impl From<ScriptParseError> for BuilderError {
+	fn from(err: ScriptParseError) -> Self {
+		Self::InvalidScript(err.to_string())
+	}
+}
 
 /// A utility struct for reading and interpreting Neo smart contract scripts.
 pub struct ScriptReader;
@@ -31,63 +49,87 @@ impl ScriptReader {
 		InteropService::from_hash(_hash)
 	}
 
-	/// Converts a byte script to a human-readable string of OpCodes.
+	/// Decode instructions lazily in byte order, stopping after the first
+	/// error. `Instruction::pointer` gives the byte offset. Operands are
+	/// consumed with their opcodes, including PUSHDATA length prefixes.
+	/// This checks instruction encoding only, without executing the script.
 	///
-	/// # Arguments
-	///
-	/// * `script` - The byte script to convert.
-	///
-	/// # Returns
-	///
-	/// A string representation of the OpCodes in the script.
-	///
-	/// # Example
-	///
-	/// ```rust
-	/// use neo3::neo_builder::ScriptReader;
-	///
-	/// let script = hex::decode("0c0548656c6c6f").unwrap();
-	/// let op_code_string = ScriptReader::convert_to_op_code_string(&script);
-	/// println!("OpCodes: {}", op_code_string);
-	/// // Output: OpCodes: PUSHDATA1 5 48656c6c6f
 	/// ```
-	pub fn convert_to_op_code_string(script: &Bytes) -> String {
-		let mut result = String::new();
-		let mut position = 0usize;
-
-		// Parsing walks the script with the canonical `neo3_vm::Instruction`,
-		// so opcode metadata and PUSHDATA prefix decoding are the node VM's;
-		// this type only owns the disassembly presentation.
-		while position < script.len() {
-			let instruction = match Instruction::parse(script, position) {
-				Ok(instruction) => instruction,
-				Err(_) => {
-					result.push_str("<invalid instruction>");
-					result.push('\n');
-					break;
-				},
-			};
-
-			result.push_str(&format!("{:?}", instruction.opcode()).to_uppercase());
-			if !instruction.operand().is_empty() {
-				if matches!(
-					instruction.opcode(),
-					OpCode::PUSHDATA1 | OpCode::PUSHDATA2 | OpCode::PUSHDATA4
-				) {
-					// The decoded prefix length equals the payload length.
-					result.push_str(&format!(
-						" {} {}",
-						instruction.operand().len(),
-						instruction.operand().to_hex_string()
-					));
-				} else {
-					result.push_str(&format!(" {}", instruction.operand().to_hex_string()));
-				}
+	/// use neo3::{builder::ScriptReader, neo_types::OpCode};
+	/// let mut instructions = ScriptReader::instructions(&[0x00, 0xff, 0x40]);
+	/// let first = instructions.next().unwrap()?;
+	/// assert_eq!(first.opcode(), OpCode::PUSHINT8);
+	/// assert_eq!(first.operand(), &[0xff]);
+	/// assert_eq!(instructions.next().unwrap()?.pointer(), 2);
+	/// assert!(instructions.next().is_none());
+	/// # Ok::<(), neo3::builder::ScriptParseError>(())
+	/// ```
+	pub fn instructions(
+		script: &[u8],
+	) -> impl FusedIterator<Item = Result<Instruction, ScriptParseError>> + '_ {
+		let mut position = 0;
+		std::iter::from_fn(move || {
+			if position >= script.len() {
+				return None;
 			}
-			result.push('\n');
-			position += instruction.size();
+			let offset = position;
+			Some(match Instruction::parse(script, offset) {
+				Ok(instruction) => {
+					position += instruction.size();
+					Ok(instruction)
+				},
+				Err(err) => {
+					position = script.len();
+					Err(ScriptParseError { offset, reason: err.to_string() })
+				},
+			})
+		})
+		.fuse()
+	}
+
+	fn disassemble(script: &[u8], output: &mut String) -> Result<(), ScriptParseError> {
+		for instruction in Self::instructions(script) {
+			let instruction = instruction?;
+			let opcode = instruction.opcode();
+			output.push_str(opcode.name());
+			let operand = instruction.operand();
+			if !operand.is_empty() {
+				if opcode.operand_prefix() != 0 {
+					write!(output, " {}", operand.len())
+						.expect("writing to a String is infallible");
+				}
+				output.push(' ');
+				output.push_str(&hex::encode(operand));
+			}
+			output.push('\n');
 		}
-		result
+		Ok(())
+	}
+
+	/// Disassemble a complete script or return the first invalid byte offset.
+	///
+	/// ```
+	/// use neo3::builder::ScriptReader;
+	/// let script = hex::decode("0c0548656c6c6f").unwrap();
+	/// assert_eq!(ScriptReader::try_convert_to_op_code_string(&script).unwrap(),
+	///            "PUSHDATA1 5 48656c6c6f\n");
+	/// assert_eq!(ScriptReader::try_convert_to_op_code_string(&[0x10,0x00]).unwrap_err().offset,1);
+	/// ```
+	pub fn try_convert_to_op_code_string(script: &[u8]) -> Result<String, ScriptParseError> {
+		let mut output = String::new();
+		Self::disassemble(script, &mut output)?;
+		Ok(output)
+	}
+
+	/// Render a disassembly for display. An invalid instruction ends the
+	/// output with `<invalid instruction>`. Use [`Self::try_convert_to_op_code_string`]
+	/// to receive the exact error and offset instead.
+	pub fn convert_to_op_code_string(script: &Bytes) -> String {
+		let mut output = String::new();
+		if Self::disassemble(script, &mut output).is_err() {
+			output.push_str("<invalid instruction>\n");
+		}
+		output
 	}
 }
 

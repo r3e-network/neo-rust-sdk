@@ -52,27 +52,28 @@ fn spelunk_revert(value: &Value) -> Option<Bytes> {
 impl JsonRpcError {
 	/// Returns `true` when the provider indicates that the caller should retry after backoff.
 	pub fn is_retryable(&self) -> bool {
-		self.is_rate_limited()
-			|| self.code == -502
-			|| self.message.eq_ignore_ascii_case("header not found")
-			|| self
-				.message
-				.eq_ignore_ascii_case("daily request count exceeded, request rate limited")
+		Self::is_retryable_rpc(self.code, &self.message) || self.retry_after().is_some()
 	}
 
-	/// Returns `true` for JSON-RPC responses that represent provider throttling.
-	pub fn is_rate_limited(&self) -> bool {
-		if matches!(self.code, 429 | -32005) {
-			return true;
-		}
+	pub(crate) fn is_retryable_rpc(code: i64, message: &str) -> bool {
+		Self::is_throttled(code, message)
+			|| code == -502
+			|| message.eq_ignore_ascii_case("header not found")
+			|| message.eq_ignore_ascii_case("daily request count exceeded, request rate limited")
+	}
 
-		(self.code == -32016
-			&& self
-				.message
-				.as_bytes()
-				.windows(b"rate limit".len())
-				.any(|window| window.eq_ignore_ascii_case(b"rate limit")))
-			|| self.retry_after().is_some()
+	/// Returns true for JSON-RPC responses that represent provider throttling.
+	pub fn is_rate_limited(&self) -> bool {
+		Self::is_throttled(self.code, &self.message) || self.retry_after().is_some()
+	}
+
+	fn is_throttled(code: i64, message: &str) -> bool {
+		matches!(code, 429 | -32005)
+			|| (code == -32016
+				&& message
+					.as_bytes()
+					.windows(b"rate limit".len())
+					.any(|window| window.eq_ignore_ascii_case(b"rate limit")))
 	}
 
 	/// Returns a provider-suggested delay before retrying, when present.
@@ -93,19 +94,36 @@ impl JsonRpcError {
 	/// Returns `true` when a Neo node reports that a transaction is not known yet.
 	///
 	/// Current Neo nodes use `-103` for an unknown transaction and `-105` for an unknown script
-	/// container; older nodes and gateways have also returned `-100`. These responses are useful
+	/// container; older nodes and gateways have also returned `-100`. The ApplicationLogs
+	/// plugin can also report `-32602` with an explicit unknown-hash reason. These are useful
 	/// while polling for confirmation, but are not generally retryable request failures.
 	pub fn is_unknown_transaction(&self) -> bool {
-		matches!(self.code, -100 | -103 | -105)
+		if self.code != -32602 {
+			return matches!(self.code, -100 | -103 | -105);
+		}
+
+		// ApplicationLogs uses InvalidParams.WithData. Some node versions
+		// append the reason and a stack trace to the message instead.
+		const UNKNOWN: &str = "Unknown transaction/blockhash";
+		self.data
+			.as_ref()
+			.and_then(Value::as_str)
+			.is_some_and(|s| s.eq_ignore_ascii_case(UNKNOWN))
+			|| self.message.split(" - ").take(2).any(|s| s.eq_ignore_ascii_case(UNKNOWN))
 	}
 
 	/// Returns `true` when a Neo node reports that a submitted transaction is already known.
 	///
 	/// Neo uses `-501` when the transaction already exists in the ledger and `-503` when it is
 	/// already present in the memory pool. During rebroadcast, either response confirms that the
-	/// exact signed transaction reached the node.
+	/// transaction ID is known to the node. Witnesses are not part of that ID.
 	pub fn is_already_known_transaction(&self) -> bool {
 		matches!(self.code, -501 | -503)
+	}
+
+	/// The server could not parse or dispatch this JSON-RPC request.
+	pub(crate) fn is_invalid_request(&self) -> bool {
+		matches!(self.code, -32700 | -32600 | -32601 | -32602)
 	}
 
 	/// Returns `true` for deterministic Neo transaction-submission rejections.
@@ -203,7 +221,25 @@ impl<'de: 'a, 'a> Deserialize<'de> for Response<'a> {
 	where
 		D: serde::Deserializer<'de>,
 	{
-		struct ResponseVisitor<'a>(std::marker::PhantomData<&'a ()>);
+		Self::deserialize_with_id(deserializer, None)
+	}
+}
+
+impl<'a> Response<'a> {
+	/// Decode one complete HTTP response for the given request. Streaming
+	/// transports dispatch by ID themselves using the regular deserializer.
+	pub(super) fn for_request(body: &'a [u8], id: u64) -> serde_json::Result<Self> {
+		let mut decoder = serde_json::Deserializer::from_slice(body);
+		let response = Self::deserialize_with_id(&mut decoder, Some(id))?;
+		decoder.end()?;
+		Ok(response)
+	}
+
+	fn deserialize_with_id<'de: 'a, D: serde::Deserializer<'de>>(
+		deserializer: D,
+		expected_id: Option<u64>,
+	) -> Result<Self, D::Error> {
+		struct ResponseVisitor<'a>(std::marker::PhantomData<&'a ()>, Option<u64>);
 		impl<'de: 'a, 'a> Visitor<'de> for ResponseVisitor<'a> {
 			type Value = Response<'a>;
 
@@ -249,7 +285,16 @@ impl<'de: 'a, 'a> Deserialize<'de> for Response<'a> {
 								return Err(de::Error::duplicate_field("id"));
 							}
 
-							let value: u64 = map.next_value()?;
+							let value: Option<u64> = map.next_value()?;
+							// A null ID can accompany an error when the server could
+							// not identify the request. Numeric zero is a real ID.
+							if let (Some(expected), Some(actual)) = (self.1, value)
+								&& expected != actual
+							{
+								return Err(de::Error::custom(format!(
+									"JSON-RPC response ID {actual} does not match request ID {expected}"
+								)));
+							}
 							id = Some(value);
 						},
 						"result" => {
@@ -299,10 +344,12 @@ impl<'de: 'a, 'a> Deserialize<'de> for Response<'a> {
 				}
 
 				match (id, result, error, method, params) {
-					(Some(id), Some(result), None, None, None) => {
+					(Some(Some(id)), Some(result), None, None, None) => {
 						Ok(Response::Success { id, result })
 					},
-					(Some(id), None, Some(error), None, None) => Ok(Response::Error { id, error }),
+					(Some(id), None, Some(error), None, None) => {
+						Ok(Response::Error { id: id.unwrap_or(0), error })
+					},
 					(None, None, None, Some(method), Some(params)) => {
 						Ok(Response::Notification { method, params })
 					},
@@ -313,7 +360,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Response<'a> {
 			}
 		}
 
-		deserializer.deserialize_map(ResponseVisitor(std::marker::PhantomData))
+		deserializer.deserialize_map(ResponseVisitor(std::marker::PhantomData, expected_id))
 	}
 }
 
@@ -509,6 +556,22 @@ mod tests {
 		assert!(!invalid_request.is_retryable());
 		assert!(!invalid_request.is_unknown_transaction());
 
+		for (message, data, expected) in [
+			(
+				"Invalid params - Unknown transaction/blockhash -    at Neo.Plugins.ApplicationLogs.LogReader.GetApplicationLog",
+				None,
+				true,
+			),
+			("Invalid params", Some("Unknown transaction/blockhash"), true),
+			("Invalid params - Unknown transaction/blockhash format", None, false),
+			("Invalid params", Some("Invalid hash"), false),
+		] {
+			let error =
+				JsonRpcError { code: -32602, message: message.into(), data: data.map(Value::from) };
+			assert_eq!(error.is_unknown_transaction(), expected, "{message}");
+			assert!(!error.is_retryable());
+		}
+
 		for code in [-501, -503] {
 			let already_known =
 				JsonRpcError { code, message: "already known".to_string(), data: None };
@@ -625,6 +688,12 @@ mod tests {
 			},
 			_ => panic!("Expected Success response but got: {:?}", response),
 		}
+
+		let null_id_err: Response<'_> = serde_json::from_str(
+			r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"},"id":null}"#,
+		)
+		.unwrap();
+		assert!(matches!(null_id_err, Response::Error { id: 0, .. }));
 	}
 
 	#[test]

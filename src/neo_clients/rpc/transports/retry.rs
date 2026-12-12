@@ -29,8 +29,9 @@ pub trait RetryPolicy<E>: Send + Sync + Debug {
 	fn backoff_hint(&self, error: &E) -> Option<Duration>;
 }
 
-/// [RetryClient] presents as a wrapper around [JsonRpcProvider] that will retry
-/// requests based with an exponential backoff and filtering based on [RetryPolicy].
+/// Retry eligible [JsonRpcProvider] requests with exponential backoff and a [RetryPolicy].
+/// Batches, known transaction and block submissions, wallet mutations and session
+/// changes bypass retries. A lost response can mean the operation already succeeded.
 ///
 /// The `RetryPolicy`, mainly for rate-limiting errors, can be adjusted for specific applications,
 /// endpoints. In addition to the `RetryPolicy` errors due to connectivity issues, like timed out
@@ -244,12 +245,14 @@ impl Drop for EnqueuedRequest<'_> {
 	}
 }
 
-fn retry_backoff(initial: Duration, retry_number: u32) -> Duration {
-	let exponent = retry_number.saturating_sub(1).min(u32::BITS - 1);
-	initial.saturating_mul(1_u32 << exponent).min(MAX_PROVIDER_RETRY_AFTER)
+pub(crate) fn retry_backoff(initial: Duration, retry_number: u32) -> Duration {
+	// Even a one-nanosecond initial delay reaches the cap within 64 doublings.
+	let exponent = retry_number.saturating_sub(1).min(u64::BITS - 1);
+	let nanos = initial.as_nanos().saturating_mul(1_u128 << exponent);
+	Duration::from_nanos(nanos.min(MAX_PROVIDER_RETRY_AFTER.as_nanos()) as u64)
 }
 
-fn with_jitter(backoff: Duration) -> Duration {
+pub(crate) fn with_jitter(backoff: Duration) -> Duration {
 	let jitter_bound = u64::try_from(backoff.as_millis() / 4).unwrap_or(u64::MAX);
 	if jitter_bound == 0 {
 		return backoff;
@@ -286,11 +289,31 @@ where
 {
 	type Error = RetryClientError;
 
+	// Some calls may have completed even when the batch failed. Never replay it.
+	async fn fetch_batch<A, R>(
+		&self,
+		calls: &[(&str, A)],
+	) -> Result<crate::neo_clients::BatchResults<R>, ProviderError>
+	where
+		A: Debug + Serialize + Send + Sync,
+		R: DeserializeOwned + Send,
+	{
+		self.inner.fetch_batch(calls).await
+	}
+
 	async fn fetch<A, R>(&self, method: &str, params: A) -> Result<R, Self::Error>
 	where
 		A: Debug + Serialize + Send + Sync,
 		R: DeserializeOwned + Send,
 	{
+		if crate::neo_clients::must_not_replay(method) {
+			return self
+				.inner
+				.fetch(method, params)
+				.await
+				.map_err(|error| RetryClientError::ProviderError(error.into()));
+		}
+
 		// Helper type that caches the `params` value across several retries
 		// This is necessary because the wrapper provider is supposed to skip he `params` if it's of
 		// size 0, see `crate::transports::common::Request`
@@ -329,12 +352,12 @@ where
 
 			let should_retry = self.policy.should_retry(&err);
 			if should_retry {
-				rate_limit_retry_number += 1;
-				if rate_limit_retry_number > self.rate_limit_retries {
+				if rate_limit_retry_number >= self.rate_limit_retries {
 					trace!("request timed out after {} retries", self.rate_limit_retries);
 					return Err(RetryClientError::TimeoutError);
 				}
 
+				rate_limit_retry_number += 1;
 				let current_queued_requests =
 					u64::from(self.requests_enqueued.load(Ordering::SeqCst));
 
@@ -531,6 +554,8 @@ mod tests {
 		assert_eq!(retry_backoff(initial, 2), Duration::from_secs(1));
 		assert_eq!(retry_backoff(initial, 8), Duration::from_secs(60));
 		assert_eq!(retry_backoff(initial, u32::MAX), Duration::from_secs(60));
+		assert_eq!(retry_backoff(Duration::from_nanos(1), u32::MAX), Duration::from_secs(60));
+		assert_eq!(retry_backoff(Duration::ZERO, u32::MAX), Duration::ZERO);
 	}
 
 	async fn retry_client_for_responses(
@@ -553,14 +578,65 @@ mod tests {
 				stream.write_all(response.as_bytes()).await.unwrap();
 			}
 		});
-		let provider =
-			HttpProvider::new(Url::parse(&format!("http://{address}")).unwrap()).unwrap();
+		let provider = HttpProvider::loopback(Url::parse(&format!("http://{address}")).unwrap());
 		let client = RetryClientBuilder::default()
 			.timeout_retries(1)
 			.rate_limit_retries(0)
 			.initial_backoff(initial_backoff)
 			.build(provider, Box::<HttpRateLimitRetryPolicy>::default());
 		(client, server)
+	}
+
+	#[tokio::test]
+	async fn never_replays_a_truncated_stateful_request() {
+		for method in [
+			"traverseiterator",
+			"terminatesession",
+			"sendrawtransaction",
+			"SendMany",
+			"sendfrom",
+			"sendtoaddress",
+			"submitblock",
+			"submitnotaryrequest",
+			"getnewaddress",
+			"openwallet",
+			"importprivkey",
+			"closewallet",
+			"canceltransaction",
+			"broadcasttransaction",
+		] {
+			let truncated =
+				"HTTP/1.1 200 OK\r\nContent-Length: 128\r\nConnection: close\r\n\r\n{}".to_string();
+			let body = r#"{"jsonrpc":"2.0","id":2,"result":42}"#;
+			let success = format!(
+				"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+				body.len()
+			);
+			let (client, server) = retry_client_for_responses(vec![truncated, success]).await;
+			let result = client.fetch::<_, u64>(method, ["session"]).await;
+			assert!(
+				matches!(result, Err(RetryClientError::ProviderError(_))),
+				"{method}: {result:?}"
+			);
+			assert_eq!(client.fetch::<_, u64>("getblockcount", ()).await.unwrap(), 42);
+			server.await.unwrap();
+		}
+	}
+
+	#[tokio::test]
+	async fn submission_preserves_original_rate_limit_error() {
+		let body = r#"{"jsonrpc":"2.0","id":1,"error":{"code":429,"message":"rate limited"}}"#;
+		let response = format!(
+			"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+			body.len()
+		);
+		let (client, server) = retry_client_for_responses(vec![response]).await;
+		let error = client.fetch::<_, u64>("sendmany", ()).await.unwrap_err();
+		let RetryClientError::ProviderError(ProviderError::JsonRpcError(rpc)) = error else {
+			panic!("{error}")
+		};
+		assert_eq!(rpc.retry_after(), Some(Duration::from_secs(7)));
+		server.await.unwrap();
 	}
 
 	#[tokio::test]

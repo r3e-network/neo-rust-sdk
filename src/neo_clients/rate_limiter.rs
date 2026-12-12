@@ -1,6 +1,8 @@
 #![allow(dead_code)]
+#![allow(deprecated)]
 
 use crate::neo_error::{Neo3Error, NetworkError};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Semaphore};
@@ -13,9 +15,9 @@ pub struct RateLimiter {
 	/// Time window for rate limiting
 	window: Duration,
 	/// Semaphore for concurrent request limiting
-	semaphore: Arc<Semaphore>,
+	semaphore: Semaphore,
 	/// Token bucket for rate limiting
-	bucket: Arc<Mutex<TokenBucket>>,
+	bucket: Mutex<TokenBucket>,
 }
 
 /// Token bucket implementation for rate limiting
@@ -30,26 +32,50 @@ struct TokenBucket {
 	refill_rate: f64,
 }
 
+impl TokenBucket {
+	fn refill(&mut self) {
+		let now = Instant::now();
+		let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+		self.tokens = (self.tokens + elapsed * self.refill_rate).min(self.capacity as f64);
+		self.last_refill = now;
+	}
+
+	fn take(&mut self) -> bool {
+		self.refill();
+		if self.tokens < 1.0 {
+			return false;
+		}
+		self.tokens -= 1.0;
+		true
+	}
+}
+
 impl RateLimiter {
 	/// Create a new rate limiter
 	///
 	/// # Arguments
 	/// * `max_requests` - Maximum requests per window
 	/// * `window` - Time window for rate limiting
-	/// * `max_concurrent` - Maximum concurrent requests
+	/// * `max_concurrent` - Maximum concurrent requests, capped at the semaphore limit.
+	///   Setting either limit to zero rejects requests immediately.
 	pub fn new(max_requests: u32, window: Duration, max_concurrent: usize) -> Self {
-		let refill_rate = max_requests as f64 / window.as_secs_f64();
+		let effective_window = window.max(Duration::from_nanos(1));
+		let refill_rate = max_requests as f64 / effective_window.as_secs_f64();
+		let semaphore = Semaphore::new(max_concurrent.min(Semaphore::MAX_PERMITS));
+		if max_requests == 0 || max_concurrent == 0 {
+			semaphore.close();
+		}
 
 		Self {
 			max_requests,
 			window,
-			semaphore: Arc::new(Semaphore::new(max_concurrent)),
-			bucket: Arc::new(Mutex::new(TokenBucket {
+			semaphore,
+			bucket: Mutex::new(TokenBucket {
 				capacity: max_requests,
 				tokens: max_requests as f64,
 				last_refill: Instant::now(),
 				refill_rate,
-			})),
+			}),
 		}
 	}
 
@@ -57,61 +83,35 @@ impl RateLimiter {
 	///
 	/// This will wait if rate limit is exceeded
 	pub async fn acquire(&self) -> Result<RateLimitPermit<'_>, Neo3Error> {
-		// First acquire semaphore permit for concurrency limiting
-		let _sem_permit = self
-			.semaphore
-			.acquire()
-			.await
-			.map_err(|_| Neo3Error::Network(NetworkError::RateLimitExceeded))?;
-
-		// Then check token bucket for rate limiting
 		loop {
-			let mut bucket = self.bucket.lock().await;
-
-			// Refill tokens based on elapsed time
-			let now = Instant::now();
-			let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-			bucket.tokens =
-				(bucket.tokens + elapsed * bucket.refill_rate).min(bucket.capacity as f64);
-			bucket.last_refill = now;
-
-			// Try to consume a token
-			if bucket.tokens >= 1.0 {
-				bucket.tokens -= 1.0;
-				return Ok(RateLimitPermit { _semaphore: _sem_permit });
-			}
-
-			// Calculate wait time until next token
-			let wait_time = Duration::from_secs_f64(1.0 / bucket.refill_rate);
-			drop(bucket); // Release lock while waiting
-
-			sleep(wait_time).await;
+			// Consume a token only when we can start work. A cancelled waiter
+			// must not spend tokens, or reserve one across a long queue delay.
+			let permit = self
+				.semaphore
+				.acquire()
+				.await
+				.map_err(|_| Neo3Error::Network(NetworkError::RateLimitExceeded))?;
+			let wait = {
+				let mut bucket = self.bucket.lock().await;
+				if bucket.take() {
+					return Ok(RateLimitPermit { _semaphore: permit });
+				}
+				let seconds = (1.0 - bucket.tokens) / bucket.refill_rate;
+				Duration::try_from_secs_f64(seconds.max(0.001)).unwrap_or(Duration::MAX)
+			};
+			drop(permit);
+			sleep(wait).await;
 		}
 	}
 
-	/// Try to acquire a permit without waiting
-	///
-	/// Returns error if rate limit would be exceeded
+	/// Try to acquire a permit without waiting for a token or concurrency slot.
 	pub async fn try_acquire(&self) -> Result<RateLimitPermit<'_>, Neo3Error> {
-		// Try to acquire semaphore permit
-		let _sem_permit = self
+		let permit = self
 			.semaphore
 			.try_acquire()
 			.map_err(|_| Neo3Error::Network(NetworkError::RateLimitExceeded))?;
-
-		// Check token bucket
-		let mut bucket = self.bucket.lock().await;
-
-		// Refill tokens
-		let now = Instant::now();
-		let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-		bucket.tokens = (bucket.tokens + elapsed * bucket.refill_rate).min(bucket.capacity as f64);
-		bucket.last_refill = now;
-
-		// Try to consume a token
-		if bucket.tokens >= 1.0 {
-			bucket.tokens -= 1.0;
-			Ok(RateLimitPermit { _semaphore: _sem_permit })
+		if self.bucket.lock().await.take() {
+			Ok(RateLimitPermit { _semaphore: permit })
 		} else {
 			Err(Neo3Error::Network(NetworkError::RateLimitExceeded))
 		}
@@ -120,13 +120,7 @@ impl RateLimiter {
 	/// Get current available tokens
 	pub async fn available_tokens(&self) -> f64 {
 		let mut bucket = self.bucket.lock().await;
-
-		// Refill tokens
-		let now = Instant::now();
-		let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-		bucket.tokens = (bucket.tokens + elapsed * bucket.refill_rate).min(bucket.capacity as f64);
-		bucket.last_refill = now;
-
+		bucket.refill();
 		bucket.tokens
 	}
 
@@ -297,5 +291,42 @@ mod tests {
 
 		assert_eq!(limiter.max_requests, 50);
 		assert_eq!(limiter.window, Duration::from_secs(2));
+	}
+
+	#[tokio::test]
+	async fn test_rate_limiter_zero_requests_returns_error() {
+		let limiter = RateLimiter::new(0, Duration::from_secs(1), 1);
+		assert!(limiter.acquire().await.is_err());
+		assert!(limiter.try_acquire().await.is_err());
+	}
+
+	#[tokio::test]
+	async fn test_rate_limiter_zero_window_does_not_panic() {
+		let limiter = RateLimiter::new(5, Duration::ZERO, 2);
+		assert!(limiter.try_acquire().await.is_ok());
+	}
+
+	#[tokio::test]
+	async fn cancelled_waiter_does_not_spend_a_token() {
+		let limiter = RateLimiter::new(2, Duration::from_secs(3600), 1);
+		let first = limiter.acquire().await.unwrap();
+		let mut queued = Box::pin(limiter.acquire());
+		assert!(futures_util::poll!(&mut queued).is_pending());
+		drop(queued);
+		drop(first);
+		assert!(limiter.try_acquire().await.is_ok());
+	}
+
+	#[tokio::test]
+	async fn concurrency_limits_handle_extremes() {
+		let disabled = RateLimiter::new(1, Duration::from_secs(1), 0);
+		assert!(matches!(
+			futures_util::poll!(Box::pin(disabled.acquire())),
+			std::task::Poll::Ready(Err(_))
+		));
+		assert!(disabled.try_acquire().await.is_err());
+		let large = RateLimiter::new(1, Duration::MAX, usize::MAX);
+		drop(large.acquire().await.unwrap());
+		assert!(futures_util::poll!(Box::pin(large.acquire())).is_pending());
 	}
 }

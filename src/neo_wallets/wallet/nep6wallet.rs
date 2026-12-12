@@ -2,14 +2,43 @@ use std::collections::HashMap;
 
 use crate::{ScryptParamsDef, neo_wallets::NEP6Account};
 use getset::{CopyGetters, Getters};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+	T: Default + Deserialize<'de>,
+	D: Deserializer<'de>,
+{
+	let opt = Option::deserialize(deserializer)?;
+	Ok(opt.unwrap_or_default())
+}
+
+pub(crate) fn deserialize_extra_map<'de, D>(
+	deserializer: D,
+) -> Result<Option<HashMap<String, String>>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	let opt = Option::<serde_json::Map<String, serde_json::Value>>::deserialize(deserializer)?;
+	Ok(opt.map(|map| {
+		map.into_iter()
+			.map(|(k, v)| {
+				let s = match v {
+					serde_json::Value::String(s) => s,
+					other => other.to_string(),
+				};
+				(k, s)
+			})
+			.collect()
+	}))
+}
 
 /// Represents a NEP-6 wallet.
 #[derive(Serialize, Deserialize, Clone, Getters, CopyGetters)]
 #[getset(get = "pub", set = "pub")]
 pub struct Nep6Wallet {
 	/// The name of the wallet.
-	#[serde(rename = "name")]
+	#[serde(rename = "name", default, deserialize_with = "deserialize_null_default")]
 	pub(crate) name: String,
 	/// The version of the wallet.
 	#[serde(rename = "version")]
@@ -21,7 +50,7 @@ pub struct Nep6Wallet {
 	#[serde(rename = "accounts")]
 	pub(crate) accounts: Vec<NEP6Account>,
 	/// Additional data associated with the wallet.
-	#[serde(rename = "extra")]
+	#[serde(rename = "extra", default, deserialize_with = "deserialize_extra_map")]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub(crate) extra: Option<HashMap<String, String>>,
 }
@@ -128,5 +157,28 @@ mod tests {
 		let parameter2 = &contract2.nep6_parameters[0];
 		assert_eq!(parameter2.param_name, "signature".to_string());
 		assert_eq!(parameter2.param_type, ContractParameterType::Signature);
+	}
+
+	#[test]
+	fn test_nep6_wallet_allows_null_name_and_mixed_extra_values() {
+		let json = serde_json::json!({
+			"name": null,
+			"version": "1.0",
+			"scrypt": ScryptParamsDef::default(),
+			"accounts": [],
+			"extra": {
+				"count": 3,
+				"active": true,
+				"tag": "main",
+				"meta": { "a": 1 }
+			}
+		});
+		let wallet: Nep6Wallet = serde_json::from_value(json).unwrap();
+		assert_eq!(wallet.name(), "");
+		let extra = wallet.extra().as_ref().unwrap();
+		assert_eq!(extra.get("count").map(String::as_str), Some("3"));
+		assert_eq!(extra.get("active").map(String::as_str), Some("true"));
+		assert_eq!(extra.get("tag").map(String::as_str), Some("main"));
+		assert_eq!(extra.get("meta").map(String::as_str), Some("{\"a\":1}"));
 	}
 }

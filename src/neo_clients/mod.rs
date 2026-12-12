@@ -30,7 +30,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Create an HTTP provider connected to a Neo N3 TestNet node
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     
 //!     // Create an RPC client with the provider
 //!     let client = RpcClient::new(provider);
@@ -47,26 +47,19 @@
 //! }
 //! ```
 //!
-//! ### Using WebSocket for real-time updates
+//! ### Query a node over WebSocket
 //!
-//! ```ignore
-//! # #[cfg(feature = "ws")]
-//! use neo3::neo_clients::{Ws, RpcClient, APITrait};
+//! Enable the `ws` feature and pass your node's WebSocket URL.
 //!
+//! ```rust,no_run
 //! # #[cfg(feature = "ws")]
-//! #[tokio::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Connect to a Neo N3 node using WebSocket
-//!     let ws = Ws::connect("wss://testnet1.neo.org:443/ws").await?;
-//!     let client = RpcClient::new(ws);
-//!     
-//!     // Get basic blockchain information over WebSocket
-//!     let block_count = client.get_block_count().await?;
-//!     println!("Current block count: {}", block_count);
-//!     
+//! async fn show_node(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+//!     use neo3::neo_clients::{APITrait, RpcClient, Ws};
+//!
+//!     let client = RpcClient::new(Ws::connect(url).await?);
+//!     let count = client.get_block_count().await?;
 //!     let version = client.get_version().await?;
-//!     println!("Node version: {}", version.user_agent);
-//!     
+//!     println!("{} reports {count} blocks", version.user_agent);
 //!     Ok(())
 //! }
 //! ```
@@ -94,6 +87,7 @@ pub use circuit_breaker::{
 };
 pub use connection_pool::{ConnectionPool, PoolConfig, PoolStats};
 pub use errors::ProviderError;
+pub(crate) use errors::is_retryable_http_error;
 pub use ext::*;
 #[cfg(any(test, feature = "mock"))]
 pub use mock_client::{MockClient, node_version_json};
@@ -121,8 +115,46 @@ mod production_client;
 mod rate_limiter;
 mod rpc;
 mod rx;
+mod token_response;
 /// Crate utilities and type aliases
 mod utils;
+
+// A lost reply cannot distinguish a rejected operation from one that already
+// changed node state. In particular, repeating a wallet send can create a new
+// transaction, and repeating a traversal can skip an entire page.
+fn is_submission_method(method: &str) -> bool {
+	[
+		"sendrawtransaction",
+		"submitblock",
+		"submitnotaryrequest",
+		"broadcasttransaction",
+		"broadcastblock",
+		"canceltransaction",
+		"sendfrom",
+		"sendtoaddress",
+		"sendmany",
+	]
+	.iter()
+	.any(|name| method.eq_ignore_ascii_case(name))
+}
+
+fn must_not_replay(method: &str) -> bool {
+	is_submission_method(method)
+		|| [
+			"traverseiterator",
+			"terminatesession",
+			"subscribe",
+			"unsubscribe",
+			"openwallet",
+			"closewallet",
+			"getnewaddress",
+			"importprivkey",
+			"broadcastaddr",
+			"broadcastgetblocks",
+		]
+		.iter()
+		.any(|name| method.eq_ignore_ascii_case(name))
+}
 
 fn rpc_client_from_parsed_url(url: url::Url) -> RpcClient<Http> {
 	let http_provider = match Http::new(url) {
@@ -148,10 +180,18 @@ fn default_http_provider_client() -> RpcClient<Http> {
 /// # Returns
 /// An [`RpcClient<Http>`] on success, or a [`ProviderError::ParseError`] if the URL is invalid.
 pub fn try_http_provider_from_endpoint(endpoint: &str) -> Result<RpcClient<Http>, ProviderError> {
-	let url = url::Url::parse(endpoint).map_err(|e| {
-		ProviderError::ParseError(format!("Failed to parse endpoint URL '{}': {}", endpoint, e))
-	})?;
+	let url = parse_http_endpoint(endpoint).map_err(ProviderError::ParseError)?;
 	Ok(rpc_client_from_parsed_url(url))
+}
+
+// Shared with NeoBuilder. Never echo the input URL in errors or fallback logs.
+pub(crate) fn parse_http_endpoint(endpoint: &str) -> Result<url::Url, String> {
+	let url =
+		url::Url::parse(endpoint).map_err(|err| format!("Invalid RPC endpoint URL: {err}"))?;
+	if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+		return Err("Invalid RPC endpoint URL, expected an HTTP or HTTPS host".into());
+	}
+	Ok(url)
 }
 
 /// Create an RPC client from the `ENDPOINT` environment variable, falling back to the default seed.
@@ -160,8 +200,19 @@ pub fn try_http_provider_from_endpoint(endpoint: &str) -> Result<RpcClient<Http>
 /// An [`RpcClient<Http>`] built from `ENDPOINT` (or `NeoConstants::SEED_1` if unset), or a
 /// [`ProviderError`] if the URL is invalid.
 pub fn try_http_provider_from_env() -> Result<RpcClient<Http>, ProviderError> {
-	let endpoint = std::env::var("ENDPOINT").unwrap_or_else(|_| NeoConstants::SEED_1.to_string());
-	try_http_provider_from_endpoint(&endpoint)
+	http_provider_from_env_value(std::env::var("ENDPOINT"))
+}
+
+fn http_provider_from_env_value(
+	value: Result<String, std::env::VarError>,
+) -> Result<RpcClient<Http>, ProviderError> {
+	match value {
+		Ok(endpoint) => try_http_provider_from_endpoint(&endpoint),
+		Err(std::env::VarError::NotPresent) => Ok(default_http_provider_client()),
+		Err(std::env::VarError::NotUnicode(_)) => {
+			Err(ProviderError::ParseError("ENDPOINT is not valid Unicode".into()))
+		},
+	}
 }
 
 lazy_static! {
@@ -199,13 +250,13 @@ mod test_provider {
 		NeoConstants::SEED_5,
 	];
 	const TESTNET_ENDPOINTS: &[&str] =
-		&["https://testnet1.neo.coz.io:443", "https://testnet2.neo.coz.io:443"];
+		&[crate::sdk::Network::TestNet.rpc_url(), "https://testnet2.neo.coz.io:443"];
 
-	/// Lazy mainnet [`TestProvider`] that rotates through the public mainnet seeds.
+	/// Lazy mainnet `TestProvider` that rotates through the public mainnet seeds.
 	pub static MAINNET: Lazy<TestProvider> =
 		Lazy::new(|| TestProvider::new(MAINNET_ENDPOINTS, "mainnet"));
 
-	/// Lazy testnet [`TestProvider`] that rotates through the public testnet endpoints.
+	/// Lazy testnet `TestProvider` that rotates through the public testnet endpoints.
 	pub static TESTNET: Lazy<TestProvider> =
 		Lazy::new(|| TestProvider::new(TESTNET_ENDPOINTS, "testnet"));
 
@@ -244,7 +295,6 @@ mod test_provider {
 			try_http_provider_from_endpoint(&url_str).unwrap_or_else(|err| {
 				tracing::warn!(
 					error = %err,
-					endpoint = %url_str,
 					"Failed to create HTTP provider; falling back to default seed URL"
 				);
 				default_http_provider_client()
@@ -258,7 +308,6 @@ mod test_provider {
 			let mut url = url::Url::parse(&url_str).unwrap_or_else(|e| {
 				tracing::warn!(
 					error = %e,
-					endpoint = %url_str,
 					"Failed to parse endpoint URL; falling back to default seed URL"
 				);
 				url::Url::parse(NeoConstants::SEED_1)
@@ -273,10 +322,7 @@ mod test_provider {
 				_ => "ws",
 			};
 			url.set_scheme(scheme).map_err(|_| {
-				ProviderError::ParseError(format!(
-					"Unsupported URL scheme in endpoint: {}",
-					url_str
-				))
+				ProviderError::ParseError("Unsupported WebSocket endpoint scheme".into())
 			})?;
 			if url.path() == "/" {
 				url.set_path("/ws");
@@ -292,11 +338,37 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn http_endpoint_rejects_other_transports_and_omits_input_from_errors() {
+		for value in [
+			"ws://localhost:10332/path",
+			"file:///rpc",
+			"ftp://example.org",
+			"invalid/path?key=example",
+		] {
+			match try_http_provider_from_endpoint(value) {
+				Err(ProviderError::ParseError(msg)) => assert!(!msg.contains(value), "{msg}"),
+				_ => panic!("expected a URL error"),
+			}
+		}
+	}
+
+	#[test]
 	fn test_try_http_provider_from_endpoint_rejects_invalid_url() {
 		assert!(matches!(
 			try_http_provider_from_endpoint("not-a-url"),
-			Err(ProviderError::ParseError(message)) if message.contains("not-a-url")
+			Err(ProviderError::ParseError(message)) if message.contains("Invalid RPC endpoint URL")
 		));
+	}
+
+	#[test]
+	fn http_endpoint_uses_the_default_only_when_unset() {
+		let default = http_provider_from_env_value(Err(std::env::VarError::NotPresent)).unwrap();
+		assert_eq!(default.url().as_str().trim_end_matches('/'), NeoConstants::SEED_1);
+		let bad = std::env::VarError::NotUnicode("private".into());
+		assert!(matches!(http_provider_from_env_value(Err(bad)),
+            Err(ProviderError::ParseError(msg)) if msg.contains("ENDPOINT") && !msg.contains("private")));
+		let custom = "https://localhost:1234/MixedPath?x=AbC";
+		assert_eq!(http_provider_from_env_value(Ok(custom.into())).unwrap().url().as_str(), custom);
 	}
 
 	#[test]

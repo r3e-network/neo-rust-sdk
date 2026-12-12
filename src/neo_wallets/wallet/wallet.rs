@@ -4,20 +4,16 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-#[cfg(not(unix))]
-use std::fs::File;
-#[cfg(unix)]
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
-
 use primitive_types::H160;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 
 use crate::{
-	neo_builder::{Transaction, TransactionBuilder, Witness, WitnessExt},
+	neo_builder::{AccountSigner, Signer, Transaction, TransactionBuilder, Witness, WitnessExt},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient},
 	neo_config::NeoConstants,
-	neo_crypto::{CryptoError, HashableForVec, KeyPair, Secp256r1Signature},
+	neo_crypto::{CryptoError, KeyPair, Secp256r1Signature},
 	neo_protocol::{Account, AccountTrait, UnclaimedGas, UnclaimedGasExt},
 	neo_types::{
 		ScryptParamsDef,
@@ -27,9 +23,26 @@ use crate::{
 			serialize_hash_map_h160_account, serialize_script_hash,
 		},
 	},
-	neo_wallets::{NEP6Account, Nep6Wallet, WalletError, WalletTrait},
+	neo_wallets::{NEP6Account, NEP6Contract, Nep6Wallet, WalletError, WalletTrait},
 };
 use scrypt::Params;
+
+// NEP-6 has account metadata that is not represented by the runtime Account.
+// Keep it by script hash, independently of iteration order and key material.
+#[derive(Clone)]
+struct AccountMetadata {
+	extra: Option<HashMap<String, String>>,
+	contract: Option<NEP6Contract>,
+}
+
+impl std::fmt::Debug for AccountMetadata {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("AccountMetadata")
+			.field("extra_fields", &self.extra.as_ref().map(HashMap::len))
+			.field("has_contract", &self.contract.is_some())
+			.finish()
+	}
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Wallet {
@@ -46,6 +59,8 @@ pub struct Wallet {
 	#[serde(deserialize_with = "deserialize_script_hash")]
 	#[serde(serialize_with = "serialize_script_hash")]
 	pub(crate) default_account: H160,
+	#[serde(skip)]
+	account_metadata: HashMap<H160, AccountMetadata>,
 	/// Additional wallet metadata stored as key-value pairs
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub extra: Option<HashMap<String, String>>,
@@ -59,6 +74,7 @@ impl Default for Wallet {
 			scrypt_params: ScryptParamsDef::default(),
 			accounts: HashMap::new(),
 			default_account: H160::default(),
+			account_metadata: HashMap::new(),
 			extra: None,
 		}
 	}
@@ -80,7 +96,7 @@ impl WalletTrait for Wallet {
 	}
 
 	fn accounts(&self) -> Vec<Self::Account> {
-		self.accounts.values().cloned().collect::<Vec<Self::Account>>()
+		self.get_accounts().into_iter().cloned().collect()
 	}
 
 	fn default_account(&self) -> Option<&Account> {
@@ -104,22 +120,20 @@ impl WalletTrait for Wallet {
 		self.sync_default_account_flags();
 	}
 
-	fn add_account(&mut self, account: Self::Account) {
-		// let weak_self = Arc::new(&self);
-		// account.set_wallet(Some(Arc::downgrade(weak_self)));
-		let script_hash = account.get_script_hash();
-		let was_empty = self.accounts.is_empty();
-
-		self.accounts.insert(script_hash, account);
-		if was_empty {
-			self.default_account = script_hash;
+	fn add_account(&mut self, mut account: Self::Account) {
+		let hash = account.get_script_hash();
+		if self.accounts.is_empty() {
+			self.default_account = hash;
 		}
-		self.sync_default_account_flags();
+		// Insertion never changes the default of a nonempty wallet.
+		account.is_default = hash == self.default_account;
+		self.accounts.insert(hash, account);
 	}
 
 	fn remove_account(&mut self, hash: &H160) -> Option<Self::Account> {
 		let removed = self.accounts.remove(hash);
 		if removed.is_some() {
+			self.account_metadata.remove(hash);
 			if self.default_account == *hash {
 				self.promote_default_account();
 			} else {
@@ -210,6 +224,7 @@ impl Wallet {
 			scrypt_params: ScryptParamsDef::default(),
 			accounts,
 			default_account: default_account_hash,
+			account_metadata: HashMap::new(),
 			extra: None,
 		})
 	}
@@ -217,51 +232,79 @@ impl Wallet {
 	/// Converts the wallet to a NEP6Wallet format.
 	pub fn to_nep6(&self) -> Result<Nep6Wallet, WalletError> {
 		let accounts = self
-			.accounts
-			.values()
-			.map(NEP6Account::from_account)
-			.collect::<Result<Vec<NEP6Account>, _>>()?;
+			.get_accounts()
+			.into_iter()
+			.map(|account| {
+				let mut entry = NEP6Account::from_account(account)?;
+				let hash = account.get_script_hash();
+				if let Some(metadata) = self.account_metadata.get(&hash) {
+					entry.extra = metadata.extra.clone();
+					// Retain custom parameters and deployment flags only while the
+					// account is still using the original verification script.
+					if let Some(contract) = &metadata.contract {
+						use crate::neo_types::Base64Encode;
+						let script =
+							account.verification_script.as_ref().map(|s| s.script().to_base64());
+						if contract.script == script {
+							entry.contract = Some(contract.clone());
+						}
+					}
+				}
+				Ok(entry)
+			})
+			.collect::<Result<Vec<NEP6Account>, WalletError>>()?;
 
 		Ok(Nep6Wallet {
 			name: self.name.clone(),
 			version: self.version.clone(),
 			scrypt: self.scrypt_params.clone(),
 			accounts,
-			extra: None,
+			extra: self.extra.clone(),
 		})
 	}
 
 	/// Creates a wallet from a NEP6Wallet format.
 	pub fn from_nep6(nep6: Nep6Wallet) -> Result<Self, WalletError> {
-		let accounts = nep6
-			.accounts()
-			.iter()
-			.map(NEP6Account::to_account)
-			.collect::<Result<Vec<_>, _>>()?;
-
-		if accounts.is_empty() {
-			tracing::warn!("No accounts found in NEP6 wallet");
+		if nep6.accounts.is_empty() {
 			return Err(WalletError::NoAccounts);
 		}
-
-		let default_account =
-			if let Some(account) = accounts.iter().find(|account| account.is_default) {
-				account.get_script_hash()
-			} else {
-				tracing::warn!("No default account found, using first account");
-				accounts[0].get_script_hash()
-			};
-
+		let mut default_index =
+			nep6.accounts.iter().enumerate().filter(|(_, entry)| entry.is_default);
+		let explicit = default_index.next().map(|(idx, _)| idx);
+		if default_index.next().is_some() {
+			return Err(WalletError::AccountState(
+				"Multiple default accounts in NEP-6 wallet".into(),
+			));
+		}
+		let mut by_hash = HashMap::with_capacity(nep6.accounts.len());
+		let mut account_metadata = HashMap::new();
+		let mut default_account = H160::zero();
+		for (idx, mut entry) in nep6.accounts.into_iter().enumerate() {
+			let account = entry.to_account()?;
+			let hash = account.get_script_hash();
+			if idx == explicit.unwrap_or(0) {
+				default_account = hash;
+			}
+			if by_hash.insert(hash, account).is_some() {
+				return Err(WalletError::AccountState(format!(
+					"Duplicate account {hash:#x} in NEP-6 wallet"
+				)));
+			}
+			if entry.extra.is_some() || entry.contract.is_some() {
+				account_metadata.insert(
+					hash,
+					AccountMetadata { extra: entry.extra.take(), contract: entry.contract.take() },
+				);
+			}
+		}
 		let mut wallet = Self {
-			name: nep6.name().clone(),
-			version: nep6.version().clone(),
-			scrypt_params: nep6.scrypt().clone(),
-			accounts: accounts
-				.into_iter()
-				.map(|account| (account.get_script_hash(), account))
-				.collect(),
+			name: nep6.name,
+			version: nep6.version,
+			scrypt_params: nep6.scrypt,
+			accounts: by_hash,
 			default_account,
-			extra: nep6.extra.clone(),
+			account_metadata,
+			extra: nep6.extra,
 		};
 		wallet.sync_default_account_flags();
 		Ok(wallet)
@@ -286,19 +329,11 @@ impl Wallet {
 		Ok(wallet)
 	}
 
-	/// Adds the given accounts to this wallet, if it doesn't contain an account with the same script hash (address).
-	///
-	/// # Parameters
-	///
-	/// * `accounts` - The accounts to add
-	///
-	/// # Returns
-	///
-	/// Returns the mutable wallet reference if the accounts were successfully added, or a `WalletError` if an account is already contained in another wallet.
+	/// Build a wallet in one pass, using the first account as the default.
 	///
 	/// # Errors
 	///
-	/// Returns a `WalletError::IllegalArgument` error if an account is already contained in another wallet.
+	/// Returns an error for empty input or duplicate script hashes.
 	///
 	/// # Example
 	///
@@ -312,17 +347,16 @@ impl Wallet {
 	/// let mut wallet = wallets::Wallet::from_accounts(vec![account1, account2]).unwrap();
 	/// ```
 	pub fn from_accounts(accounts: Vec<Account>) -> Result<Wallet, WalletError> {
-		let mut wallet: Wallet = Wallet::default();
-		for account in &accounts {
-			wallet.add_account(account.clone());
-			// account.wallet = Some(self);
+		let default_account = accounts.first().ok_or(WalletError::NoAccounts)?.get_script_hash();
+		let mut by_hash = HashMap::with_capacity(accounts.len());
+		for mut account in accounts {
+			let hash = account.get_script_hash();
+			account.is_default = hash == default_account;
+			if by_hash.insert(hash, account).is_some() {
+				return Err(WalletError::AccountState(format!("Duplicate account {hash:#x}")));
+			}
 		}
-		if let Some(first_account) = accounts.first() {
-			wallet.set_default_account(first_account.get_script_hash());
-		} else {
-			return Err(WalletError::NoAccounts);
-		}
-		Ok(wallet)
+		Ok(Self { default_account, accounts: by_hash, ..Self::default() })
 	}
 
 	/// Saves the wallet to a file at the given path in NEP-6 format.
@@ -339,32 +373,58 @@ impl Wallet {
 	///
 	/// Returns a [`WalletError`] if serialization or file writing fails.
 	pub fn save_to_file(&self, path: PathBuf) -> Result<(), WalletError> {
-		// Convert wallet to NEP6
+		self.write_nep6(&path, false)
+	}
+
+	pub(super) fn write_nep6(&self, path: &Path, pretty: bool) -> Result<(), WalletError> {
+		if self.accounts.is_empty() {
+			return Err(WalletError::NoAccounts);
+		}
 		let nep6 = self.to_nep6()?;
-
-		// Encode as JSON
-		let json = serde_json::to_string(&nep6).map_err(|e| {
-			WalletError::AccountState(format!("Failed to serialize wallet to JSON: {e}"))
-		})?;
-
-		// Write to file at path. NEP-6 wallets hold encrypted key material, so
-		// the file is created owner-only (0600) on Unix instead of the default
-		// world-readable mode.
-		#[cfg(unix)]
-		let mut file = OpenOptions::new()
-			.write(true)
-			.create(true)
-			.truncate(true)
-			.mode(0o600)
-			.open(&path)
-			.map_err(|e| WalletError::FileError(format!("Failed to create wallet file: {e}")))?;
-		#[cfg(not(unix))]
-		let mut file = File::create(&path)
-			.map_err(|e| WalletError::FileError(format!("Failed to create wallet file: {e}")))?;
-
-		file.write_all(json.as_bytes())
-			.map_err(|e| WalletError::FileError(format!("Failed to write wallet file: {e}")))?;
-
+		let save_error = |err: std::io::Error| {
+			WalletError::FileError(format!("Failed to save wallet '{}': {err}", path.display()))
+		};
+		// Keep an existing symlink intact. Stage the new document in the same
+		// directory, so a serialization or write failure leaves the old file usable.
+		let target = if path.is_symlink() {
+			std::fs::canonicalize(path).map_err(save_error)?
+		} else {
+			path.to_path_buf()
+		};
+		match std::fs::metadata(&target) {
+			Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
+				return Err(WalletError::FileError(format!(
+					"Cannot replace wallet '{}'",
+					path.display()
+				)));
+			},
+			Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(save_error(err)),
+			_ => {},
+		}
+		let dir = target
+			.parent()
+			.filter(|path| !path.as_os_str().is_empty())
+			.unwrap_or(Path::new("."));
+		// NamedTempFile creates an owner-only file on Unix.
+		let mut temp = NamedTempFile::new_in(dir).map_err(save_error)?;
+		{
+			let mut writer = std::io::BufWriter::new(temp.as_file_mut());
+			if pretty {
+				serde_json::to_writer_pretty(&mut writer, &nep6)
+			} else {
+				serde_json::to_writer(&mut writer, &nep6)
+			}
+			.map_err(|err| {
+				if err.is_io() {
+					WalletError::FileError(format!("Failed to write wallet: {err}"))
+				} else {
+					WalletError::AccountState(format!("Failed to serialize wallet to JSON: {err}"))
+				}
+			})?;
+			writer.flush().map_err(save_error)?;
+		}
+		temp.as_file().sync_all().map_err(save_error)?;
+		temp.persist(&target).map_err(|err| save_error(err.error))?;
 		Ok(())
 	}
 
@@ -579,6 +639,11 @@ impl Wallet {
 			.map(|(hash, account)| (*hash, account.clone()))
 			.collect();
 
+		if accounts_to_encrypt.is_empty() {
+			return Ok(());
+		}
+		let batch_size = batch_size.max(1);
+
 		// Process in parallel batches and collect results
 		let results: Arc<Mutex<Vec<(H160, Result<Account, String>)>>> =
 			Arc::new(Mutex::new(Vec::new()));
@@ -663,16 +728,19 @@ impl Wallet {
 		Self::open_wallet(path, password)
 	}
 
-	/// Returns all accounts in the wallet
+	/// Returns the default account first, followed by the other accounts in script hash order.
 	pub fn get_accounts(&self) -> Vec<&Account> {
-		self.accounts.values().collect()
+		let mut accounts: Vec<_> = self.accounts.iter().collect();
+		accounts.sort_unstable_by_key(|(hash, _)| (**hash != self.default_account, **hash));
+		accounts.into_iter().map(|(_, account)| account).collect()
 	}
 
 	/// Creates a new account in the wallet
 	pub fn create_account(&mut self) -> Result<&Account, WalletError> {
 		let account = Account::create()?;
-		self.add_account(account.clone());
-		self.get_account(&account.get_script_hash()).ok_or_else(|| {
+		let hash = account.get_script_hash();
+		self.add_account(account);
+		self.get_account(&hash).ok_or_else(|| {
 			WalletError::AccountState("Account was added but could not be retrieved".to_string())
 		})
 	}
@@ -684,8 +752,9 @@ impl Wallet {
 
 		let account =
 			Account::from_key_pair(key_pair, None, None).map_err(WalletError::ProviderError)?;
-		self.add_account(account.clone());
-		self.get_account(&account.get_script_hash()).ok_or_else(|| {
+		let hash = account.get_script_hash();
+		self.add_account(account);
+		self.get_account(&hash).ok_or_else(|| {
 			WalletError::AccountState("Account was added but could not be retrieved".to_string())
 		})
 	}
@@ -707,21 +776,14 @@ impl Wallet {
 
 		// Try to decrypt any account with the provided password
 		for account in self.accounts.values() {
-			// Skip accounts that don't have an encrypted private key
-			if account.encrypted_private_key().is_none() {
+			let Some(encrypted_key) = account.encrypted_private_key() else {
 				continue;
-			}
+			};
 
-			// Skip accounts that already have a key pair (already decrypted)
-			if account.key_pair().is_some() {
-				continue;
-			}
-
-			// Try to decrypt the account's private key
-			let mut account_clone = account.clone();
-			match account_clone.decrypt_private_key_with_params(password, &params) {
-				Ok(_) => return true, // Password decrypted successfully
-				Err(_) => continue,   // Try the next account
+			if crate::neo_protocol::NEP2::decrypt_with_params(password, encrypted_key, params)
+				.is_ok()
+			{
+				return true;
 			}
 		}
 
@@ -943,122 +1005,114 @@ impl Wallet {
 		&self,
 		message: S,
 	) -> Result<Secp256r1Signature, WalletError> {
-		let message = message.as_ref();
-		let binding = message.sha256();
-		let message_hash = binding.as_slice();
 		let signature = self
-			.default_account()
-			.ok_or(WalletError::NoDefaultAccount)?
-			.key_pair()
-			.clone()
-			.ok_or(WalletError::NoKeyPair)?
-			.sign(message_hash)
-			.map_err(|_e| WalletError::NoKeyPair)?;
+			.default_signing_key()?
+			.sign(message.as_ref())
+			.map_err(|err| WalletError::SigningError(err.to_string()))?;
 		Secp256r1Signature::from_bytes(&signature)
-			.map_err(|_| WalletError::NoKeyPair)
+			.map_err(|err| WalletError::SigningError(err.to_string()))
 	}
 
-	/// Generates a witness for a transaction using the default account's key pair.
-	///
-	/// This method is used to attach a signature to a transaction, proving that the
-	/// transaction was authorized by the owner of the default account. It's an essential
-	/// step in transaction validation for blockchain systems.
-	///
-	/// # Parameters
-	///
-	/// - `tx`: A reference to the transaction that needs a witness.
-	///
-	/// # Returns
-	///
-	/// A `Result` that, on success, contains the `Witness` for the given transaction.
-	/// On failure, it returns a `WalletError`, which could be due to issues like a missing
-	/// key pair.
-	///
-	/// # Example
-	///
-	/// ```no_run
-	/// # use neo3::prelude::*;
-	///  async fn example() -> Result<(), Box<dyn std::error::Error>> {
-	/// # let wallet = wallets::Wallet::new();
-	/// # let provider = providers::HttpProvider::new("http://localhost:10332")?;
-	/// # let client = providers::RpcClient::new(provider);
-	/// # let mut tx_builder = builder::TransactionBuilder::with_client(&client);
-	/// # let tx = tx_builder.get_unsigned_tx().await?;
-	/// let witness = wallet.get_witness(&tx).await?;
-	/// println!("Witness: {:?}", witness);
-	/// # Ok(())
-	/// # }
-	/// ```
+	fn check_witness_signer(signer: Option<&Signer>, hash: &H160) -> Result<(), WalletError> {
+		let signer = signer.filter(|s| s.get_signer_hash() == hash).ok_or_else(|| {
+			WalletError::AccountState(
+				"The selected account does not match the requested transaction signer".into(),
+			)
+		})?;
+		match signer {
+			Signer::ContractSigner(_) => {
+				Err(WalletError::AccountState("A contract signer needs a contract witness".into()))
+			},
+			Signer::AccountSigner(account) => Self::check_signing_account(account.account()),
+			Signer::TransactionSigner(_) => Ok(()),
+		}
+	}
+
+	/// Create a separate witness for the wallet's default account. The
+	/// account must appear among the transaction signers. Witnesses can be
+	/// collected in parallel, then appended in signer order. To check the
+	/// next position when appending, use [Self::add_transaction_witness].
 	pub async fn get_witness<'a, P: JsonRpcProvider + 'static>(
 		&self,
 		tx: &Transaction<'a, P>,
 	) -> Result<Witness, WalletError> {
-		let tx_with_chain = tx;
-		if tx_with_chain.network().is_none() {
-			// in the case we don't have a network, let's use the signer network magic instead
-			// tx_with_chain.set_network(Some(self.network()));
-		}
-
-		let account = self.default_account().ok_or(WalletError::NoDefaultAccount)?;
-		let key_pair = account.key_pair.clone().ok_or(WalletError::NoKeyPair)?;
-		Witness::create(tx.get_hash_data().await?, &key_pair).map_err(|_e| WalletError::NoKeyPair)
+		let key = self.default_signing_key()?;
+		Self::check_witness_signer(
+			tx.signers.iter().find(|s| s.get_signer_hash() == &self.default_account),
+			&self.default_account,
+		)?;
+		let data = tx.checked_signing_data(self.expected_network_magic()?).await?;
+		Witness::create(data, key).map_err(|err| WalletError::SigningError(err.to_string()))
 	}
 
-	/// Signs a transaction using the specified account.
+	/// Append one single-signature witness for the next signer of an
+	/// existing transaction. The transaction must have an RPC client to
+	/// supply the network magic. Fees, expiry and nonce stay unchanged.
+	/// A failed check leaves the transaction and the wallet unchanged.
+	pub async fn add_transaction_witness<P: JsonRpcProvider + 'static>(
+		&self,
+		tx: &mut Transaction<'_, P>,
+		hash: &H160,
+		password: &str,
+	) -> Result<(), WalletError> {
+		let next = tx.signers.get(tx.witnesses.len()).ok_or_else(|| {
+			WalletError::AccountState("No remaining signer for this witness".into())
+		})?;
+		Self::check_witness_signer(Some(next), hash)?;
+		let account = self.account_for_signing(hash, password)?;
+		let key = account.key_pair().as_ref().ok_or(WalletError::NoKeyPair)?;
+		let data = tx.checked_signing_data(self.expected_network_magic()?).await?;
+		let witness = Witness::create(data, key)?;
+		tx.append_signing_witness(witness)?;
+		Ok(())
+	}
+
+	/// Price the transaction and sign for its first signer only.
 	///
-	/// # Arguments
-	///
-	/// * `tx_builder` - The transaction builder containing the transaction to sign
-	/// * `account_address` - The address of the account to use for signing
-	/// * `password` - The password to decrypt the account's private key if needed
-	///
-	/// # Returns
-	///
-	/// A `Result` containing the signed transaction or a `WalletError`
+	/// The requested address must match the first signer. Further signers
+	/// need their own witnesses in order before broadcast. Use
+	/// [Self::add_transaction_witness] for subsequent single-signature
+	/// accounts. The wallet's decrypted account is never stored in the result.
 	pub async fn sign_transaction<'a, P>(
 		&self,
-		tx_builder: TransactionBuilder<'a, P>,
+		mut tx_builder: TransactionBuilder<'a, P>,
 		account_address: &str,
 		password: &str,
 	) -> Result<Transaction<'a, P>, WalletError>
 	where
 		P: JsonRpcProvider + 'static,
 	{
-		// Get the account from the wallet
-		let script_hash = H160::from_address(account_address)
+		let hash = H160::from_address(account_address)
 			.map_err(|e| WalletError::AccountState(format!("Invalid address: {e}")))?;
+		tx_builder.validate()?;
+		Self::check_witness_signer(tx_builder.signers().first(), &hash)?;
+		let account = self.account_for_signing(&hash, password)?;
+		let key = account.key_pair().as_ref().ok_or(WalletError::NoKeyPair)?;
 
-		let account = self.get_account(&script_hash).ok_or_else(|| {
-			WalletError::AccountState(format!("Account not found: {account_address}"))
-		})?;
+		// Price the actual verification script, even for a signer originally
+		// specified by hash alone. Preserve its scopes and witness rules.
+		let signer = tx_builder
+			.signers
+			.first_mut()
+			.ok_or(crate::neo_builder::TransactionError::NoSigners)?;
+		let public_account =
+			Account::from_public_key(&crate::neo_crypto::KeyPairExt::public_key_ref(key))?;
+		if let Signer::AccountSigner(first) = signer {
+			first.account = public_account;
+		} else {
+			let mut first = AccountSigner::from_canonical(signer.to_canonical());
+			first.account = public_account;
+			*signer = Signer::AccountSigner(first);
+		}
 
-		// Ensure the account has a key pair or can be decrypted
-		let key_pair = match account.key_pair() {
-			Some(kp) => kp.clone(),
-			None => {
-				// Try to decrypt the account with the provided password
-				let mut account_clone = account.clone();
-				account_clone.decrypt_private_key(password).map_err(|e| {
-					WalletError::DecryptionError(format!("Failed to decrypt account: {e}"))
-				})?;
-
-				match account_clone.key_pair() {
-					Some(kp) => kp.clone(),
-					None => return Err(WalletError::NoKeyPair),
-				}
-			},
-		};
-
-		// Build the transaction
+		// Learn the network's validity limit before pricing a new transaction.
+		let client = tx_builder
+			.client
+			.ok_or_else(|| WalletError::AccountState("Missing RPC client".into()))?;
+		let magic = self.signing_network(client).await?;
 		let mut tx = tx_builder.get_unsigned_tx().await?;
-
-		// Create a witness for the transaction
-		let witness = Witness::create(tx.get_hash_data().await?, &key_pair)
-			.map_err(|e| WalletError::SigningError(format!("Failed to create witness: {e}")))?;
-
-		// Add the witness to the transaction
-		tx.add_witness(witness);
-
+		let witness = Witness::create(tx.get_hash_data_for_network(magic)?, key)?;
+		tx.append_signing_witness(witness)?;
 		Ok(tx)
 	}
 
@@ -1108,6 +1162,17 @@ impl Wallet {
 		Ok(wallet)
 	}
 
+	/// Read NEP-6 accounts and public metadata without verifying a password or
+	/// decrypting any keys. Use [`Self::open_wallet`] for password verification.
+	pub fn load_from_file(path: &Path) -> Result<Self, WalletError> {
+		let data = std::fs::read(path)
+			.map_err(|err| WalletError::FileError(format!("Failed to read wallet file: {err}")))?;
+		let wallet = serde_json::from_slice(&data).map_err(|err| {
+			WalletError::DeserializationError(format!("Failed to parse wallet JSON: {err}"))
+		})?;
+		Self::from_nep6(wallet)
+	}
+
 	/// Opens an existing wallet from the specified path with the given password.
 	///
 	/// # Arguments
@@ -1119,17 +1184,7 @@ impl Wallet {
 	///
 	/// A `Result` containing the opened wallet or a `WalletError`
 	pub fn open_wallet(path: &Path, password: &str) -> Result<Self, WalletError> {
-		// Read the wallet file
-		let wallet_json = std::fs::read_to_string(path)
-			.map_err(|e| WalletError::FileError(format!("Failed to read wallet file: {e}")))?;
-
-		// Parse the wallet JSON
-		let nep6_wallet: Nep6Wallet = serde_json::from_str(&wallet_json).map_err(|e| {
-			WalletError::DeserializationError(format!("Failed to parse wallet JSON: {e}"))
-		})?;
-
-		// Convert to Wallet
-		let wallet = Wallet::from_nep6(nep6_wallet)?;
+		let wallet = Self::load_from_file(path)?;
 
 		// Verify the password by checking if we can decrypt any account
 		let can_decrypt = wallet.verify_password(password);
@@ -1141,6 +1196,57 @@ impl Wallet {
 		}
 
 		Ok(wallet)
+	}
+
+	fn check_signing_account(account: &Account) -> Result<(), WalletError> {
+		if account.is_locked {
+			return Err(WalletError::AccountState("Account is locked".into()));
+		}
+		if account.is_multi_sig() {
+			return Err(WalletError::AccountState(
+				"A multisignature account requires multiple signers".into(),
+			));
+		}
+		Ok(())
+	}
+
+	fn signing_key<'a>(account: &'a Account, hash: &H160) -> Result<&'a KeyPair, WalletError> {
+		let key = account.key_pair().as_ref().ok_or(WalletError::NoKeyPair)?;
+		if crate::neo_crypto::KeyPairExt::get_script_hash(key) != *hash {
+			return Err(WalletError::AccountState(
+				"Signing account does not match the requested address".into(),
+			));
+		}
+		Ok(key)
+	}
+
+	fn default_signing_key(&self) -> Result<&KeyPair, WalletError> {
+		let account = self.default_account().ok_or(WalletError::NoDefaultAccount)?;
+		Self::check_signing_account(account)?;
+		Self::signing_key(account, &self.default_account)
+	}
+
+	/// Return a signing copy using this wallet's NEP-6 parameters.
+	/// The stored account remains unchanged. The requested account must be
+	/// unlocked for signing and its address must match the resulting key.
+	pub fn account_for_signing(&self, hash: &H160, password: &str) -> Result<Account, WalletError> {
+		let mut account = self
+			.get_account(hash)
+			.cloned()
+			.ok_or_else(|| WalletError::AccountState(format!("Account not found: {hash:#x}")))?;
+		Self::check_signing_account(&account)?;
+		if account.key_pair().is_none() {
+			if account.encrypted_private_key().is_none() {
+				return Err(WalletError::NoKeyPair);
+			}
+			account
+				.decrypt_private_key_with_params(password, &self.effective_scrypt_params())
+				.map_err(|err| {
+					WalletError::DecryptionError(format!("Failed to decrypt account: {err}"))
+				})?;
+		}
+		Self::signing_key(&account, hash)?;
+		Ok(account)
 	}
 
 	/// Returns all accounts in the wallet.
@@ -1174,7 +1280,8 @@ impl Wallet {
 	#[deprecated(since = "1.0.8", note = "Use `import_private_key` instead")]
 	pub fn import_from_wif(&mut self, private_key: &str) -> Result<&Account, WalletError> {
 		// Create a key pair from the private key
-		let key_pair = KeyPair::from_wif(private_key).map_err(|e| WalletError::CryptoError(CryptoError::InvalidFormat(e.to_string())))?;
+		let key_pair = KeyPair::from_wif(private_key)
+			.map_err(|e| WalletError::CryptoError(CryptoError::InvalidFormat(e.to_string())))?;
 
 		// Create an account from the key pair
 		let account = Account::from_key_pair(key_pair, None, None)
@@ -1224,47 +1331,42 @@ impl Wallet {
 		Ok(total_unclaimed)
 	}
 
-	/// Retrieves the network ID associated with the wallet.
-	///
-	/// This network ID is used for network-specific operations, such as signing
-	/// transactions with EIP-155 to prevent replay attacks across chains.
-	///
-	/// # Returns
-	///
-	/// The network ID as a `u32`.
-	#[allow(dead_code)]
-	fn network(&self) -> u32 {
-		// Default to MainNet if not specified
-		self.extra
-			.as_ref()
-			.and_then(|extra| {
-				extra
-					.get("network")
-					.map(|n| n.parse::<u32>().unwrap_or(NeoConstants::MAGIC_NUMBER_MAINNET))
-			})
-			.unwrap_or(NeoConstants::MAGIC_NUMBER_MAINNET)
+	/// Resolve the signing network and check it against this wallet's
+	/// declared network before using an account outside the wallet.
+	/// With a wallet constraint the node must also report the same magic.
+	pub async fn signing_network<P: JsonRpcProvider>(
+		&self,
+		client: &RpcClient<P>,
+	) -> Result<u32, WalletError> {
+		Ok(client.signing_network(self.expected_network_magic()?).await?)
 	}
 
-	//// Sets the network magic (ID) for the wallet.
+	/// Read the optional decimal N3 magic stored in NEP-6 `extra.network`.
+	/// Wallets without this field follow the connected client.
+	pub fn expected_network_magic(&self) -> Result<Option<u32>, WalletError> {
+		self.extra
+			.as_ref()
+			.and_then(|extra| extra.get("network"))
+			.map(|value| {
+				value.parse().map_err(|_| {
+					WalletError::AccountState(
+						"Invalid wallet network. Expected a decimal N3 magic in extra.network"
+							.into(),
+					)
+				})
+			})
+			.transpose()
+	}
+
+	/// Require this N3 network magic when signing through the wallet.
+	/// The setting is preserved in NEP-6 `extra.network`. A standalone
+	/// account exported from the wallet does not carry the setting.
 	///
-	/// This method configures the wallet to operate within a specific blockchain
-	/// network by setting the network magic (ID), which is essential for correctly
-	/// signing transactions.
-	///
-	/// # Parameters
-	///
-	/// - `network`: The network ID to set for the wallet.
-	///
-	/// # Returns
-	///
-	/// The modified `Wallet` instance with the new network ID set.
-	///
-	/// # Example
-	///
-	/// ```no_run
-	/// # use neo3::prelude::*;
-	/// let mut wallet = wallets::Wallet::new();
-	/// wallet = wallet.with_network(0x334F454E); // MainNet magic number
+	/// ```
+	/// use neo3::neo_wallets::Wallet;
+	/// let wallet = Wallet::try_new()?.with_network(42);
+	/// assert_eq!(wallet.expected_network_magic()?, Some(42));
+	/// # Ok::<(), Box<dyn std::error::Error>>(())
 	/// ```
 	#[must_use]
 	pub fn with_network(mut self, network: u32) -> Self {
@@ -1410,6 +1512,25 @@ mod tests {
 			.expect("Should be able to create wallet from accounts in test");
 
 		assert_eq!(wallet.default_account, account.get_script_hash());
+	}
+
+	#[test]
+	fn bulk_creation_rejects_duplicates_and_normalizes_default_flags() {
+		let first = Account::from_script_hash(&H160::repeat_byte(3)).unwrap();
+		let mut second = Account::from_script_hash(&H160::repeat_byte(2)).unwrap();
+		second.is_default = true;
+		assert!(matches!(Wallet::from_accounts(vec![]), Err(WalletError::NoAccounts)));
+		assert!(matches!(
+			Wallet::from_accounts(vec![first.clone(), first.clone()]),
+			Err(WalletError::AccountState(_))
+		));
+		let mut wallet = Wallet::from_accounts(vec![first.clone(), second.clone()]).unwrap();
+		assert!(wallet.default_account().unwrap().is_default);
+		assert!(!wallet.get_account(&second.get_script_hash()).unwrap().is_default);
+		wallet.add_account(second);
+		wallet.add_account(first.clone());
+		assert_eq!(wallet.default_account().unwrap().get_script_hash(), first.get_script_hash());
+		assert_eq!(wallet.get_accounts().iter().filter(|a| a.is_default).count(), 1);
 	}
 
 	#[test]
@@ -1574,6 +1695,210 @@ mod tests {
 		assert!(!path.exists());
 	}
 
+	#[tokio::test]
+	async fn wallet_witness_rejects_the_wrong_signer_before_rpc() {
+		use crate::{
+			neo_builder::{AccountSigner, Transaction, TransactionBuilder},
+			neo_clients::{MockProvider, RpcClient},
+		};
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let wallet = Wallet::try_new().unwrap();
+		let owner = wallet.default_account().unwrap();
+		let other = Account::create().unwrap();
+		let first = AccountSigner::called_by_entry(&other).unwrap();
+		let builder = TransactionBuilder::with_client(&client)
+			.set_script(Some(vec![0x40]))
+			.set_signers(vec![first.clone().into(), AccountSigner::none(owner).unwrap().into()])
+			.unwrap();
+		let result = wallet.sign_transaction(builder, &owner.get_address(), "").await;
+		let calls = provider.take_requests();
+		assert!(calls.is_empty(), "{calls:?}");
+		assert!(matches!(result, Err(WalletError::AccountState(_))));
+		let mut tx = Transaction::new();
+		tx.network = Some(&client);
+		tx.script = vec![0x40];
+		tx.valid_until_block = 100;
+		tx.signers = vec![first.into()];
+		assert!(matches!(wallet.get_witness(&tx).await, Err(WalletError::AccountState(_))));
+		assert!(provider.take_requests().is_empty());
+	}
+
+	#[tokio::test]
+	async fn wallet_witnesses_follow_the_signed_payload_and_leave_accounts_encrypted() {
+		use crate::{
+			neo_builder::{
+				AccountSigner, InvocationScript, Signer, TransactionBuilder, TransactionSigner,
+				WitnessScope,
+			},
+			neo_clients::{MockProvider, RpcClient, node_version_json},
+			neo_crypto::Secp256r1PublicKeyExt,
+			neo_types::ScriptHashExtension,
+		};
+		use serde_json::json;
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone()).with_expected_network_magic(42);
+		let mut version = node_version_json();
+		version["protocol"]["network"] = json!(42);
+		version["protocol"]["maxvaliduntilblockincrement"] = json!(12);
+		provider.push_result("getversion", version);
+		provider.push_result("getblockcount", json!(100));
+		provider.push_result("invokescript", json!({"state":"HALT","gasconsumed":"1","stack":[]}));
+		provider.push_result("calculatenetworkfee", json!({"networkfee":9}));
+		let mut payer = Wallet::try_new().unwrap();
+		let sender = Wallet::try_new().unwrap();
+		let first = payer.default_account().unwrap().clone();
+		let second = sender.default_account().unwrap().clone();
+		let a = first.get_script_hash();
+		let b = second.get_script_hash();
+		apply_fast_scrypt(&mut payer);
+		payer.encrypt_accounts("fixture").unwrap();
+		let detached =
+			Signer::TransactionSigner(TransactionSigner::new(a, WitnessScope::NONE).unwrap());
+		let owner =
+			Account::from_verification_script(second.verification_script().as_ref().unwrap())
+				.unwrap();
+		let builder = TransactionBuilder::with_client(&client)
+			.extend_script(vec![0x40])
+			.set_signers(vec![
+				detached.clone(),
+				AccountSigner::called_by_entry(&owner).unwrap().into(),
+			])
+			.unwrap();
+		let mut tx = payer.sign_transaction(builder, &a.to_address(), "fixture").await.unwrap();
+		assert_eq!(tx.valid_until_block, 111);
+		assert_eq!(tx.signers[0].to_canonical(), detached.to_canonical());
+		assert!(tx.signers[0].as_account_signer().unwrap().account().key_pair().is_none());
+		assert!(payer.default_account().unwrap().key_pair().is_none());
+		assert_eq!(tx.witnesses.len(), 1);
+		let calls = provider.take_requests();
+		assert_eq!(
+			calls.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+			["getversion", "getblockcount", "invokescript", "calculatenetworkfee"]
+		);
+		let data = tx.get_hash_data_for_network(42).unwrap();
+		let before = tx.try_to_array().unwrap();
+		assert!(payer.add_transaction_witness(&mut tx, &a, "fixture").await.is_err());
+		assert_eq!(tx.try_to_array().unwrap(), before);
+		let detached_witness = sender.get_witness(&tx).await.unwrap();
+		sender.add_transaction_witness(&mut tx, &b, "").await.unwrap();
+		assert_eq!(tx.witnesses[1].verification_script(), detached_witness.verification_script());
+		assert!(sender.add_transaction_witness(&mut tx, &b, "").await.is_err());
+		assert_eq!(tx.witnesses.len(), 2);
+		assert_eq!(tx.get_hash_data_for_network(42).unwrap(), data);
+		for (witness, account) in tx.witnesses.iter().zip([first, second]) {
+			assert_eq!(
+				witness.verification_script(),
+				account.verification_script().as_ref().unwrap().script()
+			);
+			let script = InvocationScript::new_with_script(witness.invocation_script().to_vec());
+			let signatures = script.try_get_signatures().unwrap();
+			assert_eq!(signatures.len(), 1);
+			account.get_public_key().unwrap().verify(&data, &signatures[0]).unwrap();
+		}
+		assert!(provider.take_requests().is_empty());
+	}
+
+	#[tokio::test]
+	async fn message_signing_checks_the_default_account_before_using_a_key() {
+		let mut wallet = Wallet::try_new().unwrap();
+		let hash = wallet.default_account;
+		wallet.sign_message(b"fixture").await.unwrap();
+		wallet.accounts.get_mut(&hash).unwrap().is_locked = true;
+		assert!(matches!(wallet.sign_message(b"fixture").await, Err(WalletError::AccountState(_))));
+		wallet.accounts.insert(hash, Account::create().unwrap());
+		assert!(matches!(wallet.sign_message(b"fixture").await, Err(WalletError::AccountState(_))));
+	}
+
+	#[test]
+	fn wallet_files_are_replaceable_and_default_first() {
+		let dir = tempdir().unwrap();
+		let path = dir.path().join("wallet.json");
+		let mut wallet = Wallet::try_new().unwrap();
+		apply_fast_scrypt(&mut wallet);
+		let other = wallet.create_account().unwrap().get_script_hash();
+		wallet.set_default_account(other);
+		wallet.encrypt_accounts("fixture").unwrap();
+		wallet.save_to_file(path.clone()).unwrap();
+		let mut loaded = Wallet::load_from_file(&path).unwrap();
+		let signer = loaded.account_for_signing(&other, "fixture").unwrap();
+		assert_eq!(signer.get_script_hash(), other);
+		assert!(signer.key_pair().is_some());
+		assert!(loaded.get_account(&other).unwrap().key_pair().is_none());
+		loaded.accounts.get_mut(&other).unwrap().is_locked = true;
+		assert!(loaded.account_for_signing(&other, "fixture").is_err());
+		assert_eq!(loaded.get_accounts()[0].get_script_hash(), other);
+		assert!(loaded.accounts()[0].is_default);
+		assert_eq!(
+			loaded.to_nep6().unwrap().accounts()[0].address,
+			loaded.get_accounts()[0].get_address()
+		);
+		wallet.name = "edited".into();
+		wallet.save_to_file(path.clone()).unwrap();
+		assert_eq!(Wallet::load_from_file(&path).unwrap().name, "edited");
+		let before = std::fs::read(&path).unwrap();
+		assert!(Wallet::try_new().unwrap().save_to_file(path.clone()).is_err());
+		assert!(matches!(
+			Wallet::default().save_to_file(path.clone()),
+			Err(WalletError::NoAccounts)
+		));
+		assert_eq!(std::fs::read(&path).unwrap(), before);
+		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+		}
+	}
+
+	#[test]
+	fn backup_and_edits_preserve_account_metadata_by_hash() {
+		let mut wallet = Wallet::try_new().unwrap();
+		apply_fast_scrypt(&mut wallet);
+		wallet.create_account().unwrap();
+		wallet.encrypt_accounts("fixture").unwrap();
+		let mut file = wallet.to_nep6().unwrap();
+		file.accounts[0].extra = Some([("note".into(), "primary".into())].into());
+		let contract = file.accounts[0].contract.as_mut().unwrap();
+		contract.is_deployed = true;
+		contract.nep6_parameters[0].param_name = "approval".into();
+		let mut restored = Wallet::from_nep6(file).unwrap();
+		let original = restored.get_accounts()[0].get_script_hash();
+		restored.set_default_account(restored.get_accounts()[1].get_script_hash());
+		let dir = tempdir().unwrap();
+		let path = dir.path().join("backup.json");
+		crate::neo_wallets::WalletBackup::backup(&restored, path.clone()).unwrap();
+		let mut restored = crate::neo_wallets::WalletBackup::recover(path).unwrap();
+		let file = restored.to_nep6().unwrap();
+		assert!(file.accounts[0].extra.is_none());
+		let entry = &file.accounts[1];
+		assert_eq!(entry.extra.as_ref().unwrap()["note"], "primary");
+		let contract = entry.contract.as_ref().unwrap();
+		assert!(contract.is_deployed);
+		assert_eq!(contract.nep6_parameters[0].param_name, "approval");
+		let account = WalletTrait::remove_account(&mut restored, &original).unwrap();
+		restored.add_account(account);
+		assert!(restored.to_nep6().unwrap().accounts[1].extra.is_none());
+	}
+
+	#[test]
+	fn conflicting_nep6_accounts_are_rejected_instead_of_overwritten() {
+		let mut wallet = Wallet::try_new().unwrap();
+		apply_fast_scrypt(&mut wallet);
+		wallet.create_account().unwrap();
+		wallet.encrypt_accounts("fixture").unwrap();
+		let mut file = wallet.to_nep6().unwrap();
+		file.accounts[1].is_default = true;
+		assert!(
+			matches!(Wallet::from_nep6(file),Err(WalletError::AccountState(msg)) if msg.contains("Multiple default"))
+		);
+		let mut file = wallet.to_nep6().unwrap();
+		file.accounts.push(file.accounts[1].clone());
+		assert!(
+			matches!(Wallet::from_nep6(file),Err(WalletError::AccountState(msg)) if msg.contains("Duplicate account"))
+		);
+	}
+
 	#[test]
 	fn test_from_nep6_rejects_empty_wallet() {
 		let nep6_wallet = Nep6Wallet::new(
@@ -1681,5 +2006,28 @@ mod tests {
 				.expect("Account should exist")
 				.is_default
 		);
+	}
+
+	#[test]
+	fn test_wallet_to_nep6_preserves_extra_metadata() {
+		let mut wallet = Wallet::new();
+		apply_fast_scrypt(&mut wallet);
+		let account = Account::create().unwrap();
+		wallet.add_account(account);
+		wallet.encrypt_accounts("password123").unwrap();
+		let mut extra = std::collections::HashMap::new();
+		extra.insert("purpose".to_string(), "treasury".to_string());
+		wallet.extra = Some(extra.clone());
+
+		let nep6 = wallet.to_nep6().unwrap();
+		assert_eq!(nep6.extra(), &Some(extra.clone()));
+
+		let restored = Wallet::from_nep6(nep6).unwrap();
+		assert_eq!(restored.extra, Some(extra));
+		assert_eq!(restored.expected_network_magic().unwrap(), None);
+		let pinned = restored.with_network(42);
+		let restored = Wallet::from_nep6(pinned.to_nep6().unwrap()).unwrap();
+		assert_eq!(restored.expected_network_magic().unwrap(), Some(42));
+		assert_eq!(restored.extra.as_ref().unwrap()["purpose"], "treasury");
 	}
 }

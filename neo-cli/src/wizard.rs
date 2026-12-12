@@ -2,51 +2,121 @@
 //!
 //! Provides a user-friendly interface for common blockchain operations
 
-use anyhow::{Context, Result};
+use crate::{
+	commands::{
+		contract::{ContractArgs, ContractCommands, handle_contract_command},
+		network::{NetworkArgs, NetworkCommands, handle_network_command},
+		wallet::{CliState, WalletArgs, WalletCommands, handle_wallet_command},
+	},
+	generator::{self, ProjectTemplate},
+	network_state,
+	utils::config::{ConfigFile, get_config_path},
+};
+use anyhow::Result;
+use clap::ValueEnum;
 use colored::*;
-use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
-use neo3::sdk::{Neo, Network};
-use std::time::Duration;
+use dialoguer::{Input, Select, theme::ColorfulTheme};
+use std::path::PathBuf;
 
-/// Main wizard entry point
-pub async fn run_wizard() -> Result<()> {
-	print_banner();
+fn choose(prompt: &str, choices: &[&str]) -> Result<usize> {
+	Ok(Select::with_theme(&ColorfulTheme::default())
+		.with_prompt(prompt)
+		.items(choices)
+		.default(0)
+		.interact()?)
+}
 
-	loop {
-		let choices = vec![
-			"🌐 Connect to Network",
-			"💼 Wallet Operations",
-			"💰 Check Balance",
-			"📤 Send Transaction",
-			"📜 Smart Contract Interaction",
-			"🔧 Generate Project",
-			"📚 Documentation",
-			"❌ Exit",
-		];
+fn input(prompt: &str) -> Result<String> {
+	Ok(Input::with_theme(&ColorfulTheme::default())
+		.with_prompt(prompt)
+		.interact_text()?)
+}
 
-		let selection = Select::with_theme(&ColorfulTheme::default())
-			.with_prompt("What would you like to do?")
-			.items(&choices)
-			.default(0)
-			.interact()?;
+struct Session {
+	config: Option<PathBuf>,
+	network: Option<String>,
+}
 
+impl Session {
+	fn profile(&self) -> Result<ConfigFile> {
+		let path = self.config.clone().map(Ok).unwrap_or_else(get_config_path)?;
+		Ok(ConfigFile::open(path)?)
+	}
+
+	fn state(&self) -> Result<CliState> {
+		let state = network_state(&self.profile()?, self.network.as_deref())?;
+		if let Some(current) = &state.current_network {
+			println!("Network: {} ({})", current.name, current.network_type);
+		}
+		Ok(state)
+	}
+
+	async fn connect(&mut self, network: String) -> Result<()> {
+		let file = self.profile()?;
+		let mut state = network_state(&file, Some(&network))?;
+		let command = NetworkCommands::Connect { network: Some(network.clone()) };
+		handle_network_command(NetworkArgs { command }, &mut state, file).await?;
+		// Only a verified selection replaces the previous session network.
+		self.network = Some(network);
+		Ok(())
+	}
+
+	async fn run(&mut self, selection: usize) -> Result<()> {
 		match selection {
-			0 => connect_to_network().await?,
-			1 => wallet_operations().await?,
-			2 => check_balance().await?,
-			3 => send_transaction().await?,
-			4 => smart_contract_interaction().await?,
-			5 => generate_project().await?,
-			6 => show_documentation()?,
-			7 => {
-				println!("\n{}", "👋 Goodbye!".green());
-				break;
+			0 => self.connect(input("Network name or RPC URL")?).await,
+			1 => wallet_operations().await,
+			2 => {
+				let mut state = self.state()?;
+				let address = input("Neo address")?;
+				let command =
+					WalletCommands::Balance { address: Some(address), token: None, detailed: true };
+				handle_wallet_command(
+					WalletArgs { command, file: None, password: None },
+					&mut state,
+				)
+				.await?;
+				Ok(())
 			},
+			3 => {
+				let mut state = self.state()?;
+				let path = wallet_path()?;
+				let asset = input("Token (NEO, GAS or contract hash)")?;
+				let to = input("Recipient address")?;
+				let amount = input("Amount")?;
+				handle_wallet_command(simulation(path, asset, to, amount), &mut state).await?;
+				Ok(())
+			},
+			4 => contract_operation(&mut self.state()?).await,
+			5 => generate_project(),
+			6 => show_documentation(),
 			_ => unreachable!(),
 		}
 	}
+}
 
-	Ok(())
+/// The wizard keeps only network selection across operations.
+pub async fn run_wizard(config: Option<PathBuf>, network: Option<String>) -> Result<()> {
+	print_banner();
+	let mut session = Session { config, network };
+	let choices = [
+		"Connect to network",
+		"Wallet operations",
+		"Check balances",
+		"Simulate transfer (no signing or broadcast)",
+		"Read smart contract",
+		"Generate project",
+		"Documentation",
+		"Exit",
+	];
+	loop {
+		let selection = choose("What would you like to do?", &choices)?;
+		if selection == choices.len() - 1 {
+			return Ok(());
+		}
+		if let Err(err) = session.run(selection).await {
+			eprintln!("{} {err:#}", "Operation failed.".red());
+		}
+	}
 }
 
 fn print_banner() {
@@ -64,321 +134,89 @@ fn print_banner() {
 	println!("{}", "This tool will help you interact with the Neo blockchain easily.\n".white());
 }
 
-async fn connect_to_network() -> Result<()> {
-	println!("\n{}", "🌐 Network Connection".cyan().bold());
+fn wallet_path() -> Result<PathBuf> {
+	let path: String = Input::with_theme(&ColorfulTheme::default())
+		.with_prompt("NEP-6 wallet file")
+		.default("wallet.json".to_string())
+		.interact_text()?;
+	Ok(path.into())
+}
 
-	let networks = vec!["TestNet", "MainNet", "Custom"];
-	let network_choice = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select network")
-		.items(&networks)
-		.default(0)
-		.interact()?;
-
-	let mut pb = crate::utils_core::create_spinner("Connecting to network...");
-
-	let neo = match network_choice {
-		0 => Neo::testnet().await.context("Failed to connect to TestNet")?,
-		1 => Neo::mainnet().await.context("Failed to connect to MainNet")?,
-		2 => {
-			let url: String = Input::with_theme(&ColorfulTheme::default())
-				.with_prompt("Enter custom RPC URL")
-				.default("https://testnet1.neo.coz.io:443".to_string())
-				.interact()?;
-
-			Neo::builder()
-				.network(Network::Custom(url))
-				.build()
-				.await
-				.context("Failed to connect to custom network")?
-		},
-		_ => unreachable!(),
-	};
-
-	pb.finish_with_message("Connected successfully!");
-
-	// Get and display block height
-	let height = neo.get_block_height().await?;
-	println!(
-		"✅ {}",
-		format!("Connected to {} at block height: {}", networks[network_choice], height).green()
-	);
-
-	Ok(())
+fn simulation(file: PathBuf, asset: String, to: String, amount: String) -> WalletArgs {
+	WalletArgs {
+		file: Some(file),
+		password: None,
+		command: WalletCommands::Send { asset, to, amount, from: None, fee: None, dry_run: true },
+	}
 }
 
 async fn wallet_operations() -> Result<()> {
-	println!("\n{}", "💼 Wallet Operations".cyan().bold());
-
-	let operations = vec![
-		"Create New Wallet",
-		"Import from WIF",
-		"Import from Mnemonic",
-		"Export Wallet",
-		"View Wallet Info",
-		"Back to Main Menu",
-	];
-
-	let choice = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select operation")
-		.items(&operations)
-		.default(0)
-		.interact()?;
-
-	match choice {
-		0 => create_new_wallet()?,
-		1 => import_from_wif()?,
-		2 => import_from_mnemonic()?,
-		3 => export_wallet()?,
-		4 => view_wallet_info()?,
-		5 => return Ok(()),
-		_ => unreachable!(),
-	}
-
-	Ok(())
-}
-
-fn create_new_wallet() -> Result<()> {
-	use neo3::neo_wallets::wallet::Wallet;
-
-	println!("\n{}", "Creating new wallet...".yellow());
-
-	let _wallet = Wallet::new();
-
-	println!("✅ {}", "Wallet created successfully!".green());
-	println!("\n{}", "Wallet Details:".cyan().bold());
-
-	// Note: In a real implementation, we'd show the actual wallet address
-	// For now, we just show that it was created
-	println!("  📍 Address: {}", "[Generated Address]".white());
-	println!("  🔑 Private Key: {}", "[Secure - Not Displayed]".red());
-
-	let save = Confirm::with_theme(&ColorfulTheme::default())
-		.with_prompt("Would you like to save this wallet?")
-		.default(true)
-		.interact()?;
-
-	if save {
-		let path: String = Input::with_theme(&ColorfulTheme::default())
-			.with_prompt("Enter file path to save wallet")
-			.default("wallet.json".to_string())
-			.interact()?;
-
-		// In a real implementation, we'd save the wallet here
-		println!("💾 Wallet would be saved to: {}", path.green());
-	}
-
-	Ok(())
-}
-
-fn import_from_wif() -> Result<()> {
-	println!("\n{}", "Importing wallet from WIF...".yellow());
-
-	let _wif: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter WIF private key")
-		.interact()?;
-
-	// In a real implementation, we'd import the wallet here
-	println!("✅ {}", "Wallet imported successfully!".green());
-
-	Ok(())
-}
-
-fn import_from_mnemonic() -> Result<()> {
-	println!("\n{}", "Importing wallet from mnemonic...".yellow());
-
-	let _mnemonic: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter mnemonic phrase")
-		.interact()?;
-
-	let _passphrase: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter passphrase (optional)")
-		.default("".to_string())
-		.interact()?;
-
-	// In a real implementation, we'd import the wallet here
-	println!("✅ {}", "Wallet imported successfully!".green());
-
-	Ok(())
-}
-
-fn export_wallet() -> Result<()> {
-	println!("\n{}", "Exporting wallet...".yellow());
-
-	let formats = vec!["JSON (NEP-6)", "WIF", "Mnemonic"];
-	let format_choice = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select export format")
-		.items(&formats)
-		.default(0)
-		.interact()?;
-
-	// In a real implementation, we'd export the wallet here
-	println!("✅ {}", format!("Wallet exported as {}", formats[format_choice]).green());
-
-	Ok(())
-}
-
-fn view_wallet_info() -> Result<()> {
-	println!("\n{}", "Wallet Information".cyan().bold());
-
-	// In a real implementation, we'd show actual wallet info
-	println!("  📍 Address: {}", "[Current Address]".white());
-	println!("  💰 NEO Balance: {}", "0".white());
-	println!("  ⛽ GAS Balance: {}", "0".white());
-	println!("  📜 Script Hash: {}", "[Script Hash]".white());
-
-	Ok(())
-}
-
-async fn check_balance() -> Result<()> {
-	println!("\n{}", "💰 Check Balance".cyan().bold());
-
-	let address: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter Neo address")
-		.default("NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc".to_string())
-		.interact()?;
-
-	let network_choices = vec!["TestNet", "MainNet"];
-	let network = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select network")
-		.items(&network_choices)
-		.default(0)
-		.interact()?;
-
-	let mut pb = crate::utils_core::create_spinner("Fetching balance...");
-
-	// Connect to network
-	let neo = match network {
-		0 => Neo::testnet().await?,
-		1 => Neo::mainnet().await?,
-		_ => unreachable!(),
-	};
-
-	// Get balance
-	match neo.get_balance(&address).await {
-		Ok(balance) => {
-			pb.finish_with_message("Balance fetched!");
-
-			println!("\n{}", "Balance Information:".cyan().bold());
-			println!("  📍 Address: {}", address.white());
-			println!("  💎 NEO: {} tokens", balance.neo.to_string().green());
-			println!("  ⛽ GAS: {} tokens", balance.gas.to_string().green());
-
-			if !balance.tokens.is_empty() {
-				println!("\n  📜 Other Tokens:");
-				for token in balance.tokens {
-					println!("     • {}: {}", token.symbol, token.amount);
-				}
-			}
-		},
-		Err(e) => {
-			pb.finish_with_message("Failed to fetch balance");
-			println!("❌ Error: {}", e.to_string().red());
-		},
-	}
-
-	Ok(())
-}
-
-async fn send_transaction() -> Result<()> {
-	println!("\n{}", "📤 Send Transaction".cyan().bold());
-
-	println!("{}", "⚠️  This feature requires a wallet with funds.".yellow());
-
-	let proceed = Confirm::with_theme(&ColorfulTheme::default())
-		.with_prompt("Do you want to continue?")
-		.default(false)
-		.interact()?;
-
-	if !proceed {
+	let choice = choose(
+		"Wallet operation",
+		&[
+			"Create encrypted wallet",
+			"View wallet information",
+			"List accounts",
+			"Create address",
+			"Add watch-only address",
+			"Back up wallet",
+			"Back",
+		],
+	)?;
+	if choice == 6 {
 		return Ok(());
 	}
-
-	let from: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter sender address")
-		.interact()?;
-
-	let to: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt("Enter recipient address")
-		.interact()?;
-
-	let tokens = vec!["NEO", "GAS"];
-	let token_choice = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select token to send")
-		.items(&tokens)
-		.default(1)
-		.interact()?;
-
-	let amount: String = Input::with_theme(&ColorfulTheme::default())
-		.with_prompt(format!("Enter amount of {} to send", tokens[token_choice]))
-		.interact()?;
-
-	println!("\n{}", "Transaction Summary:".cyan().bold());
-	println!("  From: {}", from.white());
-	println!("  To: {}", to.white());
-	println!("  Amount: {} {}", amount.white(), tokens[token_choice].white());
-
-	let confirm = Confirm::with_theme(&ColorfulTheme::default())
-		.with_prompt("Confirm transaction?")
-		.default(false)
-		.interact()?;
-
-	if confirm {
-		println!("✅ {}", "Transaction would be sent (dry run mode)".green());
-	} else {
-		println!("❌ {}", "Transaction cancelled".red());
-	}
-
-	Ok(())
-}
-
-async fn smart_contract_interaction() -> Result<()> {
-	println!("\n{}", "📜 Smart Contract Interaction".cyan().bold());
-
-	let operations = vec![
-		"Deploy Contract",
-		"Invoke Read-Only Method",
-		"Invoke Method (Transaction)",
-		"Get Contract Info",
-		"Back to Main Menu",
-	];
-
-	let choice = Select::with_theme(&ColorfulTheme::default())
-		.with_prompt("Select operation")
-		.items(&operations)
-		.default(0)
-		.interact()?;
-
-	match choice {
-		0 => {
-			println!("📦 Contract deployment wizard coming soon!");
+	let path = wallet_path()?;
+	let command = match choice {
+		0 => WalletCommands::Create {
+			path: Some(path.clone()),
+			name: Some(input("Wallet name")?),
+			password: None,
 		},
-		1 => {
-			println!("👁️ Read-only invocation wizard coming soon!");
+		1 => WalletCommands::Info,
+		2 => WalletCommands::List,
+		3 => WalletCommands::CreateAddress { count: 1, label: None },
+		4 => WalletCommands::ImportAddress { address: input("Public Neo address")?, label: None },
+		5 => {
+			let backup = PathBuf::from(input("New backup file path")?);
+			anyhow::ensure!(!backup.try_exists()?, "Backup destination already exists");
+			WalletCommands::Backup { path: backup }
 		},
-		2 => {
-			println!("✍️ Transaction invocation wizard coming soon!");
-		},
-		3 => {
-			println!("ℹ️ Contract info viewer coming soon!");
-		},
-		4 => return Ok(()),
 		_ => unreachable!(),
-	}
-
+	};
+	let args = WalletArgs { file: (choice != 0).then_some(path), password: None, command };
+	handle_wallet_command(args, &mut CliState::default()).await?;
 	Ok(())
 }
 
-async fn generate_project() -> Result<()> {
+async fn contract_operation(state: &mut CliState) -> Result<()> {
+	let command = match choose(
+		"Read contract",
+		&["Contract metadata", "Native contract by name", "Call method", "Back"],
+	)? {
+		0 => ContractCommands::Get { script_hash: Some(input("Contract script hash")?), id: None },
+		1 => ContractCommands::Native { name: input("Native contract name (e.g. GasToken)")? },
+		2 => ContractCommands::Call {
+			script_hash: input("Contract script hash")?,
+			method: input("Method name")?,
+			params: Some(
+				Input::with_theme(&ColorfulTheme::default())
+					.with_prompt("JSON parameters")
+					.default("[]".to_string())
+					.interact_text()?,
+			),
+		},
+		_ => return Ok(()),
+	};
+	handle_contract_command(ContractArgs { command }, state).await?;
+	Ok(())
+}
+
+fn generate_project() -> Result<()> {
 	println!("\n{}", "🔧 Generate Project".cyan().bold());
 
-	let templates = vec![
-		"Basic Neo dApp",
-		"NEP-17 Token",
-		"NFT Collection (NEP-11)",
-		"DeFi Protocol",
-		"Oracle Consumer",
-		"Custom Template",
-	];
+	let choices = ProjectTemplate::value_variants();
+	let templates: Vec<_> = choices.iter().map(ProjectTemplate::display_name).collect();
 
 	let template_choice = Select::with_theme(&ColorfulTheme::default())
 		.with_prompt("Select project template")
@@ -391,35 +229,16 @@ async fn generate_project() -> Result<()> {
 		.default("my-neo-project".to_string())
 		.interact()?;
 
-	let mut pb = crate::utils_core::create_spinner("Generating project...");
-
-	// Simulate project generation
-	tokio::time::sleep(Duration::from_secs(2)).await;
-
-	pb.finish_with_message("Project generated!");
-
-	println!(
-		"\n✅ {} '{}'",
-		format!("Successfully generated {} project", templates[template_choice]).green(),
-		project_name.cyan()
-	);
-
-	println!("\n{}", "Next steps:".cyan().bold());
-	println!("  1. cd {}", project_name);
-	println!("  2. cargo build");
-	println!("  3. cargo test");
-	println!("  4. neo-cli deploy");
-
-	Ok(())
+	generator::generate_project(choices[template_choice], &project_name, None)
 }
 
 fn show_documentation() -> Result<()> {
 	println!("\n{}", "📚 Documentation".cyan().bold());
 
 	let docs = vec![
-		("Getting Started", "https://github.com/R3E-Network/NeoRust#getting-started"),
+		("Getting Started", "https://github.com/r3e-network/neo-rust-sdk#getting-started"),
 		("API Documentation", "https://docs.rs/neo3"),
-		("Examples", "https://github.com/R3E-Network/NeoRust/tree/master/examples"),
+		("Examples", "https://github.com/r3e-network/neo-rust-sdk/tree/master/examples"),
 		("Neo Developer Docs", "https://developers.neo.org"),
 		("Discord Community", "https://discord.gg/neo"),
 	];
@@ -432,4 +251,32 @@ fn show_documentation() -> Result<()> {
 	println!("\n💡 {}", "Tip: Use 'neo-cli --help' for command-line options".yellow());
 
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn transfer_menu_only_builds_read_only_simulations() {
+		let args = simulation("watch.json".into(), "GAS".into(), "recipient".into(), "1.2".into());
+		assert!(args.requires_network());
+		assert_eq!(args.file, Some(PathBuf::from("watch.json")));
+		assert!(args.password.is_none());
+		assert!(matches!(
+			args.command,
+			WalletCommands::Send { dry_run: true, from: None, fee: None, .. }
+		));
+	}
+
+	#[tokio::test]
+	async fn invalid_network_switch_preserves_previous_selection() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("session.json");
+		let mut session = Session { config: Some(path.clone()), network: Some("testnet".into()) };
+		assert!(session.connect("unknown-name".into()).await.is_err());
+		let state = session.state().unwrap();
+		assert_eq!(state.current_network.unwrap().network_type, "testnet");
+		assert!(!path.exists());
+	}
 }

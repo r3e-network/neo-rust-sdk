@@ -42,7 +42,6 @@
 //!
 //! ## Numeric Types
 //! - [`serialize_u256`] / [`deserialize_u256`]: 256-bit unsigned integers
-//! - [`serialize_u32`] / [`deserialize_u32`]: 32-bit integers (hex-encoded)
 //! - [`serialize_u64`] / [`deserialize_u64`]: 64-bit integers
 //!
 //! ## Byte Arrays
@@ -693,25 +692,21 @@ where
 ///     public_key: Secp256r1PublicKey,
 /// }
 /// ```
+fn parse_public_key_str<E: serde::de::Error>(s: &str) -> Result<Secp256r1PublicKey, E> {
+	let hex_str = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+	Secp256r1PublicKeyExt::from_encoded(hex_str)
+		.ok_or_else(|| E::custom(format!("Failed to parse public key from hex string '{}'", s)))
+}
+
 pub fn deserialize_public_key<'de, D>(deserializer: D) -> Result<Secp256r1PublicKey, D::Error>
 where
 	D: Deserializer<'de>,
 {
 	let s: String = Deserialize::deserialize(deserializer)?;
-	let h256 = parse_string_h256(&s).map_err(|e| {
-		serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", s, e))
-	})?;
-
-	let key = Secp256r1PublicKeyExt::from_bytes(h256.as_bytes()).map_err(|e| {
-		serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
-	})?;
-
-	Ok(key)
+	parse_public_key_str(&s)
 }
 
-/// Serializes a Secp256r1PublicKey to a hex string with `0x` prefix.
-///
-/// The public key is encoded in compressed form.
+/// Serializes a Secp256r1PublicKey to a compressed hex string.
 ///
 /// ```rust,no_run
 /// use neo3::neo_types::serde_with_utils::serialize_public_key;
@@ -728,8 +723,7 @@ pub fn serialize_public_key<S>(item: &Secp256r1PublicKey, serializer: S) -> Resu
 where
 	S: Serializer,
 {
-	let item_str = encode_string_h256(&H256::from_slice(item.get_encoded(true).as_slice()));
-	serializer.serialize_str(&item_str)
+	serializer.serialize_str(&item.get_encoded_compressed_hex())
 }
 
 pub fn deserialize_vec_public_key<'de, D>(
@@ -742,15 +736,7 @@ where
 	let mut vec: Vec<Secp256r1PublicKey> = Vec::with_capacity(string_seq.len());
 
 	for v_str in string_seq {
-		let v = parse_string_h256(&v_str).map_err(|e| {
-			serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", v_str, e))
-		})?;
-
-		let key = Secp256r1PublicKeyExt::from_bytes(v.as_bytes()).map_err(|e| {
-			serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
-		})?;
-
-		vec.push(key);
+		vec.push(parse_public_key_str(&v_str)?);
 	}
 
 	Ok(vec)
@@ -762,19 +748,13 @@ pub fn deserialize_vec_public_key_option<'de, D>(
 where
 	D: Deserializer<'de>,
 {
-	let string_seq = <Vec<String>>::deserialize(deserializer)?;
+	let Some(string_seq) = <Option<Vec<String>>>::deserialize(deserializer)? else {
+		return Ok(None);
+	};
 
 	let mut vec: Vec<Secp256r1PublicKey> = Vec::with_capacity(string_seq.len());
 	for v_str in string_seq {
-		let v = parse_string_h256(&v_str).map_err(|e| {
-			serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", v_str, e))
-		})?;
-
-		let key = Secp256r1PublicKeyExt::from_bytes(v.as_bytes()).map_err(|e| {
-			serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
-		})?;
-
-		vec.push(key);
+		vec.push(parse_public_key_str(&v_str)?);
 	}
 
 	Ok(Some(vec))
@@ -838,20 +818,7 @@ where
 	D: Deserializer<'de>,
 {
 	let s: Option<String> = Deserialize::deserialize(deserializer)?;
-	match s {
-		Some(s) => {
-			let pubkey_bytes = parse_string_h256(&s).map_err(|e| {
-				serde::de::Error::custom(format!("Failed to parse H256 from string '{}': {}", s, e))
-			})?;
-
-			let key = Secp256r1PublicKeyExt::from_bytes(pubkey_bytes.as_bytes()).map_err(|e| {
-				serde::de::Error::custom(format!("Failed to create public key from bytes: {}", e))
-			})?;
-
-			Ok(Some(key))
-		},
-		None => Ok(None),
-	}
+	s.as_deref().map(parse_public_key_str).transpose()
 }
 
 // pub fn serialize_vec_methodtoken<S>(
@@ -1395,5 +1362,58 @@ mod test {
 		println!("{json_string}");
 		let v_copy: TestStruct = serde_json::from_str(&json_string).unwrap();
 		assert_eq!(v.value, v_copy.value);
+	}
+
+	#[test]
+	fn test_serialize_and_deserialize_public_key_round_trip() {
+		use crate::neo_crypto::{KeyPair, KeyPairExt};
+
+		#[derive(Debug, Serialize, Deserialize)]
+		struct PubKeyStruct {
+			#[serde(
+				serialize_with = "serialize_public_key",
+				deserialize_with = "deserialize_public_key"
+			)]
+			single: Secp256r1PublicKey,
+			#[serde(
+				serialize_with = "serialize_public_key_option",
+				deserialize_with = "deserialize_public_key_option"
+			)]
+			opt_some: Option<Secp256r1PublicKey>,
+			#[serde(
+				serialize_with = "serialize_public_key_option",
+				deserialize_with = "deserialize_public_key_option",
+				default
+			)]
+			opt_none: Option<Secp256r1PublicKey>,
+			#[serde(
+				serialize_with = "serialize_vec_public_key",
+				deserialize_with = "deserialize_vec_public_key"
+			)]
+			list: Vec<Secp256r1PublicKey>,
+			#[serde(
+				serialize_with = "serialize_vec_public_key_option",
+				deserialize_with = "deserialize_vec_public_key_option",
+				default
+			)]
+			opt_list_none: Option<Vec<Secp256r1PublicKey>>,
+		}
+
+		let kp = KeyPair::generate().unwrap();
+		let pk = kp.public_key_ref();
+		let sample = PubKeyStruct {
+			single: pk.clone(),
+			opt_some: Some(pk.clone()),
+			opt_none: None,
+			list: vec![pk],
+			opt_list_none: None,
+		};
+		let json = serde_json::to_string(&sample).unwrap();
+		let round_trip: PubKeyStruct = serde_json::from_str(&json).unwrap();
+		assert_eq!(round_trip.single, sample.single);
+		assert_eq!(round_trip.opt_some, sample.opt_some);
+		assert_eq!(round_trip.opt_none, None);
+		assert_eq!(round_trip.list, sample.list);
+		assert_eq!(round_trip.opt_list_none, None);
 	}
 }

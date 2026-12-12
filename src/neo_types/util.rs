@@ -293,7 +293,7 @@ pub fn u256_sqrt(input: &U256) -> U256 {
 	if *input < 2.into() {
 		return *input;
 	}
-	let mut x: U256 = (input + U256::one()) >> 1;
+	let mut x: U256 = (*input >> 1) + U256::one();
 	let mut y = *input;
 	while x < y {
 		y = x;
@@ -423,5 +423,11 @@ mod test {
 		// Test success case
 		let ok_mybytes = string_to_bytes(orig_bytestring).expect("Should decode valid hex string");
 		assert_eq!(&mybytes[..], &ok_mybytes[..]);
+	}
+
+	#[test]
+	fn test_u256_sqrt_handles_u256_max_without_overflow() {
+		let result = u256_sqrt(&U256::MAX);
+		assert_eq!(result, U256::from(u128::MAX));
 	}
 }

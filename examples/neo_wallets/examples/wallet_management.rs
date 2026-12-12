@@ -1,8 +1,8 @@
 use neo3::{
-	ScriptHashExtension,
 	neo_clients::{APITrait, HttpProvider, RpcClient},
 	neo_protocol::{Account, AccountTrait},
 	neo_types::ScriptHash,
+	prelude::*,
 };
 use std::str::FromStr;
 

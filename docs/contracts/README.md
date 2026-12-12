@@ -24,176 +24,209 @@ The Neo N3 blockchain includes several native system contracts that manage core 
 | PolicyContract | Network policy parameters | `PolicyContract` |
 | RoleManagement | Consensus roles management | `RoleManagement` |
 | ContractManagement | Contract deployment and updates | `ContractManagement` |
-| NameService | Domain registration and resolution | `NameService` |
 
 ## Token Standards
 
 ### NEP-17 (Fungible Tokens)
 
-NEP-17 is Neo's standard for fungible tokens, similar to Ethereum's ERC-20. The SDK provides the `FungibleTokenContract` to interact with NEP-17 tokens:
+Use `get_balance_of_exact` to read a balance in base units. The returned
+integer can represent balances larger than `i64::MAX`.
 
 ```rust,no_run
-// Create a token instance
-let token = FungibleTokenContract::new(token_hash, client.clone());
+use neo3::{
+    neo_clients::{HttpProvider, RpcClient},
+    neo_contract::{ContractError, FungibleTokenContract, FungibleTokenTrait, TokenTrait},
+    prelude::H160,
+};
 
-// Get token information
-let symbol = token.symbol().await?;
-let decimals = token.decimals().await?;
-let total_supply = token.total_supply().await?;
-
-// Get balance
-let balance = token.balance_of(&account.get_script_hash()).await?;
-
-// Transfer tokens
-let tx_hash = token.transfer(
-    &account,
-    &recipient_hash,
-    amount,
-    None,  // Optional data
-).await?;
+async fn inspect_token(
+    client: &RpcClient<HttpProvider>,
+    contract: H160,
+    owner: H160,
+) -> Result<(), ContractError> {
+    let mut token = FungibleTokenContract::new(&contract, Some(client));
+    let symbol = token.get_symbol().await?;
+    let decimals = token.get_decimals().await?;
+    let balance = token.get_balance_of_exact(&owner).await?;
+    println!("{symbol} balance {balance} base units, {decimals} decimals");
+    Ok(())
+}
 ```
+
+See [Token standards](./token-standards.md) for native tokens and transfers.
 
 ### NEP-11 (Non-Fungible Tokens)
 
-NEP-11 is Neo's standard for non-fungible tokens, similar to Ethereum's ERC-721. The SDK provides the `NftContract` to interact with NEP-11 tokens:
+Use `NftContract` to read the collection symbol and the owner of a
+non-divisible token. `owner_of` takes the raw token ID bytes.
 
 ```rust,no_run
-// Create an NFT instance
-let nft = NftContract::new(contract_hash, client.clone());
+use neo3::{neo_clients::{HttpProvider, RpcClient}, neo_contract::TokenTrait, prelude::*};
 
-// Get token information
-let symbol = nft.symbol().await?;
-let total_supply = nft.total_supply().await?;
-
-// Get token owner
-let owner = nft.owner_of(&token_id).await?;
-
-// Transfer token
-let tx_hash = nft.transfer(
-    &account,
-    &recipient_hash,
-    &token_id,
-    None,  // Optional data
-).await?;
+async fn inspect_nft(
+    client: &RpcClient<HttpProvider>,
+    contract: H160,
+    token_id: Vec<u8>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut nft = NftContract::new(&contract, Some(client));
+    let symbol = nft.get_symbol().await?;
+    let owner = nft.owner_of(token_id).await?;
+    println!("{symbol} owner {owner:#x}");
+    Ok(())
+}
 ```
+
+For typed VM values use `nft.properties(token_id).await?`. For the node's
+JSON representation with nullable fields, call
+`client.get_nep11_properties_bytes(contract, &token_id).await?`.
+The `transfer` method builds a transaction for signing and submission.
 
 ## Contract Management
 
-The `ContractManagement` interface allows you to deploy and manage smart contracts:
+Read deployed contracts by hash. To prepare a deployment, pass a parsed
+NEF file and the manifest's JSON bytes. The returned transaction builder
+still needs a signer and submission. To update a deployed contract, check
+the update method and authorization rules in its own manifest and code.
 
 ```rust,no_run
-// Create contract management instance
-let contract_mgmt = ContractManagement::new(Some(&client));
+use neo3::{
+    neo_clients::{HttpProvider, RpcClient},
+    neo_contract::{ContractError, ContractManagement},
+    neo_types::{NefFile, ScriptHash},
+};
 
-// Deploy a new contract
-let result = contract_mgmt.deploy(
-    &nef_file,
-    &manifest,
-    None,  // Optional data
-    &account,
-).await?;
-
-// Get contract information
-let contract_state = contract_mgmt.get_contract(&contract_hash).await?;
-
-// Update an existing contract
-let update_result = contract_mgmt.update(
-    &contract_hash,
-    &new_nef_file,
-    &new_manifest,
-    None,  // Optional data
-    &account,
-).await?;
+async fn inspect_and_prepare(
+    client: &RpcClient<HttpProvider>,
+    existing: ScriptHash,
+    nef: &NefFile,
+    manifest: &[u8],
+) -> Result<(), ContractError> {
+    let management = ContractManagement::new(Some(client));
+    let state = management.get_contract(existing).await?;
+    println!("{state:?}");
+    let _deployment = management.deploy(nef, manifest, None).await?;
+    Ok(())
+}
 ```
 
 ## Neo Name Service
 
-The `NameService` interface provides access to Neo's domain name system:
+Use the resolver hash for your network. `resolve_address` checks the N3
+address in the resolved TXT record. See the [name service tutorial](../src/tutorials/nns.md)
+for record types and registration.
 
 ```rust,no_run
-// Create name service instance
-let nns = NameService::new(client.clone());
+use neo3::{
+    neo_clients::{HttpProvider, RpcClient},
+    neo_contract::NeoNameService,
+    neo_types::ScriptHash,
+};
 
-// Resolve a domain to its address
-let address = nns.resolve("example.neo").await?;
-
-// Get domain owner
-let owner = nns.get_owner("example.neo").await?;
-
-// Register a new domain (if you're the root domain owner)
-let tx_hash = nns.register("subdomain.example.neo", &recipient_hash, &account).await?;
+async fn resolve_name(
+    url: &str,
+    resolver: ScriptHash,
+    domain: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let client = RpcClient::new(HttpProvider::new(url)?).with_nns_resolver(resolver);
+    let nns = NeoNameService::new(Some(&client))?;
+    let address = nns.resolve_address(domain).await?;
+    println!("{address:?}");
+    Ok(())
+}
 ```
 
 ## Raw Contract Invocation
 
-For contracts without specific SDK interfaces, you can use raw invocation:
+Build the call script and run it with diagnostics. Check the VM outcome
+before reading the stack. These examples leave the chain unchanged.
 
 ```rust,no_run
-// Build a script to call the contract
-let script = ScriptBuilder::build_contract_call(
-    &contract_hash,
-    "methodName",
-    &[
-        ContractParameter::string("parameter1"),
-        ContractParameter::integer(42),
-        ContractParameter::boolean(true),
-    ],
-)?;
+use neo3::{
+    builder::{ScriptBuilder, ScriptBuilderExt},
+    neo_clients::{HttpProvider, RpcClient},
+    neo_types::{ContractParameter, ContractParameterExt, ScriptHash},
+};
 
-// Create a transaction using the script
-let transaction = TransactionBuilder::new()
-    .script(script)
-    .signers(vec![Signer::calledByEntry(account.get_script_hash())])
-    .build()?;
-
-// Sign and send the transaction
-let signed_tx = transaction.sign(&client, &account).await?;
-let tx_hash = client.send_raw_transaction(&signed_tx).await?;
+async fn simulate_balance(
+    client: &RpcClient<HttpProvider>,
+    contract: ScriptHash,
+    owner: ScriptHash,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let args = [ContractParameter::h160(&owner)];
+    let script = ScriptBuilder::new()
+        .contract_call(&contract, "balanceOf", &args, None)?
+        .to_bytes();
+    let result = client.invoke_script_diagnostics_bytes(&script, &[]).await?;
+    if result.has_state_fault() {
+        return Err(result.exception.as_deref().unwrap_or("VM fault").to_owned().into());
+    }
+    println!("{:?}", result.stack);
+    Ok(())
+}
 ```
 
 ## Test Invocation
 
-You can test a contract call without sending a transaction:
+For a single call you can pass the method and arguments to the node
+directly. This example includes the public sender with `CalledByEntry`
+scope so that a contract can check the witness during simulation.
 
 ```rust,no_run
-// Test invoke a method
-let result = client.invoke_function(
-    &contract_hash,
-    "methodName",
-    &[
-        ContractParameter::string("parameter1"),
-        ContractParameter::integer(42),
-    ],
-    Some(&[Signer::calledByEntry(account.get_script_hash())]),
-).await?;
+use neo3::{
+    builder::{AccountSigner, Signer},
+    neo_clients::{APITrait, HttpProvider, RpcClient},
+    neo_types::{ContractParameter, ScriptHash},
+};
 
-// Process the result
-if let Some(stack) = result.stack.first() {
-    match stack {
-        StackItem::Integer(value) => println!("Result: {}", value),
-        StackItem::ByteString(bytes) => println!("Result: {:?}", bytes),
-        // Handle other types...
-        _ => println!("Unknown result type"),
+async fn simulate_call(
+    client: &RpcClient<HttpProvider>,
+    contract: ScriptHash,
+    sender: ScriptHash,
+    method: String,
+    args: Vec<ContractParameter>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let signer = Signer::from(AccountSigner::called_by_entry_hash160(sender)?);
+    let result = client.invoke_function(&contract, method, args, Some(vec![signer])).await?;
+    if result.has_state_fault() {
+        return Err(result.exception.as_deref().unwrap_or("VM fault").to_owned().into());
     }
+    println!("{:?}", result.stack);
+    Ok(())
 }
 ```
 
+A successful VM halt can still return a negative result. For a standard
+transfer, require a single Boolean true before proceeding.
+
 ## Contract Events
 
-Smart contracts can emit events that applications can listen for:
+For a bounded historical query, filter by contract, block range and event
+name. `successful_only` excludes faulted executions. Use a cursor for
+multiple pages and [WebSocket feeds](../guides/websocket.md) for live events.
 
 ```rust,no_run
-// Subscribe to contract events (requires WebSocket provider)
-let mut events = client.subscribe_contract_event(&contract_hash).await?;
+use neo3::{
+    neo_clients::{HttpProvider, RpcClient},
+    neo_contract::{ContractError, ContractEventQuery},
+    neo_types::ScriptHash,
+};
 
-// Process events as they arrive
-while let Some(event) = events.next().await {
-    println!("Event: {} - {:?}", event.event_name, event.state);
-    
-    // Process specific events
-    if event.event_name == "Transfer" {
-        // Extract event parameters...
+async fn recent_transfers(
+    client: &RpcClient<HttpProvider>,
+    contract: ScriptHash,
+    height: u32,
+) -> Result<(), ContractError> {
+    let records = ContractEventQuery::new(contract)
+        .event_name("Transfer")
+        .successful_only()
+        .block_range(height, height)
+        .limit(25)
+        .execute_records(client)
+        .await?;
+    for record in records {
+        println!("{:?}", record.position());
     }
+    Ok(())
 }
 ```
 

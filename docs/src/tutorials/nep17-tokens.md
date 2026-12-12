@@ -1,346 +1,179 @@
 # NEP-17 Tokens
 
-This tutorial covers working with NEP-17 tokens on the Neo N3 blockchain using the NeoRust SDK.
-
-## Understanding NEP-17
-
-NEP-17 is Neo's token standard, similar to Ethereum's ERC-20. It defines a standard interface for fungible tokens on the Neo blockchain. NEP-17 tokens have the following key methods:
-
-- `symbol`: Returns the token's symbol
-- `decimals`: Returns the number of decimal places the token uses
-- `totalSupply`: Returns the total token supply
-- `balanceOf`: Returns the token balance of a specific address
-- `transfer`: Transfers tokens from one address to another
+The [NEP-17 standard](https://github.com/neo-project/proposals/blob/master/nep-17.mediawiki)
+defines the methods and transfer event for fungible tokens on Neo N3.
+Identify a token by its contract hash on the selected network. Symbols are
+display labels and can be shared by unrelated contracts.
 
 ## Creating a NEP-17 Token Instance
 
-To interact with a NEP-17 token, you first need to create a token instance:
-
-```rust,edition2021
-use neo3::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // NEP-17 token contract hash (e.g., GAS token)
-    let gas_hash = "0xd2a4cff31913016155e38e474a2c06d08be276cf".parse::<ScriptHash>()?;
-    
-    // Create a NEP-17 token instance
-    let gas_token = Nep17Contract::new(gas_hash, provider.clone());
-    
-    Ok(())
-}
-```
+Use `FungibleTokenContract::new(&hash, Some(neo.client()))` for a known
+contract. The client must outlive the wrapper. `Token::NEO.contract_hash()`
+and `Token::GAS.contract_hash()` provide both native hashes.
 
 ## Getting Token Information
 
-You can retrieve basic information about a token:
-
-```rust,edition2021
-use neo3::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // NEP-17 token contract hash (e.g., GAS token)
-    let gas_hash = "0xd2a4cff31913016155e38e474a2c06d08be276cf".parse::<ScriptHash>()?;
-    
-    // Create a NEP-17 token instance
-    let gas_token = Nep17Contract::new(gas_hash, provider.clone());
-    
-    // Get token information
-    let symbol = gas_token.symbol().await?;
-    let decimals = gas_token.decimals().await?;
-    let total_supply = gas_token.total_supply().await?;
-    
-    println!("Token: {} (Decimals: {})", symbol, decimals);
-    println!("Total Supply: {}", total_supply);
-    
-    Ok(())
-}
-```
+`TokenTrait` supplies `get_symbol`, `get_decimals` and `get_total_supply_exact`.
+The first two cache successful lookups on the wrapper. Supply is read from
+the node each time. Read the decimals before formatting the raw integer.
 
 ## Checking Token Balance
 
-You can check the token balance of an address:
+```rust,no_run
+use neo3::neo_contract::{FungibleTokenContract, FungibleTokenTrait, TokenTrait};
+use neo3::neo_types::ScriptHash;
+use neo3::sdk::{DecimalAmount, Neo};
 
-```rust,edition2021
-use neo3::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // NEP-17 token contract hash (e.g., GAS token)
-    let gas_hash = "0xd2a4cff31913016155e38e474a2c06d08be276cf".parse::<ScriptHash>()?;
-    
-    // Create a NEP-17 token instance
-    let gas_token = Nep17Contract::new(gas_hash, provider.clone());
-    
-    // Address to check balance for
-    let address = "NZNos2WqTbu5oCgyfss9kUJgBXJqhuYAaj".parse::<Address>()?;
-    
-    // Get token balance
-    let balance = gas_token.balance_of(address).await?;
-    
-    println!("Balance: {}", balance);
-    
-    // For better display, consider the token's decimals
-    let decimals = gas_token.decimals().await?;
-    let formatted_balance = balance as f64 / 10f64.powi(decimals as i32);
-    
-    println!("Formatted Balance: {} {}", formatted_balance, gas_token.symbol().await?);
-    
+async fn inspect(neo: &Neo, hash: ScriptHash, owner: ScriptHash)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut token = FungibleTokenContract::new(&hash, Some(neo.client()));
+    let symbol = token.get_symbol().await?;
+    let decimals = token.get_decimals().await?;
+    let supply = token.get_total_supply_exact().await?;
+    let balance = token.get_balance_of_exact(&owner).await?;
+    println!("Supply {} {symbol}", DecimalAmount::try_from_raw(supply.to_string(), decimals)?);
+    println!("Balance {} {symbol}", DecimalAmount::try_from_raw(balance.to_string(), decimals)?);
     Ok(())
 }
 ```
+
+The exact methods preserve VM integers wider than `u64`. To list tokens
+held at an address, use `neo.get_balance_report(address).await?` and check
+its metadata issues before displaying amounts.
 
 ## Transferring Tokens
 
-You can transfer tokens from one address to another:
+`Neo::transfer` takes base units. Convert decimal user input without rounding.
+This example requires an unlocked default account. It rejects amounts too
+large for the high-level transfer method before submitting anything.
 
-```rust,edition2021
-use neo3::prelude::*;
-use std::path::Path;
+```rust,no_run
+use neo3::neo_contract::{FungibleTokenContract, TokenTrait};
+use neo3::neo_types::ScriptHash;
+use neo3::neo_wallets::wallet::Wallet;
+use neo3::sdk::{DecimalAmount, Neo, Token};
+use std::time::Duration;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account that will send the tokens
-    let account = wallet.default_account()?;
-    
-    // NEP-17 token contract hash (e.g., GAS token)
-    let gas_hash = "0xd2a4cff31913016155e38e474a2c06d08be276cf".parse::<ScriptHash>()?;
-    
-    // Create a NEP-17 token instance
-    let gas_token = Nep17Contract::new(gas_hash, provider.clone());
-    
-    // Recipient address
-    let recipient = "NZNos2WqTbu5oCgyfss9kUJgBXJqhuYAaj".parse::<Address>()?;
-    
-    // Amount to transfer (considering decimals)
-    let decimals = gas_token.decimals().await?;
-    let amount = 1 * 10i64.pow(decimals as u32); // 1 token with proper decimal places
-    
-    // Transfer tokens
-    let txid = gas_token.transfer(account, recipient, amount, None).await?;
-    
-    println!("Transfer sent with transaction ID: {}", txid);
-    
-    // Wait for the transaction to be confirmed
-    let receipt = provider.wait_for_transaction(&txid, 60, 2).await?;
-    println!("Transaction confirmed: {:?}", receipt);
-    
+async fn send(
+    neo: &Neo, wallet: &Wallet, hash: ScriptHash, recipient: &str, amount: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut token = FungibleTokenContract::new(&hash, Some(neo.client()));
+    let decimals = token.get_decimals().await?;
+    let units = DecimalAmount::parse(amount, decimals)?.raw_u64()
+        .ok_or("Amount exceeds u64 base units")?;
+    let tx = neo.transfer(wallet, recipient, units, Token::Custom(hash)).await?;
+    println!("Submitted {tx:#x}");
+    neo.wait_for_nep17_transfer(tx, Duration::from_secs(60)).await?;
     Ok(())
 }
 ```
 
+Keep the hash if confirmation times out. The [transaction tutorial](transactions.md)
+covers checking an existing transaction, fees and multisig signing.
+For larger amounts, `FungibleTokenTrait::build_transfer_script_exact`
+accepts a nonnegative integer that fits the signed 256-bit VM range.
+
 ## Working with NEO and GAS Tokens
 
-The NeoRust SDK provides specialized classes for the native NEO and GAS tokens:
+[Native NEO and GAS](https://docs.neo.org/docs/n3/foundation/Native%20tokens.html)
+have different scales. One NEO is one base unit. One GAS is 100,000,000
+base units. The following checks run offline.
 
-```rust,edition2021
-use neo3::prelude::*;
-use std::path::Path;
+```rust
+use neo3::sdk::DecimalAmount;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node
-    let provider = Provider::new_http("https://testnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account
-    let account = wallet.default_account()?;
-    
-    // Create NEO token instance
-    let neo_token = NeoToken::new(provider.clone());
-    
-    // Create GAS token instance
-    let gas_token = GasToken::new(provider.clone());
-    
-    // Get NEO balance
-    let neo_balance = neo_token.balance_of(account.address()).await?;
-    println!("NEO Balance: {}", neo_balance);
-    
-    // Get GAS balance
-    let gas_balance = gas_token.balance_of(account.address()).await?;
-    println!("GAS Balance: {}", gas_balance);
-    
-    // Transfer NEO
-    let recipient = "NZNos2WqTbu5oCgyfss9kUJgBXJqhuYAaj".parse::<Address>()?;
-    let neo_amount = 1_00000000; // 1 NEO (with 8 decimals)
-    
-    let neo_txid = neo_token.transfer(account, recipient, neo_amount, None).await?;
-    println!("NEO transfer sent with transaction ID: {}", neo_txid);
-    
-    // Transfer GAS
-    let gas_amount = 1_00000000; // 1 GAS (with 8 decimals)
-    
-    let gas_txid = gas_token.transfer(account, recipient, gas_amount, None).await?;
-    println!("GAS transfer sent with transaction ID: {}", gas_txid);
-    
-    Ok(())
-}
+assert_eq!(DecimalAmount::parse("1", 0)?.raw_u64(), Some(1));
+assert!(DecimalAmount::parse("0.1", 0).is_err());
+assert_eq!(DecimalAmount::parse("1", 8)?.raw_u64(), Some(100_000_000));
+assert_eq!(DecimalAmount::parse("0.00000001", 8)?.raw_u64(), Some(1));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Monitoring Token Transfers
 
-You can monitor token transfers by subscribing to the Transfer event:
+Query a bounded range of blocks. The cursor applies `successful_only()`
+before pagination. Each event retains its transaction hash and VM state
+payload. Inspect the sender, recipient and amount before crediting a payment.
 
-```rust,edition2021
-use neo3::prelude::*;
+```rust,no_run
+use neo3::neo_contract::ContractEventQuery;
+use neo3::neo_types::ScriptHash;
+use neo3::sdk::Neo;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 TestNet node with WebSocket support
-    let provider = Provider::new_ws("wss://testnet1.neo.coz.io:4443/ws").await?;
-    
-    // NEP-17 token contract hash (e.g., GAS token)
-    let gas_hash = "0xd2a4cff31913016155e38e474a2c06d08be276cf".parse::<ScriptHash>()?;
-    
-    // Subscribe to Transfer events
-    let mut events = provider.subscribe_contract_event(gas_hash).await?;
-    
-    println!("Listening for token transfers...");
-    
-    // Process events as they arrive
-    while let Some(event) = events.next().await {
-        if event.event_name == "Transfer" {
-            if let Some(from) = event.state.get(0) {
-                if let Some(to) = event.state.get(1) {
-                    if let Some(amount) = event.state.get(2) {
-                        println!("Transfer: {} tokens from {} to {}", 
-                            amount.as_integer().unwrap_or_default(),
-                            from.as_address().map(|a| a.to_string()).unwrap_or_default(),
-                            to.as_address().map(|a| a.to_string()).unwrap_or_default()
-                        );
-                    }
-                }
-            }
+async fn transfers(neo: &Neo, hash: ScriptHash, start: u32, end: u32)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut cursor = ContractEventQuery::new(hash)
+        .event_name("Transfer")
+        .successful_only()
+        .block_range(start, end)
+        .page_size(50)
+        .cursor(neo.client())?;
+    loop {
+        let page = cursor.next_page().await?;
+        if page.is_empty() {
+            break;
+        }
+        for event in page {
+            println!("{:#x} {:?}", event.tx_hash, event.state);
         }
     }
-    
     Ok(())
 }
 ```
 
 ## Working with Famous Neo N3 Contracts
 
-The NeoRust SDK provides direct support for several famous Neo N3 contracts:
+These operations are specific to each deployment. Check the deployed
+contract hash and ABI for your network. The examples build scripts without
+signing or broadcasting them.
 
 ### Flamingo Finance
 
-```rust,edition2021
-use neo3::prelude::*;
-use neo3::neo_contract::famous::flamingo::*;
-use std::path::Path;
+```rust,no_run
+use neo3::neo_contract::FlamingoContract;
+use neo3::neo_protocol::Account;
+use neo3::neo_types::ScriptHash;
+use neo3::sdk::{Neo, Token};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 MainNet node
-    let provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account
-    let account = wallet.default_account()?;
-    
-    // Create Flamingo Finance instance
-    let flamingo = FlamingoFinance::new(provider.clone());
-    
-    // Get FLM token balance
-    let flm_balance = flamingo.flm_token().balance_of(account.address()).await?;
-    println!("FLM Balance: {}", flm_balance);
-    
-    // Get liquidity pool information
-    let pool_info = flamingo.get_pool_info(FlamingoPool::NeoGas).await?;
-    println!("Pool Info: {:?}", pool_info);
-    
-    // Add liquidity to a pool
-    let neo_amount = 1_00000000; // 1 NEO
-    let gas_amount = 1_00000000; // 1 GAS
-    
-    let add_liquidity_txid = flamingo.add_liquidity(
-        account,
-        FlamingoPool::NeoGas,
-        neo_amount,
-        gas_amount,
-        None,
-    ).await?;
-    
-    println!("Add Liquidity transaction ID: {}", add_liquidity_txid);
-    
+async fn prepare_liquidity(neo: &Neo, router: ScriptHash, account: &Account)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let contract = FlamingoContract::with_script_hash(router, Some(neo.client()));
+    let neo_hash = Token::NEO.contract_hash();
+    let gas_hash = Token::GAS.contract_hash();
+    let _builder = contract.add_liquidity(&neo_hash, &gas_hash, 1, 100_000_000, account).await?;
     Ok(())
 }
 ```
 
 ### NeoburgerNeo
 
-```rust,edition2021
-use neo3::prelude::*;
-use neo3::neo_contract::famous::neoburger::*;
-use std::path::Path;
+Wrapping uses native NEO units. Unwrapping uses the wrapped token's own
+base units. Query its decimals separately.
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect to a Neo N3 MainNet node
-    let provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    
-    // Load your wallet
-    let wallet_path = Path::new("my-wallet.json");
-    let password = "my-secure-password";
-    let wallet = Wallet::load(wallet_path, password)?;
-    
-    // Get the account
-    let account = wallet.default_account()?;
-    
-    // Create NeoburgerNeo instance
-    let neoburger = NeoburgerNeo::new(provider.clone());
-    
-    // Get bNEO token balance
-    let bneo_balance = neoburger.bneo_token().balance_of(account.address()).await?;
-    println!("bNEO Balance: {}", bneo_balance);
-    
-    // Wrap NEO to get bNEO
-    let neo_amount = 1_00000000; // 1 NEO
-    let wrap_txid = neoburger.wrap_neo(account, neo_amount).await?;
-    println!("Wrap NEO transaction ID: {}", wrap_txid);
-    
-    // Unwrap bNEO to get NEO
-    let bneo_amount = 1_00000000; // 1 bNEO
-    let unwrap_txid = neoburger.unwrap_bneo(account, bneo_amount).await?;
-    println!("Unwrap bNEO transaction ID: {}", unwrap_txid);
-    
+```rust,no_run
+use neo3::neo_contract::{NeoburgerContract, TokenTrait};
+use neo3::neo_protocol::Account;
+use neo3::neo_types::ScriptHash;
+use neo3::sdk::{DecimalAmount, Neo};
+
+async fn prepare_wrapping(neo: &Neo, hash: ScriptHash, account: &Account)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut contract = NeoburgerContract::with_script_hash(hash, Some(neo.client()));
+    let decimals = contract.get_decimals().await?;
+    let units = DecimalAmount::parse("1", decimals)?.raw_i64()
+        .ok_or("Wrapped amount exceeds i64 base units")?;
+    let _wrap = contract.wrap(1, account).await?;
+    let _unwrap = contract.unwrap(units, account).await?;
     Ok(())
 }
 ```
 
 ## Best Practices
 
-1. **Check Balances Before Transfers**: Always check that an account has sufficient balance before attempting a transfer.
-2. **Consider Decimals**: Remember to account for token decimals when displaying balances or specifying transfer amounts.
-3. **Wait for Confirmations**: Always wait for transaction confirmations before considering a transfer complete.
-4. **Error Handling**: Implement proper error handling for token operations.
-5. **Gas Costs**: Be aware of the gas costs associated with token transfers and other operations.
-6. **Test on TestNet**: Always test your token operations on TestNet before moving to MainNet.
-
-<!-- toc -->
+- Verify the network, contract and recipient before authorizing a transfer.
+- Use integer base units throughout calculations and decimal strings at the UI boundary.
+- Check both VM state and the Boolean transfer result. A clean halt can still return `false`.

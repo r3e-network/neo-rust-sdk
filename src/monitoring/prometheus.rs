@@ -46,13 +46,15 @@
 //! # }
 //! ```
 
+#[cfg(test)]
+use crate::monitoring::metrics::HistogramStats;
 use crate::monitoring::metrics::{MetricsSnapshot, snapshot};
 use once_cell::sync::OnceCell;
 use p256::elliptic_curve::subtle::ConstantTimeEq;
 use serde::{Deserialize, Serialize};
 
 /// Runtime configuration for the Prometheus adapter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PrometheusConfig {
 	/// TCP port for the `/metrics` HTTP endpoint.
 	pub port: u16,
@@ -62,6 +64,17 @@ pub struct PrometheusConfig {
 	pub namespace: String,
 	/// Whether the adapter is enabled.
 	pub enabled: bool,
+}
+
+impl std::fmt::Debug for PrometheusConfig {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("PrometheusConfig")
+			.field("port", &self.port)
+			.field("auth_token", &self.auth_token.as_ref().map(|_| "[REDACTED]"))
+			.field("namespace", &self.namespace)
+			.field("enabled", &self.enabled)
+			.finish()
+	}
 }
 
 impl Default for PrometheusConfig {
@@ -74,16 +87,16 @@ impl PrometheusConfig {
 	/// Build a configuration from environment variables, falling back to defaults.
 	#[must_use]
 	pub fn from_env() -> Self {
+		Self::from_lookup(|key| std::env::var(key).ok())
+	}
+
+	fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
 		let default = Self::default();
 		Self {
-			port: std::env::var("NEO_PROMETHEUS_PORT")
-				.ok()
-				.and_then(|v| v.parse().ok())
-				.unwrap_or(default.port),
-			auth_token: std::env::var("NEO_PROMETHEUS_AUTH_TOKEN").ok().filter(|t| !t.is_empty()),
-			namespace: std::env::var("NEO_METRICS_NAMESPACE").unwrap_or_default(),
-			enabled: std::env::var("NEO_PROMETHEUS_ENABLED")
-				.ok()
+			port: get("NEO_PROMETHEUS_PORT").and_then(|v| v.parse().ok()).unwrap_or(default.port),
+			auth_token: get("NEO_PROMETHEUS_AUTH_TOKEN").filter(|t| !t.is_empty()),
+			namespace: get("NEO_METRICS_NAMESPACE").unwrap_or_default(),
+			enabled: get("NEO_PROMETHEUS_ENABLED")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(default.enabled),
 		}
@@ -108,7 +121,7 @@ pub fn config() -> PrometheusConfig {
 
 /// Initialize the Prometheus adapter configuration for `port`.
 ///
-/// This registers configuration only; call [`serve`] from an async context to
+/// This registers configuration only; call `serve` from an async context to
 /// start the scrape endpoint. Kept separate so `monitoring::init` (which is
 /// synchronous) can wire configuration without requiring a runtime.
 pub fn init(port: u16) -> Result<(), Box<dyn std::error::Error>> {
@@ -216,16 +229,14 @@ pub fn render(
 		out.push_str(&format!("{metric} {value}\n"));
 	}
 
-	for (name, values) in &snap.histograms {
+	for (name, stats) in &snap.histograms {
 		if !passes_filter(name, namespace_filter, component_filter) {
 			continue;
 		}
 		let metric = with_namespace(&sanitize(name));
-		let sum: f64 = values.iter().sum();
-		let count = values.len();
 		out.push_str(&format!("# TYPE {metric} summary\n"));
-		out.push_str(&format!("{metric}_sum {sum}\n"));
-		out.push_str(&format!("{metric}_count {count}\n"));
+		out.push_str(&format!("{metric}_sum {}\n", stats.sum));
+		out.push_str(&format!("{metric}_count {}\n", stats.count));
 	}
 
 	out
@@ -317,8 +328,9 @@ async fn handle_connection(
 ) -> Result<(), Box<dyn std::error::Error>> {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+	let io_timeout = std::time::Duration::from_secs(5);
 	let mut buf = vec![0u8; 8192];
-	let n = stream.read(&mut buf).await?;
+	let n = tokio::time::timeout(io_timeout, stream.read(&mut buf)).await??;
 	let request = String::from_utf8_lossy(&buf[..n]);
 
 	let (status, body, content_type) = route(&request);
@@ -327,8 +339,8 @@ async fn handle_connection(
 		"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
 		len = body.len(),
 	);
-	stream.write_all(response.as_bytes()).await?;
-	stream.flush().await?;
+	tokio::time::timeout(io_timeout, stream.write_all(response.as_bytes())).await??;
+	tokio::time::timeout(io_timeout, stream.flush()).await??;
 	Ok(())
 }
 
@@ -345,7 +357,8 @@ fn route(request: &str) -> (&'static str, String, &'static str) {
 	let target = parts.next().unwrap_or("");
 
 	let auth_header = request.lines().find_map(|l| {
-		l.strip_prefix("Authorization: ").or_else(|| l.strip_prefix("authorization: "))
+		let (name, value) = l.split_once(':')?;
+		if name.trim().eq_ignore_ascii_case("authorization") { Some(value.trim()) } else { None }
 	});
 
 	if method != "GET" {
@@ -383,7 +396,11 @@ mod tests {
 		let mut gauges = HashMap::new();
 		gauges.insert("blockchain.mainnet.height".to_string(), 42.0);
 		let mut histograms = HashMap::new();
-		histograms.insert("rpc.mainnet.getblock.duration_seconds".to_string(), vec![0.1, 0.3, 0.2]);
+		let mut stats = HistogramStats::new();
+		stats.observe(0.1);
+		stats.observe(0.3);
+		stats.observe(0.2);
+		histograms.insert("rpc.mainnet.getblock.duration_seconds".to_string(), stats);
 		MetricsSnapshot { counters, gauges, histograms }
 	}
 
@@ -462,15 +479,29 @@ mod tests {
 
 	#[test]
 	fn config_from_env_defaults_when_unset() {
-		// SAFETY: test-only; no other thread reads the environment during
-		// this single-threaded test.
-		unsafe {
-			std::env::remove_var("NEO_PROMETHEUS_PORT");
-			std::env::remove_var("NEO_PROMETHEUS_AUTH_TOKEN");
-		}
-		let cfg = PrometheusConfig::from_env();
+		let cfg = PrometheusConfig::from_lookup(|_| None);
 		assert_eq!(cfg.port, 9090);
 		assert!(cfg.auth_token.is_none());
+	}
+
+	#[test]
+	fn config_from_env_overrides_each_field_independently() {
+		let cfg = PrometheusConfig::from_lookup(|key| {
+			Some(
+				match key {
+					"NEO_PROMETHEUS_PORT" => "9191",
+					"NEO_METRICS_NAMESPACE" => "my_service",
+					"NEO_PROMETHEUS_AUTH_TOKEN" => "",
+					"NEO_PROMETHEUS_ENABLED" => "invalid",
+					_ => panic!("unexpected setting {key}"),
+				}
+				.into(),
+			)
+		});
+		assert_eq!(cfg.port, 9191);
+		assert_eq!(cfg.namespace, "my_service");
+		assert!(cfg.auth_token.is_none());
+		assert_eq!(cfg.enabled, PrometheusConfig::default().enabled);
 	}
 
 	#[test]

@@ -10,6 +10,20 @@ use crate::neo_contract::ContractError;
 sol! {
 	#[sol(rpc)]
 	interface NeoXBridgeEVM {
+		struct State {
+			uint256 nonce;
+			bytes32 root;
+		}
+		struct NativeConfig {
+			uint256 fee;
+			uint256 minAmount;
+			uint256 maxAmount;
+			uint256 maxDeposits;
+			uint256 decimalScalingFactor;
+		}
+		function nativeBridge() external view returns (bool paused, State memory deposits, State memory withdrawals, NativeConfig memory config);
+		function withdrawNative(address recipient, uint256 maxFee) external payable;
+		// Retain the original bindings for custom contracts.
 		function withdraw(address token, uint256 amount, string memory destination) external payable;
 		function getFee(address token) external view returns (uint256);
 	}
@@ -55,7 +69,19 @@ impl NeoXBridgeContractEVM {
 		*self.contract.address()
 	}
 
-	/// Gets the required bridge fee for a given token
+	/// Read the version 3 native bridge state and bounds in Neo X base units.
+	pub async fn native_config(&self) -> Result<NeoXBridgeEVM::NativeConfig, ContractError> {
+		let state = self.contract.nativeBridge().call().await.map_err(|err| {
+			ContractError::InvalidStateError(format!("Neo X native bridge configuration: {err}"))
+		})?;
+		if state.paused {
+			return Err(ContractError::InvalidStateError("Neo X native bridge is paused".into()));
+		}
+		Ok(state.config)
+	}
+
+	/// Query a custom bridge implementing the original getFee method.
+	/// For the v3 native bridge use [Self::native_config].
 	pub async fn get_fee(&self, token: Address) -> Result<U256, alloy::contract::Error> {
 		self.contract.getFee(token).call().await
 	}

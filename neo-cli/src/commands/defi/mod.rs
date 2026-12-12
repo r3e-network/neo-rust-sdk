@@ -1,15 +1,4 @@
-// DeFi Module for Neo CLI
-//
-// This module provides production-backed token commands for Neo N3 DeFi workflows.
-//
-// Current support includes:
-//  - NEP-17 token metadata lookup
-//  - NEP-17 balance checks
-//  - NEP-17 transfers
-//
-// Feature Requirements:
-//  - The `futures` feature is required for all async operations in this module
-//  - `ledger` feature provides optional hardware wallet support
+//! Inspect NEP-17 token metadata and balances and submit token transfers.
 
 pub mod tokens;
 mod types;
@@ -17,15 +6,9 @@ pub mod utils;
 
 use crate::{commands::wallet::CliState, errors::CliError};
 use clap::Args;
-use neo3::prelude::*;
-use primitive_types::H160;
-use std::{path::PathBuf, str::FromStr}; // Import AddressExtension trait for address_to_scripthash
+use std::path::PathBuf;
 
-/// DeFi operations on Neo blockchain
-///
-/// This module provides commands for interacting with various DeFi protocols
-/// available on the Neo blockchain, including token management, swaps, liquidity
-/// provision, staking, and more.
+/// Inspect and transfer NEP-17 tokens.
 #[derive(Args, Debug, Clone)]
 pub struct DefiArgs {
 	/// Path to wallet file
@@ -74,58 +57,13 @@ pub enum DefiCommands {
 		/// Amount to transfer
 		amount: String,
 
-		/// Optional data to include with the transfer
+		/// Optional UTF-8 text sent as the fourth transfer parameter
 		data: Option<String>,
-	},
-}
 
-/// Create a ContractParameter from an address or script hash string
-///
-/// # Arguments
-/// * `value` - Address or script hash string
-///
-/// # Returns
-/// * `Result<ContractParameter, CliError>` - ContractParameter with the script hash or error
-pub fn create_h160_param(value: &str) -> Result<ContractParameter, CliError> {
-	// Try to parse as an address first
-	match Address::from_str(value) {
-		Ok(address) => {
-			// Use address_to_scripthash method instead of address_to_script_hash
-			match address.address_to_scripthash() {
-				Ok(script_hash) => return Ok(ContractParameter::h160(&script_hash)),
-				Err(e) => {
-					// Address format is valid but conversion failed
-					return Err(CliError::InvalidArgument(
-						format!("Failed to convert address to script hash: {}", value),
-						e.to_string(),
-					));
-				},
-			}
-		},
-		Err(_) => {
-			// Not an address, try as a script hash
-			match H160::from_str(value) {
-				Ok(script_hash) => return Ok(ContractParameter::h160(&script_hash)),
-				Err(_) => {
-					// Try handling common token symbols
-					match value.to_uppercase().as_str() {
-						"NEO" => {
-							return create_h160_param("ef4073a0f2b305a38ec4050e4d3d28bc40ea63f5");
-						},
-						"GAS" => {
-							return create_h160_param("d2a4cff31913016155e38e474a2c06d08be276cf");
-						},
-						_ => {
-							return Err(CliError::InvalidArgument(
-								format!("Invalid address or script hash: {}", value),
-								"Please provide a valid Neo address or script hash".to_string(),
-							));
-						},
-					}
-				},
-			}
-		},
-	}
+		/// Simulate using the sender address without signing or broadcasting
+		#[arg(long)]
+		dry_run: bool,
+	},
 }
 
 /// Handle DeFi command processing
@@ -146,8 +84,25 @@ pub async fn handle_defi_command(args: DefiArgs, state: &mut CliState) -> Result
 		DefiCommands::Balance { contract, address } => {
 			tokens::get_token_balance(&contract, &address, state).await
 		},
-		DefiCommands::Transfer { token, to, amount, data: _ } => {
-			tokens::transfer_token(&token, &to, &amount, state).await
+		DefiCommands::Transfer { token, to, amount, data, dry_run } => {
+			if let Some(path) = args.wallet {
+				state.wallet = Some(utils::load_wallet(&path, args.password.as_deref()).await?);
+				state.wallet_path = Some(path);
+				state.wallet_password = args.password;
+			} else if args.password.is_some() {
+				return Err(CliError::InvalidInput("Supply --wallet with --password".into()));
+			}
+			if state.wallet.is_none() {
+				return Err(CliError::Wallet("Specify de-fi --wallet PATH before transfer".into()));
+			}
+			tokens::transfer_token(
+				&token,
+				&to,
+				&amount,
+				tokens::TransferOptions { data, dry_run, ..Default::default() },
+				state,
+			)
+			.await
 		},
 	}
 }

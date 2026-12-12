@@ -3,7 +3,7 @@ use std::fmt;
 use p256::ecdsa::Signature;
 use primitive_types::H256;
 use serde::{Deserialize, Serialize};
-use signature::hazmat::{PrehashSigner, PrehashVerifier};
+use signature::hazmat::PrehashSigner;
 
 use crate::{
 	neo_builder::{Transaction, TransactionError},
@@ -13,18 +13,26 @@ use crate::{
 	neo_wallets::WalletError,
 };
 
-/// A Neo private-public key pair which can be used for signing messages.
+/// Sign messages and transactions with a local or external P-256 signer.
 ///
-/// # Examples
+/// `LocalWallet` uses an `Account`. The detached signature can be converted
+/// to the SDK's raw signature type for witness assembly.
 ///
-/// ## Signing and Verifying a message
+/// ```
+/// use neo3::{
+///     neo_protocol::{Account, AccountTrait},
+///     neo_wallets::LocalWallet,
+///     neo_crypto::Secp256r1Signature,
+/// };
+/// use primitive_types::H256;
 ///
-/// The wallet can be used to produce ECDSA [`p256::NistP256`] objects, which can be
-/// then verified.
-///
-/// See integration tests for end-to-end signing examples.
-///
-/// [`p256::NistP256`]: p256::NistP256
+/// let account = Account::create()?;
+/// let address = account.get_address();
+/// let wallet = LocalWallet::new_with_signer(account, address).with_network(42u32);
+/// let signature: Secp256r1Signature = wallet.sign_hash(H256::repeat_byte(7))?.into();
+/// assert_eq!(signature.to_bytes().len(), 64);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WalletSigner<D: PrehashSigner<Signature>> {
 	/// The WalletSigner's private Key
@@ -51,30 +59,19 @@ impl<D: PrehashSigner<Signature>> WalletSigner<D> {
 }
 
 impl<D: Sync + Send + PrehashSigner<Signature>> WalletSigner<D> {
-	/// Signs a given `Transaction`, using the wallet's private key.
-	///
-	/// # Arguments
-	///
-	/// * `tx` - A reference to the transaction to be signed.
-	///
-	/// # Returns
-	///
-	/// A `Result` containing the `p256::NistP256` of the transaction, or a `WalletError` on failure.
-	/// Signs a given `Transaction`, using the wallet's private key.
-	///
-	/// Computes the transaction hash data and signs the resulting prehash.
+	/// Check the transaction, existing standard witnesses and configured
+	/// network before asking the signer for a detached P-256 signature.
+	/// Multisig participants can sign the same unsigned transaction.
 	pub async fn sign_transaction<'a, P: JsonRpcProvider + 'static>(
 		&self,
 		tx: &Transaction<'a, P>,
 	) -> Result<Signature, WalletError> {
-		let hash_data = tx.get_hash_data().await.map_err(|e| {
-			WalletError::TransactionError(TransactionError::TransactionConfiguration(format!(
-				"Failed to get transaction hash data: {}",
-				e
-			)))
+		let expected = self.network.map(u32::try_from).transpose().map_err(|_| {
+			TransactionError::TransactionConfiguration("N3 network magic must fit in u32".into())
 		})?;
-
-		self.signer.sign_prehash(&hash_data).map_err(|_| WalletError::SignHashError)
+		let hash_data = tx.checked_signing_data(expected).await?;
+		let digest = hash_data.sha256();
+		self.signer.sign_prehash(&digest).map_err(|_| WalletError::SignHashError)
 	}
 
 	/// Signs a given hash directly, without performing any additional hashing.
@@ -124,7 +121,9 @@ impl<D: Sync + Send + PrehashSigner<Signature>> WalletSigner<D> {
 		self.network
 	}
 
-	/// Associates the wallet with a specific network ID.
+	/// Require a matching N3 network magic for transaction signing.
+	/// Values above u32::MAX are rejected at signing time.
+	#[must_use]
 	pub fn with_network<T: Into<u64>>(mut self, network: T) -> Self {
 		self.network = Some(network.into());
 		self
@@ -132,11 +131,11 @@ impl<D: Sync + Send + PrehashSigner<Signature>> WalletSigner<D> {
 }
 
 // do not log the signer
-impl<D: PrehashSigner<Signature> + PrehashVerifier<Signature>> fmt::Debug for WalletSigner<D> {
+impl<D: PrehashSigner<Signature>> fmt::Debug for WalletSigner<D> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.debug_struct("WalletSigner")
 			.field("address", &self.address)
-			.field("chain_Id", &self.network)
+			.field("network", &self.network)
 			.finish()
 	}
 }

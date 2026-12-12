@@ -15,6 +15,8 @@
 //!   the lightweight in-process subscriber.
 
 use super::LogFormat;
+#[doc(hidden)]
+pub use ::tracing as __tracing;
 use tracing::Level;
 
 /// Field name used to attach a correlation/request ID to spans.
@@ -36,14 +38,18 @@ pub const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 /// the heavy `otlp` feature.
 #[must_use]
 pub fn resolve_otlp_endpoint(configured: &str) -> Option<String> {
+	resolve_otlp_endpoint_with(configured, || std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
+}
+
+fn resolve_otlp_endpoint_with(
+	configured: &str,
+	fallback: impl FnOnce() -> Option<String>,
+) -> Option<String> {
 	let trimmed = configured.trim();
 	if !trimmed.is_empty() {
 		return Some(trimmed.to_string());
 	}
-	std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-		.ok()
-		.map(|v| v.trim().to_string())
-		.filter(|v| !v.is_empty())
+	fallback().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 /// Parse a log level string into a [`tracing::Level`].
@@ -317,7 +323,11 @@ pub fn adopt_or_new_correlation_id(header_value: Option<&str>) -> (String, Corre
 #[macro_export]
 macro_rules! trace_transaction {
 	($tx_type:expr, $network:expr, $body:block) => {{
-		let span = tracing::info_span!("neo.transaction", tx_type = $tx_type, network = $network);
+		let span = $crate::monitoring::tracing::__tracing::info_span!(
+			"neo.transaction",
+			tx_type = $tx_type,
+			network = $network
+		);
 		let _guard = span.enter();
 		$body
 	}};
@@ -327,7 +337,11 @@ macro_rules! trace_transaction {
 #[macro_export]
 macro_rules! trace_rpc {
 	($method:expr, $endpoint:expr, $body:block) => {{
-		let span = tracing::info_span!("neo.rpc", method = $method, endpoint = $endpoint);
+		let span = $crate::monitoring::tracing::__tracing::info_span!(
+			"neo.rpc",
+			method = $method,
+			endpoint = $endpoint
+		);
 		let _guard = span.enter();
 		$body
 	}};
@@ -337,8 +351,11 @@ macro_rules! trace_rpc {
 #[macro_export]
 macro_rules! trace_contract {
 	($contract:expr, $operation:expr, $body:block) => {{
-		let span =
-			tracing::info_span!("neo.contract", contract = $contract, operation = $operation);
+		let span = $crate::monitoring::tracing::__tracing::info_span!(
+			"neo.contract",
+			contract = $contract,
+			operation = $operation
+		);
 		let _guard = span.enter();
 		$body
 	}};
@@ -570,10 +587,12 @@ mod tests {
 	#[test]
 	fn resolve_otlp_endpoint_trims_and_rejects_blank() {
 		assert_eq!(resolve_otlp_endpoint("  http://c:4317  "), Some("http://c:4317".to_string()));
-		// Blank configured + no env var (cleared) => None.
-		// SAFETY: test-only; no other thread reads the environment here.
-		unsafe { std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT") };
-		assert_eq!(resolve_otlp_endpoint("   "), None);
+		assert_eq!(resolve_otlp_endpoint_with("   ", || None), None);
+		assert_eq!(resolve_otlp_endpoint_with("", || Some("  ".into())), None);
+		assert_eq!(
+			resolve_otlp_endpoint_with("", || Some(" http://c:4317 ".into())).as_deref(),
+			Some("http://c:4317")
+		);
 	}
 
 	// ---- (e) Correlation ID cross-process propagation helpers ---------------

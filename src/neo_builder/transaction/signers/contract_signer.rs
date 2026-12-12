@@ -12,7 +12,7 @@ use crate::{
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
-use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
@@ -22,49 +22,71 @@ use std::hash::{Hash, Hasher};
 ///
 /// This struct contains information about the contract signer, including
 /// the signer hash, scopes, allowed contracts, allowed groups, and witness rules.
-#[derive(Debug, Clone, Serialize, PartialEq, Deserialize, Getters, Setters)]
+#[derive(Debug, Clone, Serialize, PartialEq, Getters, Setters)]
 pub struct ContractSigner {
-	#[serde(
-		serialize_with = "serialize_script_hash",
-		deserialize_with = "deserialize_script_hash"
-	)]
+	#[serde(serialize_with = "serialize_script_hash")]
 	signer_hash: H160,
-	#[serde(
-		rename = "scopes",
-		serialize_with = "serialize_scope",
-		deserialize_with = "deserialize_scope"
-	)]
+	#[serde(rename = "scopes", serialize_with = "serialize_scope")]
 	scope: WitnessScope,
-	#[serde(
-		serialize_with = "serialize_vec_script_hash",
-		deserialize_with = "deserialize_vec_script_hash"
-	)]
+	#[serde(serialize_with = "serialize_vec_script_hash")]
 	allowed_contracts: Vec<H160>,
-	#[serde(
-		serialize_with = "serialize_vec_public_key",
-		deserialize_with = "deserialize_vec_public_key"
-	)]
+	#[serde(serialize_with = "serialize_vec_public_key")]
 	allowed_groups: Vec<Secp256r1PublicKey>,
 	rules: Vec<WitnessRule>,
+	/// Parameters in VM push order, last method argument first.
 	#[getset(get = "pub")]
 	verify_params: Vec<ContractParameter>,
-	#[serde(
-		serialize_with = "serialize_script_hash",
-		deserialize_with = "deserialize_script_hash"
-	)]
-	#[serde(skip_deserializing)]
+	// Preserve the legacy standalone JSON field. The wire format uses signer_hash.
+	#[serde(serialize_with = "serialize_script_hash")]
 	contract_hash: H160,
+}
+
+impl<'de> Deserialize<'de> for ContractSigner {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		#[derive(Deserialize)]
+		struct Fields {
+			#[serde(deserialize_with = "deserialize_script_hash")]
+			signer_hash: H160,
+			#[serde(rename = "scopes", deserialize_with = "deserialize_scope")]
+			scope: WitnessScope,
+			#[serde(deserialize_with = "deserialize_vec_script_hash")]
+			allowed_contracts: Vec<H160>,
+			#[serde(deserialize_with = "deserialize_vec_public_key")]
+			allowed_groups: Vec<Secp256r1PublicKey>,
+			rules: Vec<WitnessRule>,
+			verify_params: Vec<ContractParameter>,
+			#[serde(
+				default,
+				deserialize_with = "crate::neo_types::deserialize_script_hash_option"
+			)]
+			contract_hash: Option<H160>,
+		}
+		let fields = Fields::deserialize(deserializer)?;
+		if fields.contract_hash.is_some_and(|hash| hash != fields.signer_hash) {
+			return Err(serde::de::Error::custom("Contract hash must match the signer hash"));
+		}
+		let signer = Self {
+			signer_hash: fields.signer_hash,
+			contract_hash: fields.signer_hash,
+			scope: fields.scope,
+			allowed_contracts: fields.allowed_contracts,
+			allowed_groups: fields.allowed_groups,
+			rules: fields.rules,
+			verify_params: fields.verify_params,
+		};
+		validate_signer_serialization(&signer).map_err(serde::de::Error::custom)?;
+		Ok(signer)
+	}
 }
 
 impl Hash for ContractSigner {
 	fn hash<H: Hasher>(&self, state: &mut H) {
 		self.signer_hash.hash(state);
 		self.scope.hash(state);
-		// self.allowed_contracts.hash(state);
-		// self.allowed_groups.hash(state);
+		self.allowed_contracts.hash(state);
+		self.allowed_groups.hash(state);
 		hash_rules(&self.rules, state);
 		self.verify_params.hash(state);
-		self.contract_hash.hash(state);
 	}
 }
 
@@ -79,6 +101,7 @@ impl SignerTrait for ContractSigner {
 
 	fn set_signer_hash(&mut self, signer_hash: H160) {
 		self.signer_hash = signer_hash;
+		self.contract_hash = signer_hash;
 	}
 
 	fn get_scope(&self) -> WitnessScope {
@@ -140,7 +163,7 @@ impl ContractSigner {
 	/// # Arguments
 	///
 	/// * `contract_hash` - The hash of the contract.
-	/// * `verify_params` - The parameters for contract verification.
+	/// * `verify_params` - Verification parameters in VM push order, last method argument first.
 	pub fn called_by_entry(contract_hash: H160, verify_params: &[ContractParameter]) -> Self {
 		Self::new(contract_hash, WitnessScope::CALLED_BY_ENTRY, verify_params.to_vec())
 	}
@@ -150,21 +173,20 @@ impl ContractSigner {
 	/// # Arguments
 	///
 	/// * `contract_hash` - The hash of the contract.
-	/// * `verify_params` - The parameters for contract verification.
+	/// * `verify_params` - Verification parameters in VM push order, last method argument first.
 	pub fn global(contract_hash: H160, verify_params: &[ContractParameter]) -> Self {
 		Self::new(contract_hash, WitnessScope::GLOBAL, verify_params.to_vec())
 	}
 
 	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
 		validate_signer_serialization(self)?;
-		self.encode(writer);
-		Ok(())
+		super::signer::write_signer(self.to_canonical(), writer)
 	}
 
 	pub fn try_to_array(&self) -> Result<Vec<u8>, TransactionError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 
 	/// Converts this signer into the canonical node payload, mapping the
@@ -214,12 +236,14 @@ impl NeoSerializable for ContractSigner {
 	}
 
 	/// Encodes through the canonical wire codec (`neo3_protocol::Signer`).
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(&self.to_canonical(), &mut binary_writer) {
+		if let Err(err) = self.try_encode(writer) {
 			tracing::warn!(error = %err, "Failed to encode contract signer");
 		}
-		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	/// Decodes through the canonical wire codec (`neo3_protocol::Signer`).
@@ -227,16 +251,10 @@ impl NeoSerializable for ContractSigner {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
+		// Parse with the canonical codec directly from the unread slice, then
 		// advance the real decoder by exactly the bytes the signer used.
-		let mut peek = reader.clone();
-		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to read contract signer: {}",
-				err
-			))
-		})?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let canonical = <CanonicalSigner as Serializable>::deserialize(&mut memory_reader)
 			.map_err(|err| {
 				TransactionError::TransactionConfiguration(format!(
@@ -245,7 +263,7 @@ impl NeoSerializable for ContractSigner {
 				))
 			})?;
 		let consumed = bytes.len() - memory_reader.remaining();
-		reader.read_bytes(consumed).map_err(|err| {
+		reader.advance(consumed).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
 				"Failed to consume contract signer: {}",
 				err
@@ -256,13 +274,8 @@ impl NeoSerializable for ContractSigner {
 
 	fn to_array(&self) -> Vec<u8> {
 		self.try_to_array().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = %err,
-				"Failed to serialize contract signer via safe path; falling back to legacy encoder"
-			);
-			let mut writer = Encoder::new();
-			self.encode(&mut writer);
-			writer.to_bytes()
+			tracing::warn!(error = %err, "Failed to encode contract signer");
+			Vec::new()
 		})
 	}
 }

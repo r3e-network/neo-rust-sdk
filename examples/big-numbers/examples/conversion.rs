@@ -1,12 +1,8 @@
-use neo3::prelude::U256;
-/// Neo N3 Big Number Conversion Example
-///
-/// This example demonstrates how to convert between different number types
-/// in Neo N3 contexts, including token amounts, gas values, and blockchain data.
-/// Safe conversion patterns prevent precision loss and overflow issues.
 use neo3::{
 	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_types::ScriptHash,
+	neo_contract::{FungibleTokenContract, TokenTrait},
+	prelude::U256,
+	sdk::{DecimalAmount, Token},
 };
 use std::str::FromStr;
 
@@ -18,8 +14,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// 1. Basic U256 conversions for Neo blockchain values
 	println!("\n1️⃣ Basic U256 Conversions");
 
-	// Start with a typical NEO token amount (1000 NEO with 8 decimals)
-	let neo_amount = U256::from(1000u64) * U256::from(100_000_000u64);
+	// Native NEO is indivisible. Its base units are whole NEO.
+	let neo_amount = U256::from(1000u64);
 	println!("   💎 NEO Amount (raw): {neo_amount}");
 
 	// Safe conversions to smaller types
@@ -32,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   📊 As string: {as_string}");
 
 	// Convert to human-readable format
-	let human_readable = convert_to_token_amount(neo_amount, 8);
+	let human_readable = convert_to_token_amount(neo_amount, 0);
 	println!("   👤 Human readable: {human_readable} NEO");
 
 	// 2. Conversion from different input types
@@ -70,35 +66,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 			println!("   ✅ Connected to Neo RPC");
 
 			// Get GAS total supply and convert to different formats
-			let gas_hash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-
-			match client.invoke_function(&gas_hash, "totalSupply".to_string(), vec![], None).await {
-				Ok(result) => {
-					if let Some(stack_item) = result.stack.first()
-						&& let Some(total_supply) = stack_item.as_int()
-					{
-						let supply_u256 = U256::from(total_supply as u64);
-
-						println!("   ⛽ GAS Total Supply Conversions:");
-						println!("       Raw value: {supply_u256}");
-						println!("       As u64: {}", supply_u256.as_u64());
-						println!("       As string: {supply_u256}");
-						println!(
-							"       Human readable: {} GAS",
-							convert_to_token_amount(supply_u256, 8)
-						);
-
-						// Convert to different bases
-						println!("       Hex: 0x{supply_u256:x}");
-						println!("       Scientific: {:.2e}", supply_u256.as_u64() as f64);
-
-						// Convert to bytes for storage/transmission
-						let bytes = supply_u256.to_big_endian();
-						println!("       As bytes (first 8): {:?}...", &bytes[0..8]);
-					}
-				},
-				Err(e) => println!("   ❌ Failed to get total supply: {e}"),
+			let gas = FungibleTokenContract::new(&Token::GAS.contract_hash(), Some(&client));
+			let total_supply = gas.get_total_supply_exact().await?;
+			let supply_u256 = U256::from_dec_str(&total_supply.to_string())?;
+			println!("   ⛽ GAS Total Supply Conversions:");
+			println!("       Raw value: {supply_u256}");
+			if let Some(supply) = safe_convert_to_u64(supply_u256) {
+				println!("       As u64: {supply}");
 			}
+			println!("       Human readable: {} GAS", convert_to_token_amount(supply_u256, 8));
+			println!("       Hex: 0x{supply_u256:x}");
+			println!("       Scientific (approximate): {:.2e}", safe_convert_to_f64(supply_u256));
+			let bytes = supply_u256.to_big_endian();
+			println!("       As bytes (first 8): {:?}...", &bytes[..8]);
 		}
 	} else {
 		println!("   ℹ️ Set NEO_RPC_URL to run the live network conversion (skipped).");
@@ -155,8 +135,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("   💰 Total fee: {total_fee} ({} GAS)", convert_to_token_amount(total_fee, 8));
 
 	// Convert to different units
-	println!("   📊 Total fee in micro-GAS: {total_fee}");
-	println!("   📊 Total fee in wei-equivalent: {}", total_fee * U256::from(10_000_000_000u64));
+	println!("   📊 Total fee in datoshi: {total_fee}");
+	println!(
+		"   📊 Same GAS amount in Neo X base units: {}",
+		total_fee * U256::from(10_000_000_000u64)
+	);
 
 	// 7. Boundary and edge case conversions
 	println!("\n7️⃣ Boundary and Edge Case Conversions");
@@ -184,8 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	);
 
 	println!("\n✅ Big number conversion example completed!");
-	println!("💡 These conversion patterns ensure safe handling of Neo N3 values");
-	println!("   without precision loss or overflow issues");
+	println!("💡 Keep exact integer amounts for arithmetic. Use rounded values only for display.");
 
 	Ok(())
 }
@@ -221,49 +203,52 @@ fn convert_for_display(value: U256) -> String {
 	} else if value < U256::from(1_000_000_000u64) {
 		format!("{:.1}M", value.as_u64() as f64 / 1_000_000.0)
 	} else {
-		format!("{:.1}B", value.as_u64() as f64 / 1_000_000_000.0)
+		format!("{:.1}B", safe_convert_to_f64(value) / 1_000_000_000.0)
 	}
 }
 
-/// Convert token string (like "123.45") to raw amount with decimals
+/// Parse exactly and reject nonzero fractional digits beyond the token scale.
 fn parse_token_amount(amount_str: &str, decimals: u8) -> Result<U256, Box<dyn std::error::Error>> {
-	let parts: Vec<&str> = amount_str.split('.').collect();
-
-	let integer_part = parts[0].parse::<u64>()?;
-	let fractional_part = if parts.len() > 1 {
-		let frac_str = format!("{:0<width$}", parts[1], width = decimals as usize);
-		let truncated = if frac_str.len() > decimals as usize {
-			&frac_str[0..decimals as usize]
-		} else {
-			&frac_str
-		};
-		truncated.parse::<u64>()?
-	} else {
-		0
-	};
-
-	let multiplier = U256::from(10u64).pow(U256::from(decimals));
-	let integer_amount = U256::from(integer_part) * multiplier;
-	let fractional_amount = U256::from(fractional_part);
-
-	Ok(integer_amount + fractional_amount)
+	let amount = DecimalAmount::parse(amount_str, decimals)?;
+	Ok(U256::from_dec_str(amount.raw())?)
 }
 
-/// Convert raw token amount to human-readable string
+/// Place the decimal point without constructing 10^decimals in U256.
 fn convert_to_token_amount(amount: U256, decimals: u8) -> String {
-	let divisor = U256::from(10u64).pow(U256::from(decimals));
-	let integer_part = amount / divisor;
-	let fractional_part = amount % divisor;
+	DecimalAmount::try_from_raw(amount.to_string(), decimals)
+		.expect("U256 always formats as unsigned base-10 digits")
+		.to_string()
+}
 
-	if fractional_part.is_zero() {
-		integer_part.to_string()
-	} else {
-		let frac_str = format!("{fractional_part:0width$}", width = decimals as usize);
-		let trimmed = frac_str.trim_end_matches('0');
-		if trimmed.is_empty() {
-			integer_part.to_string()
-		} else {
-			format!("{integer_part}.{trimmed}")
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn full_width_values_round_trip_at_all_token_scales() {
+		for amount in [U256::zero(), U256::one(), U256::max_value()] {
+			for decimals in [0, 8, 18, 78, 255] {
+				let text = convert_to_token_amount(amount, decimals);
+				assert_eq!(parse_token_amount(&text, decimals).unwrap(), amount);
+			}
 		}
+		assert_eq!(convert_to_token_amount(U256::from(1000), 0), "1000");
+		assert_eq!(convert_to_token_amount(U256::one(), 8), "0.00000001");
+	}
+
+	#[test]
+	fn parsing_rejects_overflow_invalid_input_and_lost_precision() {
+		for text in ["1.2.3", "1.000000001", "1.1234567é", "-1"] {
+			assert!(parse_token_amount(text, 8).is_err());
+		}
+		assert!(parse_token_amount("0.1", 0).is_err());
+		assert!(parse_token_amount(&U256::max_value().to_string(), 1).is_err());
+	}
+
+	#[test]
+	fn abbreviated_display_handles_values_beyond_u64() {
+		let large = U256::from(u64::MAX) * U256::from(1000);
+		assert_eq!(safe_convert_to_u64(large), None);
+		assert!(convert_for_display(large).ends_with('B'));
 	}
 }

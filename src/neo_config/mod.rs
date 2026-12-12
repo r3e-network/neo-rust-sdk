@@ -1,14 +1,11 @@
 //! Network and runtime configuration for the Neo N3 SDK.
 //!
-//! This module owns the global, mutable view of which Neo N3 network the
-//! SDK is targeting (MainNet vs TestNet vs PrivateNet), the magic numbers
-//! and constants associated with each network, and the helpers used by
-//! transaction-builder code paths to look those values up.
-//!
-//! Most application code should _not_ touch this module directly — instead,
-//! pass a [`sdk::Network`](crate::sdk::Network) value to
-//! [`sdk::Neo::builder()`](crate::sdk::Neo::builder), which configures the
-//! relevant constants internally.
+//! [`NeoConfig`] contains offline presets and the process-wide defaults.
+//! [`Neo::builder`](crate::sdk::Neo::builder) verifies built-in networks
+//! against the connected node. It keeps the node's network magic and
+//! transaction validity limit on the client, leaving global defaults alone.
+//! Use [`NeoBuilder::expected_network_magic`](crate::sdk::NeoBuilder::expected_network_magic)
+//! to require a particular chain for a custom RPC endpoint.
 //!
 //! ## What's here
 //!

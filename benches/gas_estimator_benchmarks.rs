@@ -1,31 +1,16 @@
-//! Gas estimation and script-building benchmarks for the Neo Rust SDK.
+//! Local fee and script-building benchmarks.
 //!
-//! Establishes baselines for fee-calculation accuracy math and the script
-//! assembly that feeds the gas estimator under load.
-//!
-//! Run with:
-//! ```bash
-//! cargo criterion --bench gas_estimator_benchmarks
-//! cargo bench     --bench gas_estimator_benchmarks
-//! ```
-//!
-//! ## Performance Baselines (v3.3.0, x86_64, release profile)
-//!
-//! | Operation                          | Class | Target p50 | Target p99 |
-//! |------------------------------------|-------|-----------:|-----------:|
-//! | `accuracy_calculation`             | micro |   ~5 ns    |   <50 ns   |
-//! | `calculate_margin/*`               | micro |   ~2 ns    |   <20 ns   |
-//! | `build_script_size/1000`           | macro |   ~40 µs   |   <120 µs  |
-//! | `simple_script`                    | micro |   ~200 ns  |   <1 µs    |
-//! | `complex_script` (100 pushes+pack) | macro |   ~5 µs    |   <20 µs   |
-//!
-//! Authoritative numbers live in `target/criterion/**/estimates.json`.
+//! Run cargo bench --locked -p neo3 --bench gas_estimator_benchmarks.
+//! The fee cases exercise the SDK's integer priority margins and both wire
+//! formats for gas consumption. The decimal cases include NEP-11 shares and
+//! NEP-17 amounts. These measurements exclude RPC latency.
 
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use neo3::neo_builder::{GasEstimator, ScriptBuilder, ScriptBuilderExt};
+use neo3::neo_builder::{GasEstimator, ScriptBuilder, ScriptBuilderExt, parse_gas_consumed};
 use neo3::neo_types::OpCode;
+use neo3::sdk::{DecimalAmount, FeePriority};
 use num_bigint::BigInt;
 
 fn configured_group<'a>(
@@ -58,19 +43,19 @@ fn bench_gas_calculations(c: &mut Criterion) {
 		})
 	});
 
-	// Fee margin computation under a spread of gas magnitudes (time under load).
-	for gas_value in [100i64, 1_000, 10_000, 100_000, 1_000_000, 10_000_000] {
+	// Use distinct IDs so legacy floating-point measurements cannot serve as
+	// the baseline for the SDK's integer fee policy.
+	for gas in [1u64, 25, 1_000, 984_030, 10_000_000, i64::MAX as u64] {
+		group.bench_with_input(BenchmarkId::new("apply_medium_priority", gas), &gas, |b, &base| {
+			b.iter(|| FeePriority::Medium.apply(std::hint::black_box(base)))
+		});
+	}
+	for (format, quote) in [("base_units", "984030"), ("decimal", "0.0098403")] {
+		assert_eq!(parse_gas_consumed(quote).unwrap(), 984_030);
 		group.bench_with_input(
-			BenchmarkId::new("calculate_margin", gas_value),
-			&gas_value,
-			|b, &gas| {
-				b.iter(|| {
-					let base = std::hint::black_box(gas);
-					let margin_percent = std::hint::black_box(15i64);
-					let margin = (base as f64 * (margin_percent as f64 / 100.0)) as i64;
-					std::hint::black_box(base + margin)
-				})
-			},
+			BenchmarkId::new("parse_gas_consumed", format),
+			&quote,
+			|b, quote| b.iter(|| parse_gas_consumed(std::hint::black_box(quote)).unwrap()),
 		);
 	}
 
@@ -80,6 +65,33 @@ fn bench_gas_calculations(c: &mut Criterion) {
 // ---------------------------------------------------------------------------
 // MICRO / MACRO BENCHMARKS: script assembly feeding fee estimation
 // ---------------------------------------------------------------------------
+
+/// Exact display input to base units and back, including high precision.
+fn bench_decimal_amounts(c: &mut Criterion) {
+	let mut group = configured_group(c, "amounts/parse_and_format", 100);
+	for (text, scale, expected) in [
+		("42", 0, "42"),
+		("0.05", 2, "5"),
+		("0.00000001", 8, "1"),
+		("0.98765432109876543210", 20, "98765432109876543210"),
+	] {
+		let amount = DecimalAmount::parse(text, scale).unwrap();
+		assert_eq!(amount.raw(), expected);
+		assert_eq!(amount.to_fixed_string(), text);
+		group.bench_with_input(
+			BenchmarkId::from_parameter(scale),
+			&(text, scale),
+			|b, &(text, scale)| {
+				b.iter(|| {
+					DecimalAmount::parse(std::hint::black_box(text), std::hint::black_box(scale))
+						.unwrap()
+						.to_fixed_string()
+				});
+			},
+		);
+	}
+	group.finish();
+}
 
 /// Small, fixed-shape scripts (micro) and a packed 100-element script (macro).
 fn bench_script_building(c: &mut Criterion) {
@@ -182,6 +194,7 @@ fn bench_opcode_emission(c: &mut Criterion) {
 criterion_group!(
 	gas_benches,
 	bench_gas_calculations,
+	bench_decimal_amounts,
 	bench_script_building,
 	bench_script_sizes,
 	bench_opcode_emission,

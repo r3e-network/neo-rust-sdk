@@ -4,7 +4,6 @@ use crate::{
 	Address, AddressOrScriptHash, Base64Encode, ContractParameterType, ScriptHashExtension,
 	StringExt,
 	builder::VerificationScript,
-	codec::NeoSerializable,
 	neo_protocol::Account,
 	neo_wallets::{NEP6Contract, NEP6Parameter, WalletError},
 };
@@ -53,7 +52,11 @@ pub struct NEP6Account {
 	/// An optional additional data associated with the account.
 	#[getset(get = "pub")]
 	#[serde(skip_serializing_if = "Option::is_none")]
-	#[serde(rename = "extra")]
+	#[serde(
+		rename = "extra",
+		default,
+		deserialize_with = "crate::neo_wallets::wallet::nep6wallet::deserialize_extra_map"
+	)]
 	pub extra: Option<HashMap<String, String>>,
 }
 
@@ -140,8 +143,8 @@ impl NEP6Account {
 
 		let mut parameters = Vec::new();
 		if let Some(verification_script) = &account.verification_script {
-			if verification_script.is_multi_sig() {
-				for i in 0..verification_script.get_nr_of_accounts()? {
+			if let Some((threshold, _)) = verification_script.multi_sig_parameters() {
+				for i in 0..threshold {
 					parameters.push(NEP6Parameter {
 						param_name: format!("signature{i}"),
 						param_type: ContractParameterType::Signature,
@@ -160,7 +163,7 @@ impl NEP6Account {
 				script: account
 					.verification_script
 					.as_ref()
-					.map(|script| script.to_array().to_base64()),
+					.map(|script| script.script().to_base64()),
 				is_deployed: false,
 				nep6_parameters: parameters,
 			})
@@ -198,33 +201,21 @@ impl NEP6Account {
 	/// let account = nep6_account.to_account();
 	/// ```
 	pub fn to_account(&self) -> Result<Account, WalletError> {
-		let mut verification_script: Option<VerificationScript> = None;
-		let mut signing_threshold: Option<u8> = None;
-		let mut nr_of_participants: Option<u8> = None;
-
-		if let Some(contract) = &self.contract
-			&& contract.script.is_some()
-		{
-			verification_script = Some(VerificationScript::from(
-				contract
-					.script
-					.clone()
-					.ok_or_else(|| {
-						WalletError::AccountState("Contract script is missing".to_string())
-					})?
-					.base64_decoded()
-					.map_err(|e| {
-						WalletError::AccountState(format!("Failed to decode base64 script: {}", e))
-					})?,
-			));
-
-			if let Some(script) = verification_script.as_ref()
-				&& script.is_multi_sig()
-			{
-				signing_threshold = Some(script.get_signing_threshold()? as u8);
-				nr_of_participants = Some(script.get_nr_of_accounts()? as u8);
-			}
-		}
+		let verification_script = self
+			.contract
+			.as_ref()
+			.and_then(|c| c.script.as_ref())
+			.map(|encoded| {
+				encoded.base64_decoded().map(VerificationScript::from).map_err(|e| {
+					WalletError::AccountState(format!("Failed to decode base64 script: {e}"))
+				})
+			})
+			.transpose()?;
+		let (signing_threshold, nr_of_participants) =
+			match verification_script.as_ref().and_then(VerificationScript::multi_sig_parameters) {
+				Some((threshold, keys)) => (Some(threshold as u32), Some(keys.len() as u32)),
+				None => (None, None),
+			};
 
 		let script_hash = if self.address.is_empty() {
 			if let Some(script) = verification_script.as_ref() {
@@ -237,10 +228,21 @@ impl NEP6Account {
 				));
 			}
 		} else {
-			let address = self.address.clone();
-			H160::from_address(&address).map_err(|e| {
-				WalletError::AccountState(format!("Invalid address '{address}': {e}"))
-			})?
+			let hash = H160::from_address(&self.address).map_err(|e| {
+				WalletError::AccountState(format!("Invalid address '{}': {e}", self.address))
+			})?;
+			// A deployed contract is identified by its deployment hash. A local
+			// verification script must hash to the address carried by the wallet.
+			if self.contract.as_ref().is_some_and(|c| !c.is_deployed)
+				&& let Some(script) = verification_script.as_ref()
+				&& !script.script().is_empty()
+				&& script.hash() != hash
+			{
+				return Err(WalletError::AccountState(
+					"Verification script does not match the NEP-6 account address".into(),
+				));
+			}
+			hash
 		};
 
 		Ok(Account {
@@ -251,8 +253,8 @@ impl NEP6Account {
 			is_default: self.is_default,
 			is_locked: self.lock,
 			encrypted_private_key: self.key.clone(),
-			signing_threshold: signing_threshold.map(|s| s as u32),
-			nr_of_participants: nr_of_participants.map(|s| s as u32),
+			signing_threshold,
+			nr_of_participants,
 			wallet: None,
 		})
 	}
@@ -291,7 +293,7 @@ mod tests {
 	use crate::{
 		ContractParameterType,
 		config::TestConstants,
-		crypto::{KeyPair, KeyPairExt, PrivateKeyExtension, Secp256r1PrivateKey, Secp256r1PublicKey},
+		crypto::{KeyPair, KeyPairExt, Secp256r1PrivateKey, Secp256r1PublicKey},
 		neo_clients::ProviderError,
 		neo_protocol::{Account, AccountTrait, NEP2},
 		neo_types::Base64Encode,
@@ -351,7 +353,7 @@ mod tests {
 	fn test_decrypt_encrypted_only_account_repairs_script_hash() {
 		let private_key_bytes = hex::decode(TestConstants::DEFAULT_ACCOUNT_PRIVATE_KEY)
 			.expect("Should be able to decode valid hex in test");
-		let private_key = Secp256r1PrivateKey::from_bytes(&private_key_bytes)
+		let _private_key = Secp256r1PrivateKey::from_bytes(&private_key_bytes)
 			.expect("Should be able to create private key from valid bytes in test");
 
 		let key_pair = KeyPair::from_private_key(&private_key_bytes)
@@ -600,5 +602,50 @@ mod tests {
 				.param_type(),
 			&ContractParameterType::Signature
 		);
+	}
+
+	#[test]
+	fn nep6_checks_local_verification_script_against_the_account_address() {
+		let account =
+			Account::from_public_key(&KeyPair::generate().unwrap().public_key_ref()).unwrap();
+		let mut entry = NEP6Account::from_account(&account).unwrap();
+		assert_eq!(entry.to_account().unwrap().get_script_hash(), account.get_script_hash());
+		entry.address = Account::create().unwrap().get_address();
+		assert!(entry.to_account().is_err());
+		entry.contract.as_mut().unwrap().is_deployed = true;
+		assert!(entry.to_account().is_ok());
+	}
+
+	#[test]
+	fn test_nep6_from_account_and_to_account_round_trip() {
+		let kp = KeyPair::generate().unwrap();
+		let mut account = Account::from_key_pair(kp, None, None).unwrap();
+		let fast_params = scrypt::Params::new(4, 8, 1).unwrap();
+		account.encrypt_private_key_with_params("test-pass", &fast_params).unwrap();
+		let nep6 = NEP6Account::from_account(&account).unwrap();
+		let restored = nep6.to_account().unwrap();
+
+		assert_eq!(restored.get_script_hash(), account.get_script_hash());
+		assert_eq!(restored.verification_script, account.verification_script);
+		assert_eq!(restored.encrypted_private_key, account.encrypted_private_key);
+	}
+
+	#[test]
+	fn test_nep6_account_deserializes_mixed_extra_values() {
+		let json = serde_json::json!({
+			"address": "NLnyLtep7jwyq1qhNPkwXbJpurC4jUT8ke",
+			"isDefault": false,
+			"lock": false,
+			"extra": {
+				"index": 7,
+				"hardware": true,
+				"note": "ledger"
+			}
+		});
+		let account: NEP6Account = serde_json::from_value(json).unwrap();
+		let extra = account.extra().as_ref().unwrap();
+		assert_eq!(extra.get("index").map(String::as_str), Some("7"));
+		assert_eq!(extra.get("hardware").map(String::as_str), Some("true"));
+		assert_eq!(extra.get("note").map(String::as_str), Some("ledger"));
 	}
 }

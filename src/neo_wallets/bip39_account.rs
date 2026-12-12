@@ -98,11 +98,11 @@ impl Bip39Account {
 			Mnemonic::generate_in_with(&mut rng, Language::English, 24).map_err(|e| {
 				Box::<dyn std::error::Error>::from(format!("Failed to generate mnemonic: {e}"))
 			})?;
-		let seed = mnemonic.to_seed(password);
+		let seed = zeroize::Zeroizing::new(mnemonic.to_seed(password));
 
 		let mut hasher = Sha256::new();
-		hasher.update(seed);
-		let private_key = hasher.finalize();
+		hasher.update(seed.as_ref());
+		let private_key = zeroize::Zeroizing::new(hasher.finalize());
 
 		let key_pair = KeyPair::from_private_key(private_key.as_ref()).map_err(|e| {
 			Box::<dyn std::error::Error>::from(format!("Failed to create key pair: {e}"))
@@ -142,11 +142,11 @@ impl Bip39Account {
 		mnemonic: &str,
 	) -> Result<Self, Box<dyn std::error::Error>> {
 		let mnemonic = Mnemonic::parse_in(Language::English, mnemonic)?;
-		let seed = mnemonic.to_seed(password);
+		let seed = zeroize::Zeroizing::new(mnemonic.to_seed(password));
 
 		let mut hasher = Sha256::new();
-		hasher.update(seed);
-		let private_key = hasher.finalize();
+		hasher.update(seed.as_ref());
+		let private_key = zeroize::Zeroizing::new(hasher.finalize());
 
 		let key_pair = KeyPair::from_private_key(private_key.as_ref()).map_err(|e| {
 			Box::<dyn std::error::Error>::from(format!("Failed to create key pair: {e}"))

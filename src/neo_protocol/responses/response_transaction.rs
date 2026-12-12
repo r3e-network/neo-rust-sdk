@@ -1,14 +1,14 @@
 use super::{RTransactionSigner, TransactionAttributeEnum};
+use crate::neo_types::{deserialize_vm_state, serialize_vm_state};
 use crate::{TypeError, neo_protocol::NeoWitness};
 use getset::{CopyGetters, Getters, MutGetters, Setters};
 use neo3_vm::VmState;
 use primitive_types::H256;
 use serde::{Deserialize, Serialize};
-use crate::neo_types::{deserialize_vm_state, serialize_vm_state};
 
 #[derive(Serialize, Deserialize, Getters, Setters, MutGetters, CopyGetters, Debug, Clone)]
 pub struct RTransaction {
-	#[serde(rename = "hash")]
+	#[serde(rename = "hash", deserialize_with = "super::deserialize_rpc_hash")]
 	#[getset(get = "pub", set = "pub")]
 	pub hash: H256,
 
@@ -56,7 +56,7 @@ pub struct RTransaction {
 	#[getset(get = "pub", set = "pub")]
 	pub witnesses: Vec<NeoWitness>,
 
-	#[serde(rename = "blockhash", default)]
+	#[serde(rename = "blockhash", default, deserialize_with = "super::deserialize_rpc_hash")]
 	#[getset(get = "pub", set = "pub")]
 	pub block_hash: H256,
 

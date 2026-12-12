@@ -75,7 +75,6 @@ use std::{
 	collections::HashMap,
 	fmt::Debug,
 	hash::{Hash, Hasher},
-	str::FromStr,
 	sync::{Arc, Weak},
 };
 
@@ -88,11 +87,13 @@ use crate::{
 	Base64Encode, ScriptHashExtension,
 	neo_builder::{VerificationScript, script_hash_from_uint160},
 	neo_clients::{APITrait, JsonRpcProvider, ProviderError, RpcClient, public_key_to_address},
-	neo_crypto::{KeyPair, KeyPairExt, Secp256r1PublicKey, Secp256r1Signature, private_key_from_wif},
+	neo_crypto::{
+		KeyPair, KeyPairExt, Secp256r1PublicKey, Secp256r1Signature, private_key_from_wif,
+	},
 	neo_protocol::{NEP2, get_nep2_from_private_key, get_private_key_from_nep2},
 	neo_types::{
-		Address, AddressOrScriptHash, ContractParameterType, ScriptHash,
-		deserialize_address_or_script_hash, serialize_address_or_script_hash,
+		AddressOrScriptHash, ContractParameterType, ScriptHash, deserialize_address_or_script_hash,
+		serialize_address_or_script_hash,
 	},
 	neo_wallets::{NEP6Account, NEP6Contract, NEP6Parameter, Wallet},
 	vec_to_array32,
@@ -426,7 +427,7 @@ impl AccountTrait for Account {
 		label: Option<String>,
 		verification_script: Option<VerificationScript>,
 		is_locked: bool,
-		_is_default: bool,
+		is_default: bool,
 		encrypted_private_key: Option<String>,
 		signing_threshold: Option<u32>,
 		nr_of_participants: Option<u32>,
@@ -436,7 +437,7 @@ impl AccountTrait for Account {
 			address_or_scripthash: address,
 			label,
 			verification_script,
-			is_default: false,
+			is_default,
 			is_locked,
 			encrypted_private_key,
 			signing_threshold,
@@ -446,8 +447,11 @@ impl AccountTrait for Account {
 	}
 
 	fn from_wif(wif: &str) -> Result<Self, Self::Error> {
-		let key_pair = KeyPair::from_private_key(private_key_from_wif(wif)?.to_raw_bytes().as_slice())
-			.map_err(|e| Self::Error::IllegalState(format!("Failed to create key pair: {e}")))?;
+		let key_pair =
+			KeyPair::from_private_key(private_key_from_wif(wif)?.to_raw_bytes().as_slice())
+				.map_err(|e| {
+					Self::Error::IllegalState(format!("Failed to create key pair: {e}"))
+				})?;
 		Self::from_key_pair(key_pair, None, None)
 	}
 
@@ -472,19 +476,7 @@ impl AccountTrait for Account {
 		let key_pair = KeyPair::from_private_key(&key_pair_array)
 			.map_err(|e| Self::Error::IllegalState(format!("Failed to create key pair: {e}")))?;
 
-		// Repair watch/signing metadata for encrypted-only accounts that were loaded
-		// without an address or verification script in their NEP-6 representation.
-		if self.verification_script.is_none() {
-			self.verification_script =
-				Some(VerificationScript::from_public_key(&key_pair.public_key_ref()));
-		}
-
-		if matches!(self.address_or_scripthash, AddressOrScriptHash::ScriptHash(hash) if hash == H160::zero())
-		{
-			self.address_or_scripthash =
-				AddressOrScriptHash::ScriptHash(script_hash_from_uint160(&key_pair.get_script_hash()));
-		}
-
+		self.sync_metadata_from_key_pair(&key_pair);
 		self.key_pair = Some(key_pair);
 
 		Ok(())
@@ -533,38 +525,9 @@ impl AccountTrait for Account {
 	fn from_verification_script(script: &VerificationScript) -> Result<Self, Self::Error> {
 		let address = ScriptHash::from_script(script.script());
 
-		let (signing_threshold, nr_of_participants) = if script.is_multi_sig() {
-			let signing_threshold: u32 = script
-				.get_signing_threshold()
-				.map_err(|e| {
-					ProviderError::ParseError(format!(
-						"Invalid multi-sig verification script signing threshold: {e}"
-					))
-				})?
-				.try_into()
-				.map_err(|_| {
-					ProviderError::IllegalState(
-						"Multi-sig signing threshold does not fit into u32".to_string(),
-					)
-				})?;
-
-			let nr_of_participants: u32 = script
-				.get_nr_of_accounts()
-				.map_err(|e| {
-					ProviderError::ParseError(format!(
-						"Invalid multi-sig verification script account count: {e}"
-					))
-				})?
-				.try_into()
-				.map_err(|_| {
-					ProviderError::IllegalState(
-						"Multi-sig account count does not fit into u32".to_string(),
-					)
-				})?;
-
-			(Some(signing_threshold), Some(nr_of_participants))
-		} else {
-			(None, None)
+		let (signing_threshold, nr_of_participants) = match script.multi_sig_parameters() {
+			Some((threshold, keys)) => (Some(threshold as u32), Some(keys.len() as u32)),
+			None => (None, None),
 		};
 
 		Ok(Self {
@@ -582,7 +545,8 @@ impl AccountTrait for Account {
 	}
 
 	fn from_public_key(public_key: &Secp256r1PublicKey) -> Result<Self, Self::Error> {
-		let script = VerificationScript::from_public_key(public_key);
+		let script = VerificationScript::try_from_public_key(public_key)
+			.map_err(|err| Self::Error::IllegalState(err.to_string()))?;
 		let address = ScriptHash::from_script(script.script());
 
 		Ok(Self {
@@ -625,7 +589,8 @@ impl AccountTrait for Account {
 				u8::MAX
 			)));
 		}
-		let script = VerificationScript::from_multi_sig(public_keys, signing_threshold as u8);
+		let script = VerificationScript::try_from_multi_sig(public_keys, signing_threshold as u8)
+			.map_err(|err| Self::Error::IllegalState(err.to_string()))?;
 		let addr = ScriptHash::from_script(script.script());
 
 		Ok(Self {
@@ -647,6 +612,8 @@ impl AccountTrait for Account {
 		signing_threshold: u8,
 		nr_of_participants: u8,
 	) -> Result<Self, Self::Error> {
+		H160::from_address(&address)
+			.map_err(|_| Self::Error::IllegalState(format!("Invalid address format: {address}")))?;
 		if signing_threshold == 0 || signing_threshold > nr_of_participants {
 			return Err(Self::Error::IllegalState(format!(
 				"Signing threshold {} must be between 1 and the number of participants ({})",
@@ -668,13 +635,13 @@ impl AccountTrait for Account {
 	}
 
 	fn from_address(address: &str) -> Result<Self, Self::Error> {
-		let address = Address::from_str(address)
+		H160::from_address(address)
 			.map_err(|_| Self::Error::IllegalState(format!("Invalid address format: {address}")))?;
 
 		Ok(Self {
 			key_pair: None,
-			address_or_scripthash: AddressOrScriptHash::Address(address.clone()),
-			label: Some(address),
+			address_or_scripthash: AddressOrScriptHash::Address(address.to_string()),
+			label: Some(address.to_string()),
 			verification_script: None,
 			is_default: false,
 			is_locked: false,
@@ -691,7 +658,8 @@ impl AccountTrait for Account {
 	}
 
 	fn create() -> Result<Self, Self::Error> {
-		let key_pair = KeyPair::generate().unwrap();
+		let key_pair = KeyPair::generate()
+			.map_err(|e| Self::Error::IllegalState(format!("Failed to generate key pair: {e}")))?;
 		Self::from_key_pair(key_pair, None, None)
 	}
 
@@ -700,14 +668,28 @@ impl AccountTrait for Account {
 	}
 }
 
+// LocalWallet uses the same prehash interface as external p256 signers.
+impl PrehashSigner<p256::ecdsa::Signature> for Account {
+	fn sign_prehash(&self, prehash: &[u8]) -> Result<p256::ecdsa::Signature, Error> {
+		let sig = <Self as PrehashSigner<Secp256r1Signature>>::sign_prehash(self, prehash)?;
+		p256::ecdsa::Signature::from_slice(&sig.0)
+	}
+}
+
 impl PrehashSigner<Secp256r1Signature> for Account {
-	fn sign_prehash(&self, _prehash: &[u8]) -> Result<Secp256r1Signature, Error> {
+	fn sign_prehash(&self, prehash: &[u8]) -> Result<Secp256r1Signature, Error> {
+		if self.is_locked {
+			return Err(Error::new());
+		}
 		let key_pair = self.key_pair.as_ref().ok_or_else(Error::new)?;
+		if KeyPairExt::get_script_hash(key_pair) != self.get_script_hash() {
+			return Err(Error::new());
+		}
 
 		let signature = key_pair
 			.private_key_ref()
 			.map_err(|_| Error::new())?
-			.sign_prehash(_prehash)
+			.sign_prehash(prehash)
 			.map_err(|_| Error::new())?;
 
 		Ok(signature)
@@ -715,6 +697,22 @@ impl PrehashSigner<Secp256r1Signature> for Account {
 }
 
 impl Account {
+	/// Repairs watch/signing metadata for encrypted-only accounts loaded without
+	/// an address or verification script in their NEP-6 representation.
+	fn sync_metadata_from_key_pair(&mut self, key_pair: &KeyPair) {
+		if self.verification_script.is_none() {
+			self.verification_script =
+				Some(VerificationScript::from_public_key(&key_pair.public_key_ref()));
+		}
+
+		if matches!(self.address_or_scripthash, AddressOrScriptHash::ScriptHash(hash) if hash == H160::zero())
+		{
+			self.address_or_scripthash = AddressOrScriptHash::ScriptHash(script_hash_from_uint160(
+				&key_pair.get_script_hash(),
+			));
+		}
+	}
+
 	/// Decrypts the private key using explicit scrypt parameters.
 	pub fn decrypt_private_key_with_params(
 		&mut self,
@@ -735,6 +733,7 @@ impl Account {
 				ProviderError::IllegalState(format!("Failed to decrypt private key: {e}"))
 			})?;
 
+		self.sync_metadata_from_key_pair(&key_pair);
 		self.key_pair = Some(key_pair);
 		Ok(())
 	}
@@ -787,14 +786,8 @@ impl Account {
 			)
 		})?;
 
-		if script_data.is_multi_sig() {
-			let nr_of_accounts = script_data.get_nr_of_accounts().map_err(|e| {
-				ProviderError::ParseError(format!(
-					"Invalid multi-sig verification script account count: {e}"
-				))
-			})?;
-
-			for i in 0..nr_of_accounts {
+		if let Some((threshold, _)) = script_data.multi_sig_parameters() {
+			for i in 0..threshold {
 				parameters.push(NEP6Parameter {
 					param_name: format!("signature{i}"),
 					param_type: ContractParameterType::Signature,
@@ -825,23 +818,41 @@ impl Account {
 		))
 	}
 
-	pub async fn get_nep17_balances<P>(
+	/// Return NEP-17 balances in base units. Use [Self::get_nep17_balances_exact]
+	/// for tokens whose balances may exceed u64.
+	pub async fn get_nep17_balances<P: JsonRpcProvider>(
 		&self,
 		provider: &RpcClient<P>,
-	) -> Result<HashMap<H160, u64>, ProviderError>
-	where
-		P: JsonRpcProvider,
-	{
-		let response =
-			provider.get_nep17_balances(self.address_or_scripthash().script_hash()).await?;
-		let mut balances = HashMap::new();
-		for balance in response.balances {
-			// The node models the asset as its canonical `UInt160`.
-			let asset_hash = script_hash_from_uint160(&balance.asset_hash);
-			let amount = u64::try_from(balance.amount).map_err(|e| {
-				ProviderError::CustomError(format!("Failed to parse balance amount: {e}"))
-			})?;
-			balances.insert(asset_hash, amount);
+	) -> Result<HashMap<H160, u64>, ProviderError> {
+		self.map_nep17_balances(provider, |asset, amount| {
+			u64::try_from(amount).map_err(|_| {
+				ProviderError::ParseError(format!(
+					"Balance for {asset:#x} exceeds u64. Use get_nep17_balances_exact"
+				))
+			})
+		})
+		.await
+	}
+
+	/// Fetch every NEP-17 token balance in one call, preserving exact base units.
+	/// The returned keys are contract script hashes in SDK display order.
+	pub async fn get_nep17_balances_exact<P: JsonRpcProvider>(
+		&self,
+		provider: &RpcClient<P>,
+	) -> Result<HashMap<H160, num_bigint::BigInt>, ProviderError> {
+		self.map_nep17_balances(provider, |_, amount| Ok(amount)).await
+	}
+
+	async fn map_nep17_balances<P: JsonRpcProvider, T>(
+		&self,
+		provider: &RpcClient<P>,
+		convert: impl Fn(H160, num_bigint::BigInt) -> Result<T, ProviderError>,
+	) -> Result<HashMap<H160, T>, ProviderError> {
+		let response = provider.get_nep17_balances(self.get_script_hash()).await?;
+		let mut balances = HashMap::with_capacity(response.balances.len());
+		for entry in response.balances {
+			let asset = script_hash_from_uint160(&entry.asset_hash);
+			balances.insert(asset, convert(asset, entry.amount)?);
 		}
 		Ok(balances)
 	}
@@ -849,10 +860,29 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
-	#![allow(unused_imports)]
-
 	use super::*;
-	use crate::neo_config::TestConstants;
+	use crate::{neo_clients::MockProvider, sdk::Token};
 
-	// ... rest of test module
+	#[tokio::test]
+	async fn account_balances_preserve_large_amounts_and_asset_byte_order() {
+		let account = Account::from(H160::repeat_byte(3));
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let asset = Token::GAS.contract_hash();
+		let amount = num_bigint::BigInt::from(u64::MAX) + 1u8;
+		provider.push_result(
+			"getnep17balances",
+			serde_json::json!({
+				"address":account.get_address(),
+				"balance":[{"assethash":asset,"amount":amount.to_string(),"lastupdatedblock":2}]
+			}),
+		);
+		let balances = account.get_nep17_balances_exact(&client).await.unwrap();
+		assert_eq!(balances[&asset], amount);
+		assert_eq!(provider.take_requests().len(), 1);
+		assert!(matches!(
+			account.get_nep17_balances(&client).await,
+			Err(ProviderError::ParseError(message)) if message.contains(&format!("{asset:#x}"))
+		));
+	}
 }

@@ -39,7 +39,7 @@ pub struct Object {
 	pub attributes: Attributes,
 	/// Creation timestamp
 	#[serde(skip_serializing_if = "Option::is_none")]
-	#[serde(with = "time::serde::timestamp::option")]
+	#[serde(default, with = "time::serde::timestamp::option")]
 	pub created_at: Option<OffsetDateTime>,
 }
 

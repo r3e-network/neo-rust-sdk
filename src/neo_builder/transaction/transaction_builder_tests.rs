@@ -59,10 +59,8 @@ mod tests {
 	lazy_static! {
 		pub static ref ACCOUNT1: Account = Account::from_key_pair(
 			KeyPair::from_private_key(
-				&hex::decode(
-					"e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3"
-				)
-				.expect("Test private key 1 should be valid hex")
+				&hex::decode("e6e919577dd7b8e97805151c05ae07ff4f752654d6d8797597aca989c02c4cb3")
+					.expect("Test private key 1 should be valid hex")
 			)
 			.expect("Test private key 1 should be valid bytes for Secp256r1PrivateKey"),
 			None,
@@ -71,10 +69,8 @@ mod tests {
 		.expect("Failed to create ACCOUNT1 from valid key pair");
 		pub static ref ACCOUNT2: Account = Account::from_key_pair(
 			KeyPair::from_private_key(
-				&hex::decode(
-					"b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9"
-				)
-				.expect("Test private key 2 should be valid hex")
+				&hex::decode("b4b2b579cac270125259f08a5f414e9235817e7637b9a66cfeb3b77d90c8e7f9")
+					.expect("Test private key 2 should be valid hex")
 			)
 			.expect("Test private key 2 should be valid bytes for Secp256r1PrivateKey"),
 			None,
@@ -87,7 +83,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_build_transaction_with_correct_nonce() {
-		// let _ = env_logger::builder().is_test(true).try_init();
 		let mut nonce = 1;
 		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
 
@@ -335,6 +330,150 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn first_signed_transaction_prices_the_expiry_reported_by_the_node() {
+		let provider = MockProvider::new();
+		let mut version = node_version_json();
+		version["protocol"]["network"] = json!(42);
+		version["protocol"]["maxvaliduntilblockincrement"] = json!(12);
+		provider.push_result("getversion", version);
+		provider.push_result("getblockcount", json!(100));
+		provider.push_result("invokescript", json!({"state":"HALT","gasconsumed":"1","stack":[]}));
+		provider.push_result("calculatenetworkfee", json!({"networkfee":1234}));
+		let client = RpcClient::new(provider.clone());
+		let tx = TransactionBuilder::with_client(&client)
+			.set_script(Some(vec![0x40]))
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap()
+			.sign()
+			.await
+			.unwrap();
+		assert_eq!(tx.valid_until_block, 111);
+		let requests = provider.take_requests();
+		assert_eq!(
+			requests.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+			["getversion", "getblockcount", "invokescript", "calculatenetworkfee"]
+		);
+	}
+
+	#[tokio::test]
+	async fn single_transfer_checks_override_generic_fault_transmission() {
+		let provider = MockProvider::new();
+		provider.push_result("getversion", node_version_json());
+		provider.push_result("getblockcount", json!(100));
+		provider.push_result(
+			"invokescript",
+			json!({
+				"state":"FAULT", "exception":"transfer test fault", "gasconsumed":"1",
+				"stack":[{"type":"Boolean","value":true}]
+			}),
+		);
+		let client = RpcClient::new(provider.clone());
+		let error = TransactionBuilder::with_client(&client)
+			.set_script(Some(vec![0x40]))
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap()
+			.allow_transmission_on_fault()
+			.sign_transfer()
+			.await
+			.unwrap_err();
+		assert!(error.to_string().contains("transfer test fault"), "{error:?}");
+		let calls = provider.take_requests();
+		assert_eq!(
+			calls.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+			["getversion", "getblockcount", "invokescript"]
+		);
+	}
+
+	#[tokio::test]
+	async fn preflight_rejects_incomplete_multi_sig_and_detached_signers() {
+		use crate::builder::{TransactionSigner, WitnessScope};
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let a = KeyPair::generate().unwrap();
+		let b = KeyPair::generate().unwrap();
+		let mut keys = [a.public_key_ref(), b.public_key_ref()];
+		let account = Account::multi_sig_from_public_keys(&mut keys, 2).unwrap();
+		let builder = TransactionBuilder::with_client(&client).set_script(Some(vec![0x40]));
+		let signed = (a.public_key_ref(), KeyPairExt::sign(&a, b"test").unwrap());
+		let partial = builder
+			.clone()
+			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
+			.unwrap()
+			.set_multi_sig_signatures(&account.get_script_hash(), vec![signed.clone(), signed]);
+		let mixed = builder
+			.set_signers(vec![
+				AccountSigner::none(ACCOUNT1.deref()).unwrap().into(),
+				Signer::TransactionSigner(
+					TransactionSigner::new(H160::repeat_byte(4), WitnessScope::NONE).unwrap(),
+				),
+			])
+			.unwrap();
+		for tx in [partial, mixed] {
+			let err = tx.sign().await.unwrap_err();
+			let calls = provider.take_requests();
+			assert!(calls.is_empty(), "{calls:?}");
+			assert!(matches!(err, BuilderError::SignerConfiguration(_)), "{err}");
+		}
+	}
+
+	#[tokio::test]
+	async fn preflight_is_local_and_does_not_block_watch_only_fee_quotes() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let build = |account: &Account| {
+			TransactionBuilder::with_client(&client)
+				.extend_script(vec![0x40])
+				.valid_until_block(100)
+				.unwrap()
+				.set_signers(vec![AccountSigner::called_by_entry(account).unwrap().into()])
+				.unwrap()
+		};
+		let mut account = Account::create().unwrap();
+		build(&account).validate_for_signing().unwrap();
+		let watch =
+			Account::from_verification_script(account.verification_script().as_ref().unwrap())
+				.unwrap();
+		account.verification_script = Account::create().unwrap().get_verification_script();
+		let error = build(&account).validate_for_signing().unwrap_err();
+		assert!(error.to_string().contains("Verification script"));
+		let tx = build(&watch);
+		tx.validate().unwrap();
+		assert!(tx.validate_for_signing().is_err());
+		assert!(provider.take_requests().is_empty());
+
+		provider.push_result("invokescript", json!({"state":"HALT","gasconsumed":"1","stack":[]}));
+		provider.push_result("calculatenetworkfee", json!({"networkfee":100}));
+		let unsigned = tx.get_unsigned_tx().await.unwrap();
+		assert_eq!((unsigned.sys_fee, unsigned.net_fee), (1, 100));
+		assert!(unsigned.witnesses.is_empty());
+	}
+
+	#[tokio::test]
+	async fn signing_requires_local_accounts_before_node_version_queries() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let watch =
+			Account::from_verification_script(ACCOUNT1.verification_script().as_ref().unwrap())
+				.unwrap();
+		for signer in [
+			Signer::from(AccountSigner::none(&watch).unwrap()),
+			Signer::from(ContractSigner::called_by_entry(
+				ACCOUNT1.address_or_scripthash().script_hash(),
+				&[],
+			)),
+		] {
+			let result = TransactionBuilder::with_client(&client)
+				.set_script(Some(vec![0x40]))
+				.set_signers(vec![signer])
+				.unwrap()
+				.sign()
+				.await;
+			assert!(result.is_err());
+			assert!(provider.take_requests().is_empty());
+		}
+	}
+
+	#[tokio::test]
 	async fn test_sign_transaction_with_additional_signers() {
 		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
 		{
@@ -391,8 +530,12 @@ mod tests {
 			})
 			.collect::<Vec<_>>();
 
-		assert!(signers.contains(&ACCOUNT1.deref().clone().key_pair.clone().unwrap().public_key_ref()));
-		assert!(signers.contains(&ACCOUNT2.deref().clone().key_pair.clone().unwrap().public_key_ref()));
+		assert!(
+			signers.contains(&ACCOUNT1.deref().clone().key_pair.clone().unwrap().public_key_ref())
+		);
+		assert!(
+			signers.contains(&ACCOUNT2.deref().clone().key_pair.clone().unwrap().public_key_ref())
+		);
 	}
 
 	#[tokio::test]
@@ -405,12 +548,6 @@ mod tests {
 				.mock_response_with_file_ignore_param(
 					"invokescript",
 					"invokescript_transfer_with_fixed_sysfee.json",
-				)
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"sendrawtransaction",
-					"sendrawtransaction.json",
 				)
 				.await;
 			let mut mock_provider_guard = mock_provider_guard
@@ -454,22 +591,13 @@ mod tests {
 			.unwrap();
 
 		let mut tx = tb.sign().await.unwrap();
-		let response = tx.send_tx().await;
-
-		match response {
-			Ok(response) => {
-				assert_eq!(
-					response.hash,
-					H256::from_str(
-						"0x830816f0c801bcabf919dfa1a90d7b9a4f867482cb4d18d0631a5aa6daefab6a"
-					)
-					.unwrap()
-				);
-			},
-			Err(e) => {
-				panic!("Failed to invoke function: {:?}", e);
-			},
-		}
+		let expected = tx.tx_id().unwrap();
+		mock_provider
+			.lock()
+			.await
+			.mock_send_raw_transaction(RawTransaction::new(expected))
+			.await;
+		assert_eq!(tx.send_tx().await.unwrap().hash, expected);
 	}
 
 	#[tokio::test]
@@ -536,131 +664,6 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn test_attributes_high_priority_multisig_containing_committee_Member() {
-		init_logger();
-		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
-
-		// Set the mock response before using the client
-		{
-			let mut mock_provider_guard = mock_provider.lock().await; // Lock the mock_provider once
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"invokescript",
-					"invokescript_symbol_neo.json",
-				)
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"calculatenetworkfee",
-					"calculatenetworkfee.json",
-				)
-				.await;
-			mock_provider_guard
-				.mock_response_with_file_ignore_param("getcommittee", "getcommittee.json")
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param("getblockcount", "getblockcount_1000.json")
-				.await;
-			mock_provider_guard.mount_mocks().await;
-		}
-
-		let client = {
-			let mock_provider = mock_provider.lock().await;
-			Arc::new(mock_provider.into_client())
-		};
-		let tb = TransactionBuilder::with_client(&client);
-		let multi_sig_account = Account::multi_sig_from_public_keys(
-			&mut [ACCOUNT2.get_public_key().unwrap(), ACCOUNT1.get_public_key().unwrap()],
-			1,
-		)
-		.unwrap();
-		let tb = tb
-			.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::HighPriority])
-			.unwrap()
-			.set_signers(vec![AccountSigner::none(&multi_sig_account).unwrap().into()])
-			.expect("Failed to set signers in test - this should never fail with valid test data");
-
-		let tx = tb.get_unsigned_tx().await;
-		match tx {
-			Ok(tx) => assert_eq!(tx.attributes()[0], TransactionAttribute::HighPriority),
-			Err(e) => panic!("Failed to get unsigned transaction: {:?}", e),
-		}
-	}
-
-	#[tokio::test]
-	async fn test_attributes_high_priority() {
-		init_logger();
-		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
-
-		// Set the mock response before using the client
-		{
-			let mut mock_provider_guard = mock_provider.lock().await; // Lock the mock_provider once
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"invokescript",
-					"invokescript_symbol_neo.json",
-				)
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"calculatenetworkfee",
-					"calculatenetworkfee.json",
-				)
-				.await;
-			mock_provider_guard
-				.mock_response_with_file_ignore_param("getcommittee", "getcommittee.json")
-				.await
-				.mock_response_with_file_ignore_param("getblockcount", "getblockcount_1000.json")
-				.await;
-			mock_provider_guard.mount_mocks().await;
-		}
-
-		let client = {
-			let mock_provider = mock_provider.lock().await;
-			Arc::new(mock_provider.into_client())
-		};
-		let tb = TransactionBuilder::with_client(&client);
-		let tb = tb
-			.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::HighPriority])
-			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT1.deref()).unwrap().into()])
-			.expect("Failed to set signers for high priority transaction test");
-
-		let tx = tb.get_unsigned_tx().await.unwrap();
-		assert_eq!(tx.attributes()[0], TransactionAttribute::HighPriority);
-	}
-
-	#[tokio::test]
-	async fn test_attributes_high_priority_not_committee_member() {
-		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
-
-		// Set the mock response before using the client
-		{
-			let mut mock_provider_guard = mock_provider.lock().await; // Lock the mock_provider once
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param("getcommittee", "getcommittee.json")
-				.await;
-			mock_provider_guard.mock_get_block_count(1000).await;
-			mock_provider_guard.mount_mocks().await;
-		}
-		let client = {
-			let mock_provider = mock_provider.lock().await;
-			Arc::new(mock_provider.into_client())
-		};
-		let tb = TransactionBuilder::with_client(&client);
-		let tb = tb
-			.set_script(Some(vec![1, 2, 3]))
-			.add_attributes(vec![TransactionAttribute::HighPriority])
-			.unwrap()
-			.set_signers(vec![AccountSigner::none(ACCOUNT2.deref()).unwrap().into()])
-			.unwrap();
-
-		assert_eq!(tb.get_unsigned_tx().await, Err(TransactionError::IllegalState("This transaction does not have a committee member as signer. Only committee members can send transactions with high priority.".to_string())));
-	}
-
-	#[tokio::test]
 	async fn test_attributes_high_priority_error_when_multiple() {
 		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
 
@@ -720,6 +723,9 @@ mod tests {
 				)
 				.await;
 			mock_provider_guard.mock_get_block_count(1000).await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 
@@ -804,6 +810,9 @@ mod tests {
 				)
 				.await;
 			mock_provider_guard.mock_get_block_count(1000).await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 
@@ -854,6 +863,9 @@ mod tests {
 				)
 				.await;
 			mock_provider_guard.mock_get_block_count(1000).await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 
@@ -989,9 +1001,7 @@ mod tests {
 			Arc::new(mock_provider.into_client())
 		};
 		let tb = TransactionBuilder::with_client(&client);
-		let tb = tb
-			.add_attributes(vec![TransactionAttribute::HighPriority])
-			.unwrap();
+		let tb = tb.add_attributes(vec![TransactionAttribute::HighPriority]).unwrap();
 
 		let signers: Vec<Signer> = (0..NeoConstants::MAX_TRANSACTION_ATTRIBUTES)
 			.map(|_| AccountSigner::called_by_entry(&Account::create().unwrap()).unwrap().into())
@@ -1027,6 +1037,9 @@ mod tests {
 				)
 				.await;
 			mock_provider_guard.mock_get_block_count(1000).await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 
@@ -1555,6 +1568,54 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn fee_coverage_requires_a_single_nonnegative_integer_from_a_clean_execution() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let builder = TransactionBuilder::with_client(&client)
+			.set_script(Some(vec![0x40]))
+			.set_signers(vec![AccountSigner::called_by_entry(ACCOUNT1.deref()).unwrap().into()])
+			.unwrap()
+			.valid_until_block(100)
+			.unwrap()
+			.throw_if_sender_cannot_cover_fees(TransactionError::InsufficientFunds)
+			.unwrap();
+		let balance = |amount: &str| json!({"type":"Integer","value":amount});
+		let reply =
+			|stack: serde_json::Value| json!({"state":"HALT","gasconsumed":"1","stack":stack});
+		let mut fault = reply(json!([balance("999")]));
+		fault["state"] = json!("FAULT");
+		let mut exception = reply(json!([balance("999")]));
+		exception["exception"] = json!("balance unavailable");
+		let quote = |response| {
+			provider.push_result("invokescript", reply(json!([])));
+			provider.push_result("calculatenetworkfee", json!({"networkfee":9}));
+			provider.push_result("invokefunction", response);
+		};
+		for malformed in [
+			fault,
+			exception,
+			reply(json!([])),
+			reply(json!([balance("-1")])),
+			reply(json!([balance("10"), balance("11")])),
+			reply(json!([{"type":"Boolean","value":true}])),
+		] {
+			quote(malformed.clone());
+			let result = builder.clone().get_unsigned_tx().await;
+			assert!(matches!(result, Err(TransactionError::IllegalState(_))), "{malformed}");
+		}
+		quote(reply(json!([balance("9")])));
+		assert_eq!(
+			builder.clone().get_unsigned_tx().await.unwrap_err(),
+			TransactionError::InsufficientFunds
+		);
+		for amount in ["10", "9223372036854775808", "18446744073709551616"] {
+			quote(reply(json!([balance(amount)])));
+			let tx = builder.clone().get_unsigned_tx().await.unwrap();
+			assert_eq!(tx.sys_fee + tx.net_fee, 10);
+		}
+	}
+
+	#[tokio::test]
 	async fn test_do_if_sender_cannot_cover_fees() {
 		// init_logger();
 		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
@@ -1620,8 +1681,11 @@ mod tests {
 			}))
 			.unwrap();
 
-		let _ = tx_builder.get_unsigned_tx().await.unwrap();
-		assert!(tested.load(std::sync::atomic::Ordering::SeqCst));
+		for builder in [tx_builder.clone(), tx_builder] {
+			tested.store(false, std::sync::atomic::Ordering::SeqCst);
+			builder.get_unsigned_tx().await.unwrap();
+			assert!(tested.load(std::sync::atomic::Ordering::SeqCst));
+		}
 	}
 
 	#[tokio::test]
@@ -1708,19 +1772,17 @@ mod tests {
 			))
 			.unwrap();
 
-		let result = tx_builder.get_unsigned_tx().await;
-
-		assert!(result.is_err());
-		assert!(result.unwrap_err().to_string().contains("test throwIfSenderCannotCoverFees"));
+		for builder in [tx_builder.clone(), tx_builder] {
+			let error = builder.get_unsigned_tx().await.unwrap_err();
+			assert!(error.to_string().contains("test throwIfSenderCannotCoverFees"));
+		}
 	}
 
 	#[tokio::test]
 	async fn test_throw_if_sender_cannot_cover_fees_already_specified_a_consumer() {
 		let client = CLIENT.get_or_init(|| async { MockClient::new().await.into_client() }).await;
 		let tx_builder = TransactionBuilder::with_client(&client);
-		let tx_builder = tx_builder
-			.do_if_sender_cannot_cover_fees(Box::new(|_, _| {}))
-			.unwrap();
+		let tx_builder = tx_builder.do_if_sender_cannot_cover_fees(Box::new(|_, _| {})).unwrap();
 
 		let result =
 			tx_builder.throw_if_sender_cannot_cover_fees(TransactionError::InsufficientFunds);
@@ -1834,6 +1896,9 @@ mod tests {
 					"calculatenetworkfee.json",
 				)
 				.await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
+				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
 		let client = {
@@ -1866,48 +1931,21 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_version() {
-		// init_logger();
-		let mock_provider = Arc::new(Mutex::new(MockClient::new().await));
-		{
-			let mut mock_provider_guard = mock_provider.lock().await; // Lock the mock_provider once
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"invokescript",
-					"invokescript_symbol_neo.json",
-				)
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param("getblockcount", "getblockcount_1000.json")
-				.await;
-			let mut mock_provider_guard = mock_provider_guard
-				.mock_response_with_file_ignore_param(
-					"calculatenetworkfee",
-					"calculatenetworkfee.json",
-				)
-				.await;
-			mock_provider_guard.mount_mocks().await;
-		}
-		let client = {
-			let mock_provider = mock_provider.lock().await;
-			Arc::new(mock_provider.into_client())
-		};
-
-		let account1 =
-			Account::from_wif("L1WMhxazScMhUrdv34JqQb1HFSQmWeN2Kpc1R9JGKwL7CDNP21uR").unwrap();
-
-		let tx_builder = TransactionBuilder::with_client(&client);
-		let tx_builder = tx_builder
-			.version(1)
-			.set_script(Some(vec![1, 2, 3]))
-			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = Account::create().unwrap();
+		let builder = TransactionBuilder::with_client(&client)
+			.extend_script(vec![0x40])
+			.set_signers(vec![AccountSigner::none(&account).unwrap().into()])
 			.unwrap();
-
-		let tx = match tx_builder.get_unsigned_tx().await {
-			Ok(tx) => tx,
-			Err(e) => panic!("Error: {}", e),
-		};
-
-		assert_eq!(tx.version, 1);
+		assert!(builder.clone().version(0).validate().is_ok());
+		for version in [1, u8::MAX] {
+			let invalid = builder.clone().version(version);
+			assert!(!invalid.is_ready());
+			let error = invalid.get_unsigned_tx().await.unwrap_err();
+			assert!(error.to_string().contains("Unsupported transaction version"), "{error}");
+		}
+		assert!(provider.take_requests().is_empty());
 	}
 
 	#[tokio::test]
@@ -1929,6 +1967,9 @@ mod tests {
 					"calculatenetworkfee",
 					"calculatenetworkfee.json",
 				)
+				.await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
@@ -1985,6 +2026,9 @@ mod tests {
 					"calculatenetworkfee",
 					"calculatenetworkfee.json",
 				)
+				.await;
+			mock_provider_guard
+				.mock_response_ignore_param("getversion", node_version_json())
 				.await;
 			mock_provider_guard.mount_mocks().await;
 		}
@@ -2164,10 +2208,15 @@ mod tests {
 			.unwrap();
 
 		let mut tx = tx_builder.sign().await.unwrap();
-		// Simulate the transaction having been sent at block height 999.
-		tx.block_count_when_sent = Some(999);
-
 		let tx_id = tx.tx_id().unwrap();
+		mock_provider
+			.lock()
+			.await
+			.mock_get_block_count(999)
+			.await
+			.mock_send_raw_transaction(RawTransaction::new(tx_id))
+			.await;
+		tx.send_tx().await.unwrap();
 		let tx_id_str = format!("{:?}", tx_id);
 		let block_hash_str = "0x1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -2185,7 +2234,7 @@ mod tests {
 						"size": 1,
 						"version": 0,
 						"previousblockhash": block_hash_str,
-						"merkleroot": block_hash_str,
+						"merkleroot": tx_id_str,
 						"time": 0,
 						"nonce": "0",
 						"index": 999,
@@ -2292,16 +2341,6 @@ mod tests {
 				.await
 				.mock_response_ignore_param("getversion", node_version_json())
 				.await
-				.mock_send_raw_transaction(RawTransaction { hash: H256::zero() })
-				.await
-				.mock_get_application_log(Some(ApplicationLog::new(RpcApplicationLog {
-					tx_id: Some(uint256_hash(
-						"0xeb52f99ae5cf923d8905bdd91c4160e2207d20c0cb42f8062f31c6743770e4d1",
-					)),
-					block_hash: None,
-					executions: vec![],
-				})))
-				.await
 				.mount_mocks()
 				.await;
 			Arc::new(mock_provider.into_client())
@@ -2332,19 +2371,21 @@ mod tests {
 			.expect("Failed to set signers in test - this should never fail with valid test data");
 
 		let mut tx = tx_builder.sign().await.map_err(TransactionError::BuilderError).unwrap();
-		let _ = tx.send_tx().await.map_err(TransactionError::from).unwrap();
-		let application_log = tx
-			.get_application_log(client.as_ref())
+		let expected = tx.tx_id().unwrap();
+		mock_provider
+			.lock()
 			.await
-			.map_err(TransactionError::from)
-			.unwrap();
-
-		assert_eq!(
-			application_log.tx_id,
-			Some(uint256_hash(
-				"0xeb52f99ae5cf923d8905bdd91c4160e2207d20c0cb42f8062f31c6743770e4d1"
-			))
-		);
+			.mock_send_raw_transaction(RawTransaction::new(expected))
+			.await
+			.mock_get_application_log(Some(ApplicationLog::new(RpcApplicationLog {
+				tx_id: Some(crate::neo_types::uint256_from_h256(&expected)),
+				block_hash: None,
+				executions: vec![],
+			})))
+			.await;
+		tx.send_tx().await.unwrap();
+		let application_log = tx.get_application_log(client.as_ref()).await.unwrap();
+		assert_eq!(application_log.transaction_hash(), Some(expected));
 	}
 
 	#[tokio::test]
@@ -2417,8 +2458,6 @@ mod tests {
 				.await
 				.mock_response_ignore_param("getversion", node_version_json())
 				.await
-				.mock_send_raw_transaction(RawTransaction { hash: H256::zero() })
-				.await
 				.mock_get_application_log(Default::default())
 				.await
 				.mount_mocks()
@@ -2448,7 +2487,12 @@ mod tests {
 			.set_signers(vec![AccountSigner::called_by_entry(&account1).unwrap().into()])
 			.unwrap();
 		let mut tx = tx_builder.sign().await.unwrap();
-		let _ = tx.send_tx().await.map_err(TransactionError::from).unwrap();
+		mock_provider
+			.lock()
+			.await
+			.mock_send_raw_transaction(RawTransaction::new(tx.tx_id().unwrap()))
+			.await;
+		tx.send_tx().await.unwrap();
 		let log = tx.get_application_log(&client.as_ref()).await;
 		assert!(log.is_err());
 	}

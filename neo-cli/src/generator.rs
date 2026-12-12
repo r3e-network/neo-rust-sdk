@@ -3,16 +3,17 @@
 //! Provides functionality to generate new projects from templates
 
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use colored::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Template {
 	pub template: TemplateMetadata,
-	pub files: HashMap<String, String>,
+	pub files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -24,12 +25,17 @@ pub struct TemplateMetadata {
 }
 
 /// Available project templates
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
 pub enum ProjectTemplate {
+	#[default]
 	BasicDapp,
+	#[value(name = "nep17-token")]
 	Nep17Token,
+	#[value(name = "nft")]
 	NftCollection,
+	#[value(name = "defi")]
 	DefiProtocol,
+	#[value(name = "oracle")]
 	OracleConsumer,
 }
 
@@ -54,19 +60,25 @@ pub fn generate_project(
 ) -> Result<()> {
 	println!("🔧 {} project: {}", "Generating".cyan(), project_name.green());
 
-	// Determine target directory
-	let target = target_dir.unwrap_or_else(|| PathBuf::from(".")).join(project_name);
-
-	// Check if directory already exists
-	if target.exists() {
-		return Err(anyhow::anyhow!("Directory '{}' already exists", target.display()));
-	}
-
-	// Load template
+	let mut chars = project_name.chars();
+	anyhow::ensure!(
+		chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+			&& chars.all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+			&& project_name != "_",
+		"Use a package name starting with a letter or underscore, followed by letters, digits, '-' or '_'. Supply the parent path with --dir."
+	);
 	let template = load_template(&template_type)?;
-
-	// Create project directory
-	fs::create_dir_all(&target).context("Failed to create project directory")?;
+	let parent = target_dir.unwrap_or_else(|| PathBuf::from("."));
+	let target = parent.join(project_name);
+	fs::create_dir_all(&parent).with_context(|| format!("Cannot create '{}'", parent.display()))?;
+	// Claim the new directory exclusively, even if another process starts concurrently.
+	fs::create_dir(&target).map_err(|err| {
+		if err.kind() == std::io::ErrorKind::AlreadyExists {
+			anyhow::anyhow!("Directory '{}' already exists", target.display())
+		} else {
+			anyhow::anyhow!("Cannot create '{}': {err}", target.display())
+		}
+	})?;
 
 	// Generate files from template
 	for (file_path, content) in &template.files {
@@ -76,7 +88,7 @@ pub fn generate_project(
 	println!("✅ {} created successfully!", format!("Project '{}'", project_name).green().bold());
 
 	// Print next steps
-	print_next_steps(project_name, &template_type);
+	print_next_steps(&target);
 
 	Ok(())
 }
@@ -143,53 +155,18 @@ fn generate_file(
 }
 
 /// Print next steps after project generation
-fn print_next_steps(project_name: &str, template_type: &ProjectTemplate) {
-	println!("\n{}", "Next steps:".cyan().bold());
-	println!("  1. cd {}", project_name.green());
-	println!("  2. cargo build");
-	println!("  3. cargo test");
-
-	match template_type {
-		ProjectTemplate::Nep17Token => {
-			println!("  4. Compile contract: neo3-boa contracts/token.py");
-			println!("  5. Deploy contract: neo-cli contract deploy");
-		},
-		ProjectTemplate::NftCollection => {
-			println!("  4. Design your NFT metadata");
-			println!("  5. Deploy NFT contract");
-		},
-		ProjectTemplate::DefiProtocol => {
-			println!("  4. Configure liquidity pools");
-			println!("  5. Deploy DeFi contracts");
-		},
-		_ => {
-			println!("  4. Configure your application");
-			println!("  5. Deploy to Neo blockchain");
-		},
-	}
-
-	println!("\n📚 Documentation: {}", "https://github.com/R3E-Network/NeoRust".blue());
+fn print_next_steps(target: &Path) {
+	println!("Project directory: {}", target.display());
+	println!("Read README.md in that directory, then run cargo test and cargo run.");
 }
 
-/// List available templates
+/// List names accepted by the same parser used for project generation.
 pub fn list_templates() {
 	println!("{}", "Available Project Templates:".cyan().bold());
-	println!();
-
-	let templates = vec![
-		(ProjectTemplate::BasicDapp, "General purpose blockchain application"),
-		(ProjectTemplate::Nep17Token, "Fungible token following NEP-17 standard"),
-		(ProjectTemplate::NftCollection, "Non-fungible token collection (NEP-11)"),
-		(ProjectTemplate::DefiProtocol, "Decentralized finance protocol"),
-		(ProjectTemplate::OracleConsumer, "Application that consumes oracle data"),
-	];
-
-	for (template, description) in templates {
-		println!(
-			"  {} {}",
-			format!("• {}", template.display_name()).green().bold(),
-			format!("- {}", description).dimmed()
-		);
+	for template in ProjectTemplate::value_variants() {
+		if let Some(value) = template.to_possible_value() {
+			println!("  {:<15} {}", value.get_name(), template.display_name());
+		}
 	}
 }
 

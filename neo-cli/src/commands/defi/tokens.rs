@@ -1,22 +1,25 @@
-#![allow(dead_code)]
 // Token operations for Neo CLI
 //
 // This module provides commands for interacting with NEP-17 tokens on the Neo N3 blockchain.
 // It supports token information retrieval, balance checking, and token transfers.
 
 use super::utils::{
-	NetworkTypeCli, format_token_amount, get_token_decimals, parse_amount,
+	NetworkTypeCli, get_token_decimals, parse_amount_with_decimals,
 	resolve_token_to_scripthash_with_network,
 };
+use crate::commands::{
+	display_amount, submit_transaction, transaction_expiry, validate_transfer_result,
+};
+use crate::utils_core::{prompt_password, prompt_yes_no};
 use crate::{commands::wallet::CliState, errors::CliError};
 use colored::*;
-use hex;
 use neo3::{
 	builder::{AccountSigner, CallFlags, ScriptBuilder, Signer},
-	neo_clients::APITrait,
-	neo_codec::NeoSerializable,
+	neo_clients::{APITrait, HttpProvider, JsonRpcProvider, RpcClient},
+	neo_contract::{FungibleTokenContract, FungibleTokenTrait, TokenTrait},
 	neo_protocol::AccountTrait,
 	neo_types::AddressExtension,
+	neo_wallets::WalletTrait,
 	prelude::*,
 };
 use primitive_types::{H160, H256};
@@ -32,512 +35,213 @@ fn print_info(message: &str) {
 	println!("{}", message.blue());
 }
 
-fn print_error(message: &str) {
-	eprintln!("{}", message.red());
+async fn optional_name(client: &RpcClient<HttpProvider>, hash: H160) -> Option<String> {
+	let result = client.invoke_function(&hash, "name".into(), vec![], None).await.ok()?;
+	if result.has_state_fault() {
+		return None;
+	}
+	let [StackItem::ByteString(bytes) | StackItem::Buffer(bytes)] = result.stack.as_slice() else {
+		return None;
+	};
+	std::str::from_utf8(bytes)
+		.ok()
+		.filter(|text| !text.trim().is_empty() && !text.chars().any(char::is_control))
+		.map(str::to_owned)
 }
 
-fn prompt_password(prompt: &str) -> Result<String, CliError> {
-	use std::io::{self, Write};
-
-	print!("{}: ", prompt);
-	io::stdout().flush().map_err(|e| CliError::Io(e))?;
-
-	let mut password = String::new();
-	io::stdin().read_line(&mut password).map_err(|e| CliError::Io(e))?;
-
-	Ok(password.trim().to_string())
+async fn token_symbol(client: &RpcClient<HttpProvider>, hash: H160) -> Result<String, CliError> {
+	FungibleTokenContract::new(&hash, Some(client))
+		.get_symbol()
+		.await
+		.map_err(|err| CliError::Rpc(format!("symbol failed: {err}")))
 }
 
-fn prompt_yes_no(prompt: &str) -> bool {
-	use std::io::{self, Write};
-
-	print!("{} [y/N]: ", prompt);
-	io::stdout().flush().unwrap();
-
-	let mut input = String::new();
-	io::stdin().read_line(&mut input).unwrap();
-
-	let input = input.trim().to_lowercase();
-	input == "y" || input == "yes"
-}
-
-// Ensure account is loaded
-fn ensure_account_loaded(state: &mut CliState) -> Result<neo3::neo_protocol::Account, CliError> {
-	state.get_account()
-}
-
-/// Get token information
-///
-/// Retrieves detailed information about a NEP-17 token including name,
-/// symbol, decimals, and total supply.
-///
-/// This function attempts to resolve token symbols to their script hashes and
-/// queries the blockchain for token information. There are currently some type
-/// compatibility issues being addressed between the wallet and neo3 libraries.
-///
-/// # Arguments
-/// * `contract` - Token contract address or symbol
-/// * `state` - CLI state containing wallet and RPC client
-///
-/// # Returns
-/// * `Result<(), CliError>` - Success or error
+/// Request independent fields together and reuse the decimal scale for formatting.
 pub async fn get_token_info(contract: &str, state: &CliState) -> Result<(), CliError> {
-	let rpc_client = state.get_rpc_client()?;
-
-	// Convert network string to NetworkTypeCli
-	let network_type = NetworkTypeCli::from_network_string(&state.get_network_type_string());
-
-	// Resolve token to script hash
-	let token_hash =
-		resolve_token_to_scripthash_with_network(contract, rpc_client, network_type).await?;
-
-	// Get token name
-	match rpc_client
-		.invoke_function_diagnostics(token_hash, "name".to_string(), vec![], vec![])
-		.await
-	{
-		Ok(result) => {
-			if let Some(stack_item) = result.stack.first() {
-				if let Some(bytes) = stack_item.as_bytes() {
-					let name = String::from_utf8_lossy(&bytes);
-					print_info(&format!("Token Name: {}", name));
-				} else {
-					print_info("Token Name: <Cannot decode name>");
-				}
-			} else {
-				print_info("Token Name: <No result>");
-			}
-		},
-		Err(e) => {
-			print_error(&format!("Failed to get token name: {}", e));
-		},
+	let client = state.get_rpc_client()?;
+	let network = NetworkTypeCli::from_network_string(&state.get_network_type_string());
+	let hash = resolve_token_to_scripthash_with_network(contract, client, network).await?;
+	let token = FungibleTokenContract::new(&hash, Some(client));
+	let (symbol, decimals, supply, name) = tokio::join!(
+		token_symbol(client, hash),
+		get_token_decimals(&hash, client, network),
+		token.get_total_supply_exact(),
+		optional_name(client, hash)
+	);
+	let symbol = symbol?;
+	let decimals = decimals?;
+	let supply = display_amount(
+		supply.map_err(|err| CliError::Rpc(format!("totalSupply failed: {err}")))?,
+		decimals,
+	)?;
+	if let Some(name) = name {
+		print_info(&format!("Token Name: {name}"));
 	}
-
-	// Get token symbol
-	match rpc_client
-		.invoke_function_diagnostics(token_hash, "symbol".to_string(), vec![], vec![])
-		.await
-	{
-		Ok(result) => {
-			if let Some(stack_item) = result.stack.first() {
-				if let Some(bytes) = stack_item.as_bytes() {
-					let symbol = String::from_utf8_lossy(&bytes);
-					print_info(&format!("Token Symbol: {}", symbol));
-				} else {
-					print_info("Token Symbol: <Cannot decode symbol>");
-				}
-			} else {
-				print_info("Token Symbol: <No result>");
-			}
-		},
-		Err(e) => {
-			print_error(&format!("Failed to get token symbol: {}", e));
-		},
-	}
-
-	// Get token decimals
-	match get_token_decimals(&token_hash, rpc_client, network_type).await {
-		Ok(decimals) => {
-			print_info(&format!("Token Decimals: {}", decimals));
-		},
-		Err(e) => {
-			print_error(&format!("Failed to get token decimals: {}", e));
-		},
-	}
-
-	// Get token total supply
-	match rpc_client
-		.invoke_function_diagnostics(token_hash, "totalSupply".to_string(), vec![], vec![])
-		.await
-	{
-		Ok(result) => {
-			if let Some(stack_item) = result.stack.first() {
-				if let Some(amount) = stack_item.as_int() {
-					if let Ok(decimals) =
-						get_token_decimals(&token_hash, rpc_client, network_type).await
-					{
-						let formatted = format_token_amount(amount, decimals);
-						print_info(&format!("Total Supply: {}", formatted));
-					} else {
-						print_info(&format!("Total Supply (raw): {}", amount));
-					}
-				} else {
-					print_info("Total Supply: <Cannot decode amount>");
-				}
-			} else {
-				print_info("Total Supply: <No result>");
-			}
-		},
-		Err(e) => {
-			print_error(&format!("Failed to get token total supply: {}", e));
-		},
-	}
-
+	print_info(&format!("Token Symbol: {symbol}"));
+	print_info(&format!("Token Decimals: {decimals}"));
+	print_info(&format!("Total Supply: {supply}"));
 	Ok(())
 }
 
-/// Get token balance for an address
+/// Query an address without requiring a wallet.
 pub async fn get_token_balance(
 	contract: &str,
 	target_address: &str,
 	state: &CliState,
 ) -> Result<(), CliError> {
-	let rpc_client = state.get_rpc_client()?;
-
-	// Convert network string to NetworkTypeCli
-	let network_type = NetworkTypeCli::from_network_string(&state.get_network_type_string());
-
-	// Resolve token to script hash
-	let token_hash =
-		resolve_token_to_scripthash_with_network(contract, rpc_client, network_type).await?;
-
-	// Convert address to script hash
-	let addr_script_hash = address_to_script_hash(target_address).map_err(|e| {
-		CliError::Wallet(format!("Failed to convert address to script hash: {}", e))
-	})?;
-
-	// Call balanceOf method
-	match rpc_client
-		.invoke_function_diagnostics(
-			token_hash,
-			"balanceOf".to_string(),
-			vec![ContractParameter::h160(&addr_script_hash)],
-			vec![],
-		)
-		.await
-	{
-		Ok(result) => {
-			if let Some(stack_item) = result.stack.first() {
-				if let Some(amount) = stack_item.as_int() {
-					// Get token symbol for display
-					let token_symbol = match rpc_client
-						.invoke_function_diagnostics(
-							token_hash,
-							"symbol".to_string(),
-							vec![],
-							vec![],
-						)
-						.await
-					{
-						Ok(result) => {
-							if let Some(stack_item) = result.stack.first() {
-								if let Some(bytes) = stack_item.as_bytes() {
-									String::from_utf8_lossy(&bytes).to_string()
-								} else {
-									"Unknown".to_string()
-								}
-							} else {
-								"Unknown".to_string()
-							}
-						},
-						Err(_) => "Unknown".to_string(),
-					};
-
-					// Format with decimals if available
-					if let Ok(decimals) =
-						get_token_decimals(&token_hash, rpc_client, network_type).await
-					{
-						let formatted = format_token_amount(amount, decimals);
-						print_info(&format!("Balance: {} {}", formatted, token_symbol));
-					} else {
-						print_info(&format!("Balance (raw): {} {}", amount, token_symbol));
-					}
-				} else {
-					print_error("Could not parse balance from response");
-				}
-			} else {
-				print_error("Empty response from balanceOf call");
-			}
-		},
-		Err(e) => {
-			print_error(&format!("Failed to get balance: {}", e));
-		},
-	}
-
+	let client = state.get_rpc_client()?;
+	let network = NetworkTypeCli::from_network_string(&state.get_network_type_string());
+	let hash = resolve_token_to_scripthash_with_network(contract, client, network).await?;
+	let address = address_to_script_hash(target_address)?;
+	let token = FungibleTokenContract::new(&hash, Some(client));
+	let (amount, symbol, decimals) = tokio::join!(
+		token.get_balance_of_exact(&address),
+		token_symbol(client, hash),
+		get_token_decimals(&hash, client, network),
+	);
+	let amount = amount.map_err(|err| CliError::Rpc(format!("balanceOf failed: {err}")))?;
+	let symbol = symbol?;
+	print_info(&format!("Balance: {} {symbol}", display_amount(amount, decimals?)?));
 	Ok(())
 }
 
-/// Transfer tokens to an address
+#[derive(Default)]
+pub struct TransferOptions {
+	pub data: Option<String>,
+	pub extra_network_fee: Option<i64>,
+	pub sender: Option<H160>,
+	pub dry_run: bool,
+}
+
+/// Simulate first, then request approval before signing and broadcasting.
 pub async fn transfer_token(
 	contract: &str,
 	to_address: &str,
 	amount: &str,
-	state: &mut CliState,
+	options: TransferOptions,
+	state: &CliState,
 ) -> Result<(), CliError> {
-	transfer_token_with_fee(contract, to_address, amount, None, state).await
-}
-
-/// Transfer tokens to an address with an optional extra network fee.
-pub async fn transfer_token_with_fee(
-	contract: &str,
-	to_address: &str,
-	amount: &str,
-	extra_network_fee: Option<i64>,
-	state: &mut CliState,
-) -> Result<(), CliError> {
-	// Ensure account is loaded
-	let account = ensure_account_loaded(state)?;
-
-	// Convert address to script hash
-	let _to_address_obj = Address::from_str(to_address)
-		.map_err(|_| CliError::Wallet(format!("Failed to parse address: {}", to_address)))?;
+	let TransferOptions { data, extra_network_fee, sender, dry_run } = options;
+	let extra = u64::try_from(extra_network_fee.unwrap_or_default())
+		.map_err(|_| CliError::InvalidInput("Extra network fee cannot be negative".into()))?;
+	let wallet = state.wallet.as_ref().ok_or(CliError::NoWallet)?;
+	let account = match sender {
+		Some(hash) => wallet
+			.get_account(&hash)
+			.ok_or_else(|| CliError::Wallet("Sender address not found in wallet".into()))?,
+		None => wallet.default_account().ok_or_else(|| {
+			CliError::Wallet(
+				"No default account. Select a sender with --from or set a default".into(),
+			)
+		})?,
+	};
+	let sender = sender.unwrap_or_else(|| account.get_script_hash());
+	if !dry_run {
+		crate::commands::check_local_signer(account)?;
+	}
 	let to_script_hash = address_to_script_hash(to_address).map_err(|e| {
 		CliError::Wallet(format!("Failed to convert address to script hash: {}", e))
 	})?;
 
-	let rpc_client = state.get_rpc_client()?;
-
-	// Convert network string to NetworkTypeCli
+	let rpc_client = state.checked_rpc_client().await?;
 	let network_type = NetworkTypeCli::from_network_string(&state.get_network_type_string());
-
-	// Resolve token to script hash
 	let token_hash =
 		resolve_token_to_scripthash_with_network(contract, rpc_client, network_type).await?;
-
-	// Get token symbol for display
-	let token_symbol = match rpc_client
-		.invoke_function_diagnostics(token_hash, "symbol".to_string(), vec![], vec![])
-		.await
-	{
-		Ok(result) => {
-			if let Some(stack_item) = result.stack.first() {
-				if let Some(bytes) = stack_item.as_bytes() {
-					String::from_utf8_lossy(&bytes).to_string()
-				} else {
-					"Unknown".to_string()
-				}
-			} else {
-				"Unknown".to_string()
-			}
-		},
-		Err(_) => "Unknown".to_string(),
-	};
-
-	// Get token decimals
-	let decimals = get_token_decimals(&token_hash, rpc_client, network_type).await?;
+	let (token_symbol, decimals) = tokio::try_join!(
+		token_symbol(rpc_client, token_hash),
+		get_token_decimals(&token_hash, rpc_client, network_type)
+	)?;
 
 	// Parse and validate amount
-	let token_amount = parse_amount(amount, &token_hash, rpc_client, network_type).await?;
+	let (display, token_amount) = parse_amount_with_decimals(amount, decimals)?;
 
 	// Confirm transfer with user
-	let formatted_amount = format_token_amount(token_amount, decimals);
+	let formatted_amount = display.to_fixed_string();
 	print_info(&format!(
 		"Preparing to transfer {} {} to {}",
 		formatted_amount, token_symbol, to_address
 	));
 
-	if !prompt_yes_no("Do you want to proceed with this transfer?") {
+	print_info(&format!("Sender: {}", account.get_address()));
+	print_info(&format!("Token contract: {token_hash:#x}"));
+	if let Some(text) = &data {
+		print_info(&format!("Transfer data: {text:?}"));
+	}
+	if extra > 0 {
+		print_info(&format!("Additional network fee: {extra} datoshi"));
+	}
+	if !dry_run && !prompt_yes_no("Do you want to proceed with this transfer?")? {
 		return Err(CliError::UserCancelled("Transfer cancelled by user".to_string()));
 	}
 
-	// Check if account is encrypted and prompt for password if needed
-	let password = if account.encrypted_private_key().is_some() && account.key_pair().is_none() {
-		Some(prompt_password("Enter password to decrypt account")?)
-	} else {
-		None
-	};
-
 	// Prepare parameters for transfer method
 	let mut params = vec![
-		ContractParameter::h160(&account.get_script_hash()),
+		ContractParameter::h160(&sender),
 		ContractParameter::h160(&to_script_hash),
 		ContractParameter::integer(token_amount),
 	];
 
 	// Add data parameter if specified
-	let data_param = ContractParameter::any();
+	let data_param = data.map(ContractParameter::string).unwrap_or_else(ContractParameter::any);
 	params.push(data_param);
 
 	print_info("Testing transfer transaction...");
 
-	// Create a signer with appropriate scope
-	let signers = vec![Signer::from(
-		AccountSigner::called_by_entry_hash160(account.get_script_hash()).unwrap(),
-	)];
-
-	// Test invoke the transfer
+	// Diagnostics require only the sender's public script hash.
+	let simulation_signers = vec![Signer::from(AccountSigner::called_by_entry_hash160(sender)?)];
 	let result = rpc_client
 		.invoke_function_diagnostics(
 			token_hash,
 			"transfer".to_string(),
 			params.clone(),
-			signers.clone(),
+			simulation_signers,
 		)
 		.await?;
 
-	// Check if the result indicates success
-	let will_succeed = if let Some(stack_item) = result.stack.first() {
-		stack_item.as_bool().unwrap_or(false)
-	} else {
-		false
-	};
+	validate_transfer_result(&result)?;
 
-	if !will_succeed {
-		return Err(CliError::TransactionFailed(
-			"Transfer validation failed - insufficient balance or invalid recipient address"
-				.to_string(),
+	if dry_run {
+		print_success("Transfer simulation passed. No transaction signed or broadcast.");
+		return Ok(());
+	}
+
+	if !prompt_yes_no("Ready to submit transaction. Continue?")? {
+		return Err(CliError::UserCancelled("Transaction cancelled by user".into()));
+	}
+
+	let prompted;
+	let password = match state.wallet_password.as_deref() {
+		Some(password) => password,
+		None if account.key_pair().is_none() => {
+			prompted = prompt_password("Enter wallet password")?;
+			&prompted
+		},
+		None => "",
+	};
+	let account = wallet
+		.account_for_signing(&sender, password)
+		.map_err(|err| CliError::Wallet(err.to_string()))?;
+
+	let signers = vec![Signer::from(AccountSigner::called_by_entry(&account)?)];
+	let mut script = ScriptBuilder::new();
+	script.contract_call(&token_hash, "transfer", &params, Some(CallFlags::ALL))?;
+	let mut tx = neo3::builder::TransactionBuilder::with_client(rpc_client)
+		.nonce(rand::random::<u32>())?
+		.valid_until_block(transaction_expiry(rpc_client, wallet).await?)?
+		.set_script(Some(script.to_bytes()))
+		.set_signers(signers)?
+		.set_additional_network_fee(extra)
+		.sign_transfer()
+		.await?;
+	let tx_id = submit_transaction(&mut tx).await?;
+	print_success(&format!("Transaction submitted: {tx_id:#x}"));
+	if prompt_yes_no("Wait for transaction confirmation?")? {
+		let (block, confirmations) = wait_for_transaction_confirmation(rpc_client, tx_id).await?;
+		print_success(&format!(
+			"Transfer succeeded in block {block:#x} with {confirmations} confirmations"
 		));
 	}
-
-	// Confirm final execution
-	if prompt_yes_no("Ready to submit transaction. Continue?") {
-		// Build and send transaction
-		print_info("Building and sending transaction...");
-
-		// Create a script builder for the transfer
-		let mut script_builder = ScriptBuilder::new();
-		script_builder.contract_call(&token_hash, "transfer", &params, Some(CallFlags::ALL))?;
-
-		let script = script_builder.to_bytes();
-
-		// Send the transaction to the network
-		print_info("Sending transaction to the network...");
-
-		// Get the RPC client from state
-		let rpc_client = state.rpc_client.as_ref().ok_or_else(|| {
-			CliError::Network(
-				"No RPC client connected. Please connect to a node first.".to_string(),
-			)
-		})?;
-
-		// Build a proper transaction
-		let tx_builder = neo3::builder::TransactionBuilder::with_client(rpc_client);
-
-		// Set transaction parameters
-		let tx_builder = tx_builder.version(0);
-		let tx_builder = tx_builder
-			.nonce((rand::random::<u32>() % 1000000) as u32)
-			.map_err(|e| CliError::Transaction(format!("Failed to set nonce: {}", e)))?;
-
-		// Get current block count for valid until block
-		let block_count = rpc_client
-			.get_block_count()
-			.await
-			.map_err(|e| CliError::Network(format!("Failed to get block count: {}", e)))?;
-		let tx_builder = tx_builder.valid_until_block(block_count + 100).map_err(|e| {
-			CliError::Transaction(format!("Failed to set valid until block: {}", e))
-		})?;
-
-		// Set the script
-		let tx_builder = tx_builder.set_script(Some(script));
-
-		// Set signers
-		let tx_builder = tx_builder
-			.set_signers(signers)
-			.map_err(|e| CliError::Transaction(format!("Failed to set signers: {}", e)))?;
-
-		// Build the transaction
-		let mut tx = tx_builder
-			.build()
-			.await
-			.map_err(|e| CliError::Transaction(format!("Failed to build transaction: {}", e)))?;
-		if let Some(extra_network_fee) = extra_network_fee {
-			tx.net_fee = tx.net_fee.checked_add(extra_network_fee).ok_or_else(|| {
-				CliError::Transaction("Network fee overflow while applying extra fee".to_string())
-			})?;
-			print_info(&format!("Added extra network fee: {} datoshi", extra_network_fee));
-		}
-
-		// Sign the transaction if we have a password
-		if let Some(password) = password {
-			// Decrypt the account
-			let mut account_clone = account.clone();
-			account_clone
-				.decrypt_private_key(&password)
-				.map_err(|e| CliError::Wallet(format!("Failed to decrypt private key: {}", e)))?;
-
-			// Get the key pair
-			let key_pair = account_clone
-				.key_pair()
-				.as_ref()
-				.ok_or_else(|| {
-					CliError::Wallet("No key pair available after decryption".to_string())
-				})?
-				.clone();
-
-			// Create a witness for the transaction
-			let tx_hash = tx.get_hash_data().await.map_err(|e| {
-				CliError::Transaction(format!("Failed to get transaction hash: {}", e))
-			})?;
-
-			let witness = neo3::builder::WitnessExt::create(tx_hash, &key_pair)
-				.map_err(|e| CliError::Transaction(format!("Failed to create witness: {}", e)))?;
-
-			// Add the witness to the transaction
-			tx.add_witness(witness);
-		}
-
-		// Encode the transaction for sending
-		let mut encoder = neo3::codec::Encoder::new();
-		tx.encode(&mut encoder);
-		let tx_bytes = encoder.to_bytes();
-		let tx_hex = hex::encode(&tx_bytes);
-
-		// Send the raw transaction
-		match rpc_client.send_raw_transaction(tx_hex).await {
-			Ok(result) => {
-				print_success("✅ Transaction sent successfully!");
-				println!("   Transaction Hash: {}", result.hash);
-				println!("   Status: Pending confirmation");
-				println!("   Note: Transaction will be confirmed in the next block");
-
-				// Optionally wait for confirmation
-				if prompt_yes_no("Wait for transaction confirmation?") {
-					match wait_for_transaction_confirmation(rpc_client, &result.hash.to_string())
-						.await
-					{
-						Ok((block_hash, confirmations)) => {
-							print_success(&format!(
-								"✅ Transaction confirmed! (Block: {}, Confirmations: {})",
-								block_hash, confirmations
-							));
-						},
-						Err(e) => {
-							print_error(&format!("❌ Transaction confirmation failed: {}", e));
-							print_info("Transaction may still be pending. Check manually later.");
-						},
-					}
-				}
-
-				Ok(())
-			},
-			Err(e) => {
-				print_error(&format!("❌ Failed to send transaction: {}", e));
-				Err(CliError::Network(format!("Transaction failed: {}", e)))
-			},
-		}
-	} else {
-		Err(CliError::UserCancelled("Transaction cancelled by user".to_string()))
-	}
-}
-
-async fn resolve_token_to_address(state: &mut CliState, token: &str) -> Result<String, CliError> {
-	let network_type = network_type_from_state(state);
-	let token_hash = resolve_token_to_scripthash_with_network(
-		token,
-		&state
-			.rpc_client
-			.as_ref()
-			.ok_or(CliError::Config("RPC client not initialized".to_string()))?
-			.clone(),
-		network_type,
-	)
-	.await
-	.map_err(|e| CliError::Config(format!("Failed to resolve token: {}", e)))?;
-
-	Ok(token_hash.to_address())
-}
-
-/// Convert CliState.network_type to NetworkTypeCli
-fn network_type_from_state(state: &CliState) -> NetworkTypeCli {
-	match &state.network_type {
-		Some(network) => match network.to_lowercase().as_str() {
-			"mainnet" => NetworkTypeCli::MainNet,
-			"testnet" => NetworkTypeCli::TestNet,
-			_ => NetworkTypeCli::MainNet, // Default to MainNet
-		},
-		None => NetworkTypeCli::TestNet, // Default to TestNet if not specified
-	}
+	Ok(())
 }
 
 // Helper function to convert address to script hash
@@ -548,92 +252,180 @@ fn address_to_script_hash(address: &str) -> Result<H160, CliError> {
 		.map_err(|e| CliError::Wallet(format!("Failed to convert address to script hash: {}", e)))
 }
 
-/// Production-ready transaction confirmation monitoring with exponential backoff and robust error handling
-async fn wait_for_transaction_confirmation<T: APITrait>(
-	rpc_client: &T,
-	tx_hash: &str,
-) -> Result<(String, u32), CliError> {
-	const MAX_ATTEMPTS: u32 = 60; // Up to 10 minutes with exponential backoff
-	const INITIAL_DELAY_MS: u64 = 1000; // Start with 1 second
-	const MAX_DELAY_MS: u64 = 30000; // Max 30 seconds between attempts
-	const BACKOFF_MULTIPLIER: f64 = 1.5;
-
-	print_info("🔄 Monitoring transaction confirmation...");
-
-	let mut attempt = 1;
-	let mut delay_ms = INITIAL_DELAY_MS;
-	let mut consecutive_errors = 0;
-	const MAX_CONSECUTIVE_ERRORS: u32 = 5;
-
-	while attempt <= MAX_ATTEMPTS {
-		// Sleep with exponential backoff (except first attempt)
-		if attempt > 1 {
-			tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
-		}
-
-		let tx_hash_h256 = H256::from_str(&tx_hash)
-			.map_err(|_| CliError::InvalidInput("Invalid transaction hash format".to_string()))?;
-		match rpc_client.get_transaction(tx_hash_h256).await {
-			Ok(tx_result) => {
-				consecutive_errors = 0; // Reset error counter on success
-
-				if tx_result.confirmations > 0 {
-					// Transaction confirmed!
-					return Ok((
-						format!("{}", tx_result.block_hash),
-						tx_result.confirmations.max(0) as u32,
-					));
-				} else {
-					// Transaction found but not yet confirmed
-					if attempt % 10 == 0 {
-						print_info(&format!(
-							"⏳ Transaction found in mempool, waiting for confirmation... (attempt {}/{})",
-							attempt, MAX_ATTEMPTS
-						));
-					}
-				}
-			},
-			Err(e) => {
-				consecutive_errors += 1;
-
-				// Check if it's a "transaction not found" error (normal while pending)
-				let error_message = format!("{}", e);
-				if error_message.contains("not found")
-					|| error_message.contains("Unknown transaction")
-				{
-					// This is expected while transaction is in mempool
-					if attempt % 15 == 0 {
-						print_info(&format!(
-							"🔍 Searching for transaction... (attempt {}/{})",
-							attempt, MAX_ATTEMPTS
-						));
-					}
-				} else {
-					// Unexpected error
-					print_error(&format!("⚠️  Network error during confirmation check: {}", e));
-
-					if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
-						return Err(CliError::Network(format!(
-							"Too many consecutive network errors ({}). Last error: {}",
-							consecutive_errors, e
+/// Share one deadline across inclusion and the persisted transfer result.
+async fn wait_for_transaction_confirmation<P: JsonRpcProvider>(
+	rpc_client: &RpcClient<P>,
+	tx_hash: H256,
+) -> Result<(H256, u32), CliError> {
+	use tokio::time::{Duration, Instant, sleep, timeout_at};
+	let deadline = Instant::now() + Duration::from_secs(600);
+	let watch = async {
+		let mut delay = Duration::from_secs(1);
+		loop {
+			let mut wait = delay;
+			match rpc_client.get_transaction(tx_hash).await {
+				Ok(tx) if tx.confirmations > 0 && !tx.block_hash.is_zero() => {
+					if tx.vmstate == VmState::Fault {
+						return Err(CliError::TransactionFailed(format!(
+							"Transfer {tx_hash:#x} was included in block {:#x} with VM state FAULT",
+							tx.block_hash
 						)));
 					}
-				}
-			},
+					return Ok((tx.block_hash, tx.confirmations as u32));
+				},
+				Ok(_) => {},
+				Err(error) if error.is_unknown_transaction() || error.is_retryable() => {
+					if let Some(retry_after) = error.retry_after() {
+						wait = wait.max(retry_after);
+					}
+				},
+				Err(error) => {
+					return Err(CliError::Rpc(format!("Cannot confirm {tx_hash:#x}: {error}")));
+				},
+			}
+			sleep(wait).await;
+			delay = (delay + delay / 2).min(Duration::from_secs(30));
 		}
-
-		// Update delay for exponential backoff
-		delay_ms = ((delay_ms as f64) * BACKOFF_MULTIPLIER) as u64;
-		if delay_ms > MAX_DELAY_MS {
-			delay_ms = MAX_DELAY_MS;
+	};
+	let (block, confirmations) = timeout_at(deadline, watch).await.map_err(|_| {
+		CliError::Network(format!("Timed out waiting for {tx_hash:#x}. It may still be pending."))
+	})??;
+	let log = rpc_client
+		.wait_for_transaction_log(tx_hash, deadline.saturating_duration_since(Instant::now()))
+		.await
+		.map_err(|error| CliError::Rpc(format!(
+			"Transaction {tx_hash:#x} is in block {block:#x}, but its transfer result is unknown. Check the application log before retrying. {error}"
+		)))?;
+	log.require_transfer_success().map_err(|error| {
+		let message = format!("Transfer {tx_hash:#x} in block {block:#x}: {error}");
+		match error {
+			neo3::TypeError::Transaction(_) => CliError::TransactionFailed(message),
+			_ => CliError::Rpc(message),
 		}
+	})?;
+	Ok((block, confirmations))
+}
 
-		attempt += 1;
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use neo3::neo_clients::{MockProvider, RpcClient};
+	use serde_json::json;
+
+	#[test]
+	fn transfer_simulation_requires_a_single_true_boolean_and_no_vm_exception() {
+		let mut result = neo3::InvocationResult::default();
+		for stack in [
+			vec![],
+			vec![StackItem::Integer(1)],
+			vec![StackItem::Boolean(true), StackItem::Boolean(false)],
+			vec![StackItem::Boolean(false)],
+		] {
+			result.stack = stack;
+			assert!(validate_transfer_result(&result).is_err());
+		}
+		result.stack = vec![StackItem::Boolean(true)];
+		validate_transfer_result(&result).unwrap();
+		result.exception = Some("fixture refusal".into());
+		assert!(
+			validate_transfer_result(&result)
+				.unwrap_err()
+				.to_string()
+				.contains("fixture refusal")
+		);
+		let fault = serde_json::from_value(json!({
+			"state":"FAULT","script":"EQ==","gasconsumed":"1",
+			"stack":[{"type":"Boolean","value":true}]
+		}))
+		.unwrap();
+		assert!(validate_transfer_result(&fault).is_err());
 	}
 
-	// Timeout reached
-	Err(CliError::Network(format!(
-		"Transaction confirmation timeout after {} attempts. Transaction may still be pending.",
-		MAX_ATTEMPTS
-	)))
+	#[tokio::test]
+	async fn negative_fee_is_rejected_before_opening_a_wallet() {
+		let error = transfer_token(
+			"GAS",
+			"",
+			"1",
+			TransferOptions { extra_network_fee: Some(-1), ..Default::default() },
+			&CliState::default(),
+		)
+		.await
+		.unwrap_err();
+		assert!(matches!(error, CliError::InvalidInput(_)));
+	}
+
+	fn included(hash: H256, state: &str) -> serde_json::Value {
+		json!({
+			"hash":hash, "size":1, "version":0, "nonce":0, "sender":"test",
+			"sysfee":"0", "netfee":"0", "validuntilblock":100, "script":"AQ==",
+			"blockhash":H256::repeat_byte(17), "confirmations":2, "vmstate":state
+		})
+	}
+
+	fn persisted(hash: H256, accepted: bool) -> serde_json::Value {
+		json!({"txid":hash,"executions":[{
+			"trigger":"Application", "vmstate":"HALT", "gasconsumed":"1",
+			"stack":[{"type":"Boolean","value":accepted}]
+		}]})
+	}
+
+	#[tokio::test]
+	async fn inclusion_does_not_establish_transfer_success() {
+		let hash = H256::repeat_byte(42);
+		for (state, reason) in [("FAULT", "FAULT"), ("HALT", "returned false")] {
+			let provider = MockProvider::new();
+			let client = RpcClient::new(provider.clone());
+			provider.push_result("getrawtransaction", included(hash, state));
+			provider.push_result("getapplicationlog", persisted(hash, false));
+			let err = wait_for_transaction_confirmation(&client, hash).await.unwrap_err();
+			assert!(matches!(err, CliError::TransactionFailed(_)));
+			assert!(err.to_string().contains(reason), "{err}");
+			assert!(err.to_string().contains(&format!("{hash:#x}")));
+			assert_eq!(provider.take_requests().len(), if state == "FAULT" { 1 } else { 2 });
+		}
+	}
+
+	#[tokio::test]
+	async fn missing_logs_leave_the_included_transfer_unconfirmed() {
+		let hash = H256::repeat_byte(42);
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		provider.push_result("getrawtransaction", included(hash, "HALT"));
+		provider.push_error(
+			"getapplicationlog",
+			neo3::neo_clients::JsonRpcError {
+				code: -32601,
+				message: "Method not found".into(),
+				data: None,
+			},
+		);
+		let err = wait_for_transaction_confirmation(&client, hash).await.unwrap_err();
+		assert!(matches!(err, CliError::Rpc(_)));
+		let reason = err.to_string();
+		assert!(reason.contains("result is unknown"), "{reason}");
+		assert!(reason.contains(&format!("{hash:#x}")));
+		assert!(reason.contains(&format!("{:#x}", H256::repeat_byte(17))));
+		assert_eq!(provider.take_requests().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn confirmations_must_match_the_requested_hash() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let hash = H256::repeat_byte(42);
+		let block = H256::repeat_byte(17);
+		provider.push_result("getrawtransaction", included(hash, "HALT"));
+		provider.push_result("getapplicationlog", persisted(hash, true));
+		assert_eq!(wait_for_transaction_confirmation(&client, hash).await.unwrap(), (block, 2));
+		provider.push_result("getrawtransaction", included(hash, "HALT"));
+		assert!(wait_for_transaction_confirmation(&client, H256::zero()).await.is_err());
+
+		provider.push_result("getrawtransaction", included(hash, "HALT"));
+		provider.push_result("getapplicationlog", persisted(H256::zero(), true));
+		let err = wait_for_transaction_confirmation(&client, hash).await.unwrap_err();
+		assert!(matches!(err, CliError::Rpc(_)));
+		assert!(err.to_string().contains("result is unknown"));
+		assert!(err.to_string().contains(&format!("{block:#x}")));
+	}
 }

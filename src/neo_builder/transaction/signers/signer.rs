@@ -148,7 +148,10 @@ pub trait SignerTrait {
 /// Represents a signer in the NEO blockchain.
 ///
 /// This enum can be either an `AccountSigner`, `ContractSigner`, or `TransactionSigner`.
-#[derive(Debug, Clone, Deserialize)]
+///
+/// JSON exports the account hash, witness scope and restrictions. As with
+/// the binary encoding, reading that data produces a transaction signer.
+#[derive(Debug, Clone)]
 pub enum Signer {
 	AccountSigner(AccountSigner),
 	ContractSigner(ContractSigner),
@@ -274,36 +277,35 @@ impl SignerTrait for Signer {
 	}
 }
 
-fn validate_serializable_subitems(count: usize, item_name: &str) -> Result<(), TransactionError> {
-	if count > NeoConstants::MAX_SIGNER_SUBITEMS as usize {
-		return Err(TransactionError::TransactionConfiguration(format!(
-			"A signer's scope can only contain {} {}. The signer contains {} {}.",
-			NeoConstants::MAX_SIGNER_SUBITEMS,
-			item_name,
-			count,
-			item_name
-		)));
-	}
-
-	Ok(())
-}
-
 pub(crate) fn validate_signer_serialization<S: SignerTrait>(
 	signer: &S,
 ) -> Result<(), TransactionError> {
-	if signer.get_scope().contains(WitnessScope::CUSTOM_CONTRACTS) {
-		validate_serializable_subitems(signer.get_allowed_contracts().len(), "allowed contracts")?;
+	let scope = signer.get_scope();
+	if !scope.is_valid() {
+		return Err(TransactionError::TransactionConfiguration(
+			"Global scope cannot be combined with other scopes".into(),
+		));
 	}
-
-	if signer.get_scope().contains(WitnessScope::CUSTOM_GROUPS) {
-		validate_serializable_subitems(
-			signer.get_allowed_groups().len(),
-			"allowed contract groups",
-		)?;
+	for (flag, count, field) in [
+		(WitnessScope::CUSTOM_CONTRACTS, signer.get_allowed_contracts().len(), "allowed contracts"),
+		(WitnessScope::CUSTOM_GROUPS, signer.get_allowed_groups().len(), "allowed contract groups"),
+		(WitnessScope::WITNESS_RULES, signer.get_rules().len(), "rules"),
+	] {
+		if count > NeoConstants::MAX_SIGNER_SUBITEMS as usize {
+			let mut label = field.to_owned();
+			label[..1].make_ascii_uppercase();
+			return Err(TransactionError::TransactionConfiguration(format!(
+				"{label} limit exceeded. A signer can have at most {} {field}, received {count}.",
+				NeoConstants::MAX_SIGNER_SUBITEMS
+			)));
+		}
+		if count != 0 && !scope.contains(flag) {
+			return Err(TransactionError::TransactionConfiguration(format!(
+				"Signer has {field} without the corresponding witness scope"
+			)));
+		}
 	}
-
-	if signer.get_scope().contains(WitnessScope::WITNESS_RULES) {
-		validate_serializable_subitems(signer.get_rules().len(), "rules")?;
+	if scope.contains(WitnessScope::WITNESS_RULES) {
 		for rule in signer.get_rules() {
 			if !rule.is_valid() {
 				return Err(TransactionError::TransactionConfiguration(format!(
@@ -315,6 +317,16 @@ pub(crate) fn validate_signer_serialization<S: SignerTrait>(
 	}
 
 	Ok(())
+}
+
+// Only append bytes after the entire canonical signer has been encoded.
+pub(super) fn write_signer(
+	signer: CanonicalSigner,
+	writer: &mut Encoder,
+) -> Result<(), TransactionError> {
+	writer.write_canonical(&signer).map_err(|err| {
+		TransactionError::TransactionConfiguration(format!("Failed to encode signer: {err}"))
+	})
 }
 
 impl Signer {
@@ -329,7 +341,18 @@ impl Signer {
 	/// A `Result` containing the deserialized `Signer` or a `TransactionError`.
 	pub fn from_bytes(data: &[u8]) -> Result<Signer, TransactionError> {
 		let mut reader = Decoder::new(data);
-		Signer::decode(&mut reader)
+		let signer = Signer::decode(&mut reader)?;
+		if !reader.remaining_slice().is_empty() {
+			return Err(TransactionError::TransactionConfiguration(
+				"Unexpected bytes after the transaction signer".into(),
+			));
+		}
+		if signer.try_to_array()? != data {
+			return Err(TransactionError::TransactionConfiguration(
+				"Non-canonical signer encoding".into(),
+			));
+		}
+		Ok(signer)
 	}
 
 	/// Converts this signer into the canonical node payload. SDK-side extras
@@ -423,41 +446,48 @@ impl Signer {
 		}
 	}
 
+	/// Check the signer identity, witness scope and all restrictions.
+	pub fn validate(&self) -> Result<(), TransactionError> {
+		if let Self::AccountSigner(signer) = self {
+			signer.validate_account()?;
+		}
+		validate_signer_serialization(self)
+	}
+
+	// The protocol bounds this slice at 16 entries. Check the bound first,
+	// then compare earlier hashes without allocating a temporary collection.
+	pub(crate) fn validate_list(signers: &[Self]) -> Result<(), TransactionError> {
+		Self::validate_identities(signers)?;
+		signers.iter().try_for_each(Self::validate)
+	}
+
+	pub(crate) fn validate_identities(signers: &[Self]) -> Result<(), TransactionError> {
+		if signers.len() > NeoConstants::MAX_TRANSACTION_ATTRIBUTES as usize {
+			return Err(TransactionError::TooManySigners);
+		}
+		for (i, signer) in signers.iter().enumerate() {
+			if signers[..i].iter().any(|s| s.get_signer_hash() == signer.get_signer_hash()) {
+				return Err(TransactionError::DuplicateSigner);
+			}
+		}
+		Ok(())
+	}
+
 	/// Safely converts any signer variant into a transaction signer.
 	pub fn try_to_transaction_signer(&self) -> Result<TransactionSigner, BuilderError> {
-		match self {
-			Signer::AccountSigner(account_signer) => try_build_transaction_signer(
-				account_signer.account.get_script_hash(),
-				account_signer.get_scope(),
-				account_signer.get_allowed_contracts(),
-				account_signer.get_allowed_groups(),
-				account_signer.get_rules(),
-			),
-			Signer::ContractSigner(contract_signer) => try_build_transaction_signer(
-				*contract_signer.get_signer_hash(),
-				contract_signer.get_scope(),
-				contract_signer.get_allowed_contracts(),
-				contract_signer.get_allowed_groups(),
-				contract_signer.get_rules(),
-			),
-			Signer::TransactionSigner(transaction_signer) => Ok(transaction_signer.clone()),
-		}
+		self.validate().map_err(signer_configuration_error)?;
+		Ok(self.into())
 	}
 
 	pub fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
-		validate_signer_serialization(self)?;
-		match self {
-			Signer::AccountSigner(account_signer) => account_signer.encode(writer),
-			Signer::ContractSigner(contract_signer) => contract_signer.encode(writer),
-			Signer::TransactionSigner(transaction_signer) => transaction_signer.encode(writer),
-		}
-		Ok(())
+		self.validate()?;
+		write_signer(self.to_canonical(), writer)
 	}
 
 	pub fn try_to_array(&self) -> Result<Vec<u8>, TransactionError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 }
 
@@ -483,20 +513,13 @@ impl From<ContractSigner> for Signer {
 	}
 }
 
-fn try_build_transaction_signer(
-	signer_hash: H160,
-	scope: WitnessScope,
-	allowed_contracts: &[H160],
-	allowed_groups: &[Secp256r1PublicKey],
-	rules: &[WitnessRule],
-) -> Result<TransactionSigner, BuilderError> {
-	TransactionSigner::new_full(
-		signer_hash,
-		scope,
-		allowed_contracts.to_vec(),
-		allowed_groups.to_vec(),
-		rules.to_vec(),
-	)
+pub(super) fn signer_configuration_error(err: TransactionError) -> BuilderError {
+	match err {
+		TransactionError::TransactionConfiguration(detail) => {
+			BuilderError::SignerConfiguration(detail)
+		},
+		other => BuilderError::SignerConfiguration(other.to_string()),
+	}
 }
 
 // Keep the existing Into implementations for backward compatibility.
@@ -520,39 +543,35 @@ impl Into<AccountSigner> for Signer {
 	}
 }
 
-impl Into<TransactionSigner> for Signer {
-	fn into(self) -> TransactionSigner {
-		match self {
-			Signer::AccountSigner(account_signer) => try_build_transaction_signer(
-				account_signer.account.get_script_hash(),
-				account_signer.get_scope(),
-				account_signer.get_allowed_contracts(),
-				account_signer.get_allowed_groups(),
-				account_signer.get_rules(),
-			)
-			.expect("Signer already has valid scopes"),
-			Signer::ContractSigner(contract_signer) => try_build_transaction_signer(
-				*contract_signer.get_signer_hash(),
-				contract_signer.get_scope(),
-				contract_signer.get_allowed_contracts(),
-				contract_signer.get_allowed_groups(),
-				contract_signer.get_rules(),
-			)
-			.expect("Signer already has valid scopes"),
-			Signer::TransactionSigner(transaction_signer) => transaction_signer,
+// Infallible conversions project the public fields without changing the
+// scope. Use Signer::try_to_transaction_signer to validate before conversion.
+impl From<&Signer> for TransactionSigner {
+	fn from(signer: &Signer) -> Self {
+		if let Signer::TransactionSigner(public) = signer {
+			return public.clone();
+		}
+		Self {
+			account: *signer.get_signer_hash(),
+			scope: signer.get_scope(),
+			allowed_contracts: Some(signer.get_allowed_contracts().clone()),
+			allowed_groups: Some(signer.get_allowed_groups().clone()),
+			rules: Some(signer.get_rules().clone()),
 		}
 	}
 }
 
-impl Into<TransactionSigner> for &Signer {
-	fn into(self) -> TransactionSigner {
-		self.try_to_transaction_signer().expect("Signer already has valid scopes")
+impl From<Signer> for TransactionSigner {
+	fn from(signer: Signer) -> Self {
+		match signer {
+			Signer::TransactionSigner(public) => public,
+			other => Self::from(&other),
+		}
 	}
 }
 
-impl Into<TransactionSigner> for &mut Signer {
-	fn into(self) -> TransactionSigner {
-		self.try_to_transaction_signer().expect("Signer already has valid scopes")
+impl From<&mut Signer> for TransactionSigner {
+	fn from(signer: &mut Signer) -> Self {
+		Self::from(&*signer)
 	}
 }
 
@@ -595,17 +614,47 @@ impl Into<ContractSigner> for Signer {
 }
 
 impl Serialize for Signer {
-	fn serialize<S>(&self, serializer: S) -> Result<<S as Serializer>::Ok, <S as Serializer>::Error>
-	where
-		S: Serializer,
-	{
-		match self {
-			Signer::AccountSigner(account_signer) => account_signer.serialize(serializer),
-			Signer::ContractSigner(contract_signer) => contract_signer.serialize(serializer),
-			Signer::TransactionSigner(transaction_signer) => {
-				transaction_signer.serialize(serializer)
-			},
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		if let Signer::TransactionSigner(signer) = self {
+			self.validate().map_err(serde::ser::Error::custom)?;
+			return signer.serialize(serializer);
 		}
+		self.try_to_transaction_signer()
+			.map_err(serde::ser::Error::custom)?
+			.serialize(serializer)
+	}
+}
+
+impl<'de> Deserialize<'de> for Signer {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		// Prior SDK versions read externally tagged signers and wrote the
+		// inner signer directly. Accept both formats during migration.
+		#[derive(Deserialize)]
+		enum Tagged {
+			#[serde(rename = "AccountSigner")]
+			Account(AccountSigner),
+			#[serde(rename = "ContractSigner")]
+			Contract(ContractSigner),
+			#[serde(rename = "TransactionSigner")]
+			Transaction(TransactionSigner),
+		}
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum Repr {
+			Transaction(TransactionSigner),
+			Tagged(Tagged),
+			Account(AccountSigner),
+			Contract(ContractSigner),
+		}
+		let signer = match Repr::deserialize(deserializer)? {
+			Repr::Transaction(s) | Repr::Tagged(Tagged::Transaction(s)) => {
+				Self::TransactionSigner(s)
+			},
+			Repr::Account(s) | Repr::Tagged(Tagged::Account(s)) => Self::AccountSigner(s),
+			Repr::Contract(s) | Repr::Tagged(Tagged::Contract(s)) => Self::ContractSigner(s),
+		};
+		signer.validate().map_err(serde::de::Error::custom)?;
+		Ok(signer)
 	}
 }
 
@@ -618,6 +667,10 @@ impl NeoSerializable for Signer {
 			Signer::ContractSigner(contract_signer) => contract_signer.size(),
 			Signer::TransactionSigner(transaction_signer) => transaction_signer.size(),
 		}
+	}
+
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
 	}
 
 	fn encode(&self, writer: &mut Encoder) {
@@ -658,7 +711,7 @@ mod tests {
 			TransactionSigner, WitnessCondition, WitnessRule, WitnessRuleAction, WitnessScope,
 			uint160_from_script_hash,
 		},
-		codec::{Encoder, NeoSerializable},
+		codec::{Decoder, Encoder, NeoSerializable},
 		config::NeoConstants,
 		crypto::{Secp256r1PublicKey, Secp256r1PublicKeyExt},
 		neo_protocol::{Account, AccountTrait},
@@ -865,6 +918,89 @@ mod tests {
 				NeoConstants::MAX_SIGNER_SUBITEMS
 			))
 		);
+	}
+
+	#[test]
+	fn checked_signer_paths_reject_mutated_scopes_and_inactive_restrictions() {
+		let invalid = WitnessScope::GLOBAL | WitnessScope::CALLED_BY_ENTRY;
+		let mut account = AccountSigner::called_by_entry_hash160(*SCRIPT_HASH).unwrap();
+		let mut contract = ContractSigner::called_by_entry(*SCRIPT_HASH, &[]);
+		let mut raw = TransactionSigner::new(*SCRIPT_HASH, WitnessScope::NONE).unwrap();
+		account.set_scope(invalid);
+		contract.set_scope(invalid);
+		raw.set_scope(invalid);
+		assert!(account.try_to_array().is_err());
+		assert!(contract.try_to_array().is_err());
+		assert!(raw.try_to_array().is_err());
+		let mut hidden = TransactionSigner::new(*SCRIPT_HASH, WitnessScope::NONE).unwrap();
+		hidden.get_allowed_contracts_mut().push(*SCRIPT_HASH1);
+		let mut mismatch = AccountSigner::none_hash160(*SCRIPT_HASH).unwrap();
+		mismatch.set_signer_hash(*SCRIPT_HASH1);
+		for signer in [
+			Signer::from(account),
+			Signer::from(contract),
+			Signer::TransactionSigner(raw),
+			Signer::TransactionSigner(hidden),
+			Signer::from(mismatch),
+		] {
+			let mut writer = Encoder::new();
+			writer.write_bytes(&[9]);
+			assert!(signer.try_encode(&mut writer).is_err());
+			signer.encode(&mut writer);
+			assert_eq!(writer.into_bytes(), [9]);
+			assert!(signer.to_array().is_empty());
+			assert!(signer.try_to_transaction_signer().is_err());
+			assert!(serde_json::to_value(&signer).is_err());
+		}
+	}
+
+	#[test]
+	fn full_signer_constructor_checks_limits_and_scope_consistency() {
+		for (scope, count) in [
+			(WitnessScope::NONE, 1),
+			(WitnessScope::CUSTOM_CONTRACTS, NeoConstants::MAX_SIGNER_SUBITEMS as usize + 1),
+		] {
+			let result = TransactionSigner::new_full(
+				*SCRIPT_HASH,
+				scope,
+				vec![*SCRIPT_HASH1; count],
+				vec![],
+				vec![],
+			);
+			assert!(matches!(result, Err(BuilderError::SignerConfiguration(_))));
+		}
+	}
+
+	#[test]
+	fn legacy_transaction_signer_conversion_preserves_invalid_scope_without_panicking() {
+		let mut signer = Signer::from(ContractSigner::global(*SCRIPT_HASH, &[]));
+		let scope = WitnessScope::GLOBAL | WitnessScope::CUSTOM_CONTRACTS;
+		signer.set_scope(scope);
+		for public in
+			[Into::<TransactionSigner>::into(&signer), (&mut signer).into(), signer.into()]
+		{
+			assert_eq!(public.scope, scope);
+			assert!(public.try_to_array().is_err());
+		}
+	}
+
+	#[test]
+	fn signer_from_bytes_consumes_the_whole_input_but_stream_decode_does_not() {
+		let signer = Signer::from(AccountSigner::none_hash160(*SCRIPT_HASH).unwrap());
+		let mut bytes = signer.try_to_array().unwrap();
+		assert!(Signer::from_bytes(&bytes).is_ok());
+		bytes.push(42);
+		assert!(Signer::from_bytes(&bytes).is_err());
+		let mut reader = Decoder::new(&bytes);
+		Signer::decode(&mut reader).unwrap();
+		assert_eq!(reader.remaining_slice(), &[42]);
+		let mut scoped = TransactionSigner::new(*SCRIPT_HASH, WitnessScope::CUSTOM_CONTRACTS)
+			.unwrap()
+			.try_to_array()
+			.unwrap();
+		assert_eq!(scoped.pop(), Some(0));
+		scoped.extend([0xfd, 0, 0]);
+		assert!(Signer::from_bytes(&scoped).is_err());
 	}
 
 	#[test]

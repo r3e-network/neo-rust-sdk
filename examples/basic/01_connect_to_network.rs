@@ -1,141 +1,91 @@
-/*!
-# Basic Network Connection Example
+//! Check an N3 network before reading its current block and protocol limits.
+//! Run with `testnet` or `mainnet`. Set `NEO_RPC_URL` to check your own endpoint.
 
-This example demonstrates how to connect to Neo N3 networks and perform basic queries.
+mod network;
 
-## What you'll learn:
-- Connecting to TestNet and MainNet
-- Checking node health and network status
-- Querying basic blockchain information
-- Handling connection errors gracefully
+use neo3::{neo_clients::APITrait, neo_config::NeoNetwork, sdk::Network};
+use std::{error::Error, process::ExitCode};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-## Security Notes:
-- Always verify TLS certificates in production
-- Use multiple RPC endpoints for redundancy
-- Implement proper error handling and retries
-*/
-
-use colored::*;
-use neo3::neo_clients::{APITrait, HttpProvider, RpcClient};
-use std::time::Duration;
+fn select_network(name: &str) -> Result<Network, &'static str> {
+	match name {
+		"testnet" => Ok(Network::TestNet),
+		"mainnet" => Ok(Network::MainNet),
+		_ => Err("Expected testnet or mainnet"),
+	}
+}
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	println!("{}", "🚀 NeoRust Basic Network Connection Example".cyan().bold());
-	println!("{}", "=".repeat(50));
-
-	// Define network endpoints
-	let testnet_endpoints = vec!["https://testnet1.neo.org:443", "https://testnet2.neo.org:443"];
-
-	let mainnet_endpoints = vec!["https://mainnet1.neo.org:443", "https://mainnet2.neo.org:443"];
-
-	// Test TestNet connections
-	println!("\n{}", "📡 Testing TestNet Connections...".yellow().bold());
-	for endpoint in testnet_endpoints {
-		test_connection("TestNet", endpoint).await;
+async fn main() -> ExitCode {
+	match run().await {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(err) => {
+			eprintln!("Network check failed ({err})");
+			ExitCode::FAILURE
+		},
 	}
+}
 
-	// Test MainNet connections
-	println!("\n{}", "📡 Testing MainNet Connections...".yellow().bold());
-	for endpoint in mainnet_endpoints {
-		test_connection("MainNet", endpoint).await;
+async fn run() -> Result<(), Box<dyn Error>> {
+	let mut args = std::env::args().skip(1);
+	let name = args.next().unwrap_or_else(|| "testnet".into());
+	if args.next().is_some() {
+		return Err("Pass only a network name. Set NEO_RPC_URL to override its endpoint.".into());
 	}
+	let network = select_network(&name)?;
+	let neo = network::connect(network).await?;
+	let client = neo.client();
+	// This reads the snapshot already checked by the builder.
+	let version = client.get_node_version().await?;
+	let network = NeoNetwork::from_magic(version.protocol.network).ok_or("Unrecognized network")?;
+	println!("{network:?}  magic {}", version.protocol.network);
+	println!("Node {}", version.user_agent);
+	println!("Block interval {} ms", client.block_interval());
+	println!("Maximum validity increment {} blocks", client.max_valid_until_block_increment());
 
-	// Demonstrate detailed network information
-	println!("\n{}", "📊 Detailed Network Information".green().bold());
-	if let Ok(provider) = HttpProvider::new("https://testnet1.neo.org:443") {
-		let client = RpcClient::new(provider);
-		get_detailed_info(&client, "TestNet").await;
+	let height = neo.get_block_height().await?;
+	let block = client.get_block_by_index(height, true).await?;
+	println!("Block {}  {:#x}", block.index, block.hash);
+	println!("Block time {}", format_timestamp(block.time));
+	if let Some(transactions) = &block.transactions {
+		println!("Transactions {}", transactions.len());
 	}
-
-	println!("\n{}", "✅ Network connection examples completed!".green().bold());
+	match client.get_connection_count().await {
+		Ok(peers) => println!("Connected peers {peers}"),
+		Err(err) => eprintln!("Peer count unavailable ({err})"),
+	}
 	Ok(())
 }
 
-async fn test_connection(network: &str, endpoint: &str) {
-	print!("  {network} {endpoint}: ");
-
-	match HttpProvider::new(endpoint) {
-		Ok(provider) => {
-			let client = RpcClient::new(provider);
-
-			// Test with timeout
-			match tokio::time::timeout(Duration::from_secs(10), client.get_block_count()).await {
-				Ok(Ok(block_count)) => {
-					println!(
-						"{} (Block: {})",
-						"✅ Connected".green(),
-						block_count.to_string().cyan()
-					);
-				},
-				Ok(Err(e)) => {
-					println!("{} ({})", "❌ RPC Error".red(), e.to_string().dimmed());
-				},
-				Err(_) => {
-					println!("{}", "⏰ Timeout".yellow());
-				},
-			}
-		},
-		Err(e) => {
-			println!("{} ({})", "❌ Connection Error".red(), e.to_string().dimmed());
-		},
-	}
-}
-
-async fn get_detailed_info(client: &RpcClient<HttpProvider>, network: &str) {
-	println!("\n{} Network Details:", network.cyan().bold());
-
-	// Get version information
-	if let Ok(version) = client.get_version().await {
-		println!("  🔢 Node Version: {}", format!("{version:?}").cyan());
-	}
-
-	// Get current block count
-	if let Ok(block_count) = client.get_block_count().await {
-		println!("  📦 Current Block: {}", block_count.to_string().cyan());
-	}
-
-	// Get latest block information
-	if let Ok(block_count) = client.get_block_count().await
-		&& let Ok(block) = client.get_block_by_index(block_count - 1, true).await
-	{
-		println!("  ⏰ Latest Block Time: {}", format_timestamp(block.time));
-		println!("  🔗 Block Hash: {}", block.hash.to_string().dimmed());
-		if let Some(transactions) = &block.transactions {
-			println!("  📋 Transactions: {}", transactions.len().to_string().cyan());
-		} else {
-			println!("  📋 Transactions: {}", "0".dimmed());
-		}
-	}
-
-	// Get connection count
-	if let Ok(connections) = client.get_connection_count().await {
-		println!("  🌐 Connected Peers: {}", connections.to_string().cyan());
-	}
-}
-
 fn format_timestamp(timestamp: u64) -> String {
-	use std::time::{Duration, UNIX_EPOCH};
-
-	let datetime = UNIX_EPOCH + Duration::from_millis(timestamp);
-	format!("{datetime:?}").cyan().to_string()
+	OffsetDateTime::from_unix_timestamp_nanos(i128::from(timestamp) * 1_000_000)
+		.ok()
+		.and_then(|time| time.format(&Rfc3339).ok())
+		.unwrap_or_else(|| format!("{timestamp} ms since Unix epoch"))
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 
+	#[test]
+	fn block_time_is_utc_with_millisecond_precision() {
+		assert_eq!(format_timestamp(1_234), "1970-01-01T00:00:01.234Z");
+		assert!(format_timestamp(u64::MAX).ends_with("ms since Unix epoch"));
+	}
+
+	#[test]
+	fn selects_only_known_networks() {
+		assert_eq!(select_network("testnet").unwrap().magic(), Some(894_710_606));
+		assert_eq!(select_network("mainnet").unwrap().magic(), Some(860_833_102));
+		assert!(select_network("unknown").is_err());
+	}
+
 	#[tokio::test]
 	#[ignore = "requires a live Neo RPC endpoint"]
 	async fn test_network_connection() {
-		// Test that we can connect to at least one TestNet endpoint
-		let provider = HttpProvider::new("https://testnet1.neo.org:443").unwrap();
-		let client = RpcClient::new(provider);
-
-		let block_count = tokio::time::timeout(Duration::from_secs(10), client.get_block_count())
-			.await
-			.expect("RPC request should not time out");
-		let block_count = block_count.expect("Should be able to get block count from the network");
-		assert!(block_count > 0, "Block count should be greater than 0");
+		let neo = network::connect(Network::TestNet).await.unwrap();
+		assert_eq!(neo.client().network().await.unwrap(), NeoNetwork::TestNet.to_magic());
+		assert!(neo.get_block_count().await.unwrap() > 0);
 	}
 }

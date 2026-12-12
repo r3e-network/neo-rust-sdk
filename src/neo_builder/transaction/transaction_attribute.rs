@@ -22,7 +22,7 @@ use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
-use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{MemoryReader, Serializable};
 use neo3_primitives::UInt256;
 
 pub use neo3_protocol::payloads::TransactionAttribute;
@@ -46,10 +46,10 @@ where
 	/// Fallible binary encoding of the full attribute.
 	fn try_to_bytes(&self) -> Result<Vec<u8>, TransactionError>;
 
-	/// Binary encoding of the full attribute; falls back to the legacy encoder.
+	/// Binary encoding of the full attribute. Returns an empty vector on failure.
 	fn to_bytes(&self) -> Vec<u8>;
 
-	/// Decodes an attribute from its canonical wire encoding.
+	/// Decode exactly one canonical attribute. Use `NeoSerializable::decode` for a stream.
 	fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str>;
 
 	/// Fallible JSON string in the node's attribute form.
@@ -67,41 +67,53 @@ where
 
 impl TransactionAttributeExt for TransactionAttribute {
 	fn try_size(&self) -> Result<usize, TransactionError> {
+		if let Self::OracleResponse(response) = self {
+			use neo3_protocol::payloads::{OracleResponseCode, oracle_response::MAX_RESULT_SIZE};
+			if response.result.len() > MAX_RESULT_SIZE {
+				return Err(TransactionError::TransactionConfiguration(format!(
+					"Oracle result exceeds maximum length of {MAX_RESULT_SIZE} bytes"
+				)));
+			}
+			// The node enforces this condition when reading a transaction.
+			if response.code != OracleResponseCode::Success && !response.result.is_empty() {
+				return Err(TransactionError::TransactionConfiguration(
+					"A non-success Oracle response must have an empty result".into(),
+				));
+			}
+		}
 		Ok(Serializable::size(self))
 	}
 
 	fn try_encode(&self, writer: &mut Encoder) -> Result<(), TransactionError> {
-		let mut binary_writer = BinaryWriter::new();
-		Serializable::serialize(self, &mut binary_writer).map_err(|err| {
+		self.try_size()?;
+		writer.write_canonical(self).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
-				"Failed to encode transaction attribute: {}",
-				err
+				"Failed to encode transaction attribute: {err}"
 			))
-		})?;
-		writer.write_bytes(&binary_writer.into_bytes());
-		Ok(())
+		})
 	}
 
 	fn try_to_bytes(&self) -> Result<Vec<u8>, TransactionError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 
 	fn to_bytes(&self) -> Vec<u8> {
 		self.try_to_bytes().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = %err,
-				"Failed to serialize transaction attribute via safe path; falling back to legacy encoder"
-			);
-			self.to_array()
+			tracing::warn!(error = %err, "Failed to encode transaction attribute");
+			Vec::new()
 		})
 	}
 
 	fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
 		let mut memory_reader = MemoryReader::new(bytes);
-		TransactionAttribute::deserialize_from(&mut memory_reader)
-			.map_err(|_| "Invalid transaction attribute")
+		let attribute = TransactionAttribute::deserialize_from(&mut memory_reader)
+			.map_err(|_| "Invalid transaction attribute")?;
+		if memory_reader.remaining() != 0 || Serializable::size(&attribute) != bytes.len() {
+			return Err("Unexpected transaction attribute length");
+		}
+		Ok(attribute)
 	}
 
 	fn try_to_json(&self) -> Result<String, serde_json::Error> {
@@ -138,6 +150,10 @@ impl NeoSerializable for TransactionAttribute {
 		Serializable::size(self)
 	}
 
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
 		if let Err(err) = self.try_encode(writer) {
 			tracing::warn!(error = %err, "Failed to encode transaction attribute");
@@ -148,16 +164,10 @@ impl NeoSerializable for TransactionAttribute {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
+		// Parse with the canonical codec directly from the unread slice, then
 		// advance the real decoder by exactly the bytes the attribute used.
-		let mut peek = reader.clone();
-		let bytes = peek.read_bytes(peek.available()).map_err(|err| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to read transaction attribute: {}",
-				err
-			))
-		})?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let attribute =
 			TransactionAttribute::deserialize_from(&mut memory_reader).map_err(|err| {
 				TransactionError::TransactionConfiguration(format!(
@@ -166,7 +176,7 @@ impl NeoSerializable for TransactionAttribute {
 				))
 			})?;
 		let consumed = bytes.len() - memory_reader.remaining();
-		reader.read_bytes(consumed).map_err(|err| {
+		reader.advance(consumed).map_err(|err| {
 			TransactionError::TransactionConfiguration(format!(
 				"Failed to consume transaction attribute: {}",
 				err
@@ -178,7 +188,7 @@ impl NeoSerializable for TransactionAttribute {
 	fn to_array(&self) -> Vec<u8> {
 		let mut writer = Encoder::new();
 		self.encode(&mut writer);
-		writer.to_bytes()
+		writer.into_bytes()
 	}
 }
 
@@ -199,6 +209,7 @@ mod tests {
 	#[test]
 	fn test_try_to_bytes_rejects_oversized_oracle_response_result() {
 		let attribute = oversized_oracle_response();
+		assert!(attribute.try_size().is_err());
 
 		assert!(matches!(
 			attribute.try_to_bytes(),
@@ -252,6 +263,17 @@ mod tests {
 		));
 
 		assert_eq!(attribute.try_size().unwrap(), attribute.try_to_bytes().unwrap().len());
+	}
+
+	#[test]
+	fn standalone_attribute_rejects_trailing_bytes_but_stream_decode_preserves_them() {
+		let attribute = TransactionAttribute::Conflicts(Conflicts::new(UInt256::default()));
+		let mut bytes = attribute.try_to_bytes().unwrap();
+		bytes.push(7);
+		assert!(TransactionAttribute::from_bytes(&bytes).is_err());
+		let mut reader = Decoder::new(&bytes);
+		assert_eq!(TransactionAttribute::decode(&mut reader).unwrap(), attribute);
+		assert_eq!(reader.remaining_slice(), &[7]);
 	}
 
 	#[test]

@@ -1,3 +1,4 @@
+pub use name_state::NameState;
 pub use nns_name::*;
 pub use record_state::RecordState;
 pub use record_type::RecordType;

@@ -25,7 +25,11 @@ use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use neo3::{
-	neo_builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, Signer, TransactionBuilder},
+	crypto::{KeyPair, KeyPairExt},
+	neo_builder::{
+		AccountSigner, ScriptBuilder, ScriptBuilderExt, Signer, Transaction, TransactionBuilder,
+		VerificationScript,
+	},
 	neo_clients::HttpProvider,
 	neo_protocol::{Account, AccountTrait},
 	neo_types::{ContractParameter, ContractParameterExt, OpCode, ScriptHash},
@@ -119,5 +123,56 @@ fn bench_transaction_assembly(c: &mut Criterion) {
 	group.finish();
 }
 
-criterion_group!(script_builder_benches, bench_script_primitives, bench_transaction_assembly,);
+// Generate the participants and their signatures outside the timed loops.
+// A 2-of-3 witness exercises both signature verification and key ordering.
+fn bench_multisig(c: &mut Criterion) {
+	use std::hint::black_box;
+	let participants = std::array::from_fn::<_, 3, _>(|_| KeyPair::generate().unwrap());
+	let mut keys = participants.each_ref().map(KeyPairExt::public_key_ref);
+	let script = VerificationScript::try_from_multi_sig(&mut keys, 2).unwrap();
+	let mut unsigned = Transaction::<HttpProvider>::new();
+	unsigned.nonce = 12345;
+	unsigned.valid_until_block = 1000;
+	unsigned.script = vec![0x40];
+	unsigned
+		.signers
+		.push(AccountSigner::none_hash160(script.hash()).unwrap().into());
+	let data = unsigned.get_hash_data_for_network(42).unwrap();
+	let signatures: Vec<_> = participants[..2]
+		.iter()
+		.map(|key| (key.public_key_ref(), KeyPairExt::sign(key, &data).unwrap()))
+		.collect();
+	let mut signed = unsigned.clone();
+	signed.add_multi_sig_witness(42, &script, &signatures).unwrap();
+	let bytes = signed.try_to_array().unwrap();
+	let mut group = configured_group(c, "script/multisig", 100);
+	group.bench_function("parse_participants", |b| {
+		b.iter(|| black_box(&script).multi_sig_parameters().unwrap())
+	});
+	group.bench_function("verify_and_assemble", |b| {
+		b.iter_batched(
+			|| unsigned.clone(),
+			|mut tx| {
+				tx.add_multi_sig_witness(42, black_box(&script), black_box(&signatures))
+					.unwrap();
+				black_box(tx)
+			},
+			criterion::BatchSize::SmallInput,
+		)
+	});
+	group.bench_function("encode_transaction", |b| {
+		b.iter(|| black_box(&signed).try_to_array().unwrap())
+	});
+	group.bench_function("decode_transaction", |b| {
+		b.iter(|| Transaction::<HttpProvider>::from_bytes(black_box(&bytes)).unwrap())
+	});
+	group.finish();
+}
+
+criterion_group!(
+	script_builder_benches,
+	bench_script_primitives,
+	bench_transaction_assembly,
+	bench_multisig
+);
 criterion_main!(script_builder_benches);

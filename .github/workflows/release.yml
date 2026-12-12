@@ -139,7 +139,7 @@ jobs:
           SDK_ID="$(jq -er '.packages[] | select(.name == "neo3") | .id' <<< "$METADATA")"
           CLI_VERSION="$(jq -er '.packages[] | select(.name == "neo-cli") | .version' <<< "$METADATA")"
           CLI_ID="$(jq -er '.packages[] | select(.name == "neo-cli") | .id' <<< "$METADATA")"
-          CLI_SDK_REQUIREMENT="$(jq -er '.packages[] | select(.name == "neo-cli") | .dependencies[] | select(.name == "neo3") | .req' <<< "$METADATA")"
+          CLI_SDK_REQUIREMENT="$(jq -er '.packages[] | select(.name == "neo-cli") | .dependencies[] | select(.name == "neo3" and .kind == null) | .req' <<< "$METADATA")"
           RESOLVED_CLI_SDK_ID="$(jq -er --arg cli_id "$CLI_ID" '.resolve.nodes[] | select(.id == $cli_id) | .deps[] | select(.name == "neo3") | .pkg' <<< "$METADATA")"
 
           if [ "$VERSION_NUM" != "$SDK_VERSION" ]; then
@@ -194,7 +194,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
 
@@ -247,7 +247,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
 
@@ -373,7 +373,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Check crates.io publication
         id: crates

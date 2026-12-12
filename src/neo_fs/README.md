@@ -21,34 +21,53 @@ use std::env;
 async fn example() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = env::var("NEOFS_ENDPOINT")
         .unwrap_or_else(|_| DEFAULT_TESTNET_REST_API.to_string());
-    let wallet_address = env::var("NEOFS_WALLET")
-        .unwrap_or_else(|_| "owner-demo-address".to_string());
-
-    let config = NeoFSConfig {
-        endpoint,
-        auth: Some(NeoFSAuth {
-            wallet_address,
-            private_key: None,
-        }),
-        timeout_sec: 10,
-        insecure: false,
-    };
-
-    let client = NeoFSClient::new(config);
+    let wallet_address = env::var("NEOFS_WALLET")?;
+    let config = NeoFSConfig::builder()
+        .endpoint(endpoint)
+        .auth(NeoFSAuth { wallet_address, private_key: None })
+        .timeout_sec(10)
+        .build();
+    let client = NeoFSClient::try_new(config)?;
     let containers = client.list_containers().await?;
     println!("containers: {}", containers.len());
     Ok(())
 }
 ```
 
-## Multipart Uploads
+`NeoFSConfig::default()` and the configuration builder use the TestNet REST
+gateway. The legacy `NeoFSClient::default()` uses MainNet. Choose the gateway
+explicitly for writes. The REST client appends `/v1` and the operation path
+to the gateway prefix, keeping any query parameters. The two built-in gRPC
+host and port constants map to their corresponding REST gateways.
+
+`NEOFS_WALLET` must contain a valid N3 address. This identifies the owner.
+Operations that require a native signature need a separate signing backend.
+
+## Multipart uploads
+
+The inherent methods on `NeoFSClient` take a `Part` for each upload and part
+numbers for completion. Use one-based numbers and keep each payload at or
+below the configured part size. The final part may be shorter.
 
 ```rust
-let upload = client.initiate_multipart_upload(&container_id, &object).await?;
-let part1 = client.upload_part(&upload, 1, data1).await?;
-let part2 = client.upload_part(&upload, 2, data2).await?;
-let result = client.complete_multipart_upload(&upload, vec![part1, part2]).await?;
-println!("object id: {}", result.object_id);
+use neo3::neo_fs::{NeoFSClient, NeoFSResult, Object, ObjectId, Part};
+
+async fn upload(client: &NeoFSClient, object: &Object) -> NeoFSResult<ObjectId> {
+    let upload = client.init_multipart_upload(&object.container_id, object, 1024 * 1024).await?;
+    let result = async {
+        client.upload_part(&upload, Part::new(1, vec![1; 1024 * 1024])).await?;
+        client.upload_part(&upload, Part::new(2, vec![2; 256])).await?;
+        client.complete_multipart_upload(&upload, vec![1, 2]).await
+    }.await;
+    if result.is_err() {
+        let _ = client.abort_multipart_upload(&upload).await;
+    }
+    Ok(result?.object_id)
+}
 ```
+
+For the matching trait methods use fully qualified calls such as
+`NeoFSService::upload_part(&client, &upload, number, data)`. The trait returns
+a `Part` and accepts a `Vec<Part>` at completion.
 
 See the [examples directory](../../examples/neo_fs/) for complete usage examples.

@@ -40,8 +40,8 @@ async fn connect_to_testnet()
 -> Result<neo3::neo_clients::RpcClient<neo3::neo_clients::HttpProvider>, Box<dyn std::error::Error>>
 {
 	let endpoints = vec![
-		"https://testnet1.neo.org:443/",
-		"https://testnet2.neo.org:443/",
+		neo3::sdk::Network::TestNet.rpc_url(),
+		"https://testnet2.neo.coz.io:443/",
 		"http://seed1t5.neo.org:20332",
 	];
 
@@ -86,10 +86,14 @@ async fn monitor_recent_events(
 											events_found += execution.notifications.len();
 
 											for notification in &execution.notifications {
+												let contract_hash =
+													neo3::neo_types::script_hash_from_uint160(
+														&notification.contract,
+													);
 												println!("      📢 Event found in block {height}:");
 												println!(
 													"         Contract: 0x{:x}",
-													notification.contract
+													contract_hash
 												);
 												println!(
 													"         Event: {}",
@@ -142,7 +146,9 @@ async fn monitor_contract_events(
 				if let Ok(app_log) = client.get_application_log(tx.hash).await {
 					for execution in &app_log.executions {
 						for notification in &execution.notifications {
-							let contract_hex = format!("{:x}", notification.contract);
+							let contract_hash =
+								neo3::neo_types::script_hash_from_uint160(&notification.contract);
+							let contract_hex = format!("{:x}", contract_hash);
 
 							// Check if this is a contract we're monitoring
 							for (name, hash) in &contracts_to_monitor {
@@ -185,10 +191,12 @@ async fn parse_event_types(
 				if let Ok(app_log) = client.get_application_log(tx.hash).await {
 					for execution in &app_log.executions {
 						for notification in &execution.notifications {
+							let contract_hash =
+								neo3::neo_types::script_hash_from_uint160(&notification.contract);
 							match notification.event_name.as_str() {
 								"Transfer" => {
 									println!("      💸 Transfer Event:");
-									println!("         Contract: 0x{:x}", notification.contract);
+									println!("         Contract: 0x{:x}", contract_hash);
 									{
 										let state = &notification.state;
 										println!("         State: {state:?}");
@@ -196,15 +204,15 @@ async fn parse_event_types(
 								},
 								"Mint" => {
 									println!("      🪙 Mint Event:");
-									println!("         Contract: 0x{:x}", notification.contract);
+									println!("         Contract: 0x{:x}", contract_hash);
 								},
 								"Burn" => {
 									println!("      🔥 Burn Event:");
-									println!("         Contract: 0x{:x}", notification.contract);
+									println!("         Contract: 0x{:x}", contract_hash);
 								},
 								other => {
 									println!("      🔔 {other} Event:");
-									println!("         Contract: 0x{:x}", notification.contract);
+									println!("         Contract: 0x{:x}", contract_hash);
 								},
 							}
 						}

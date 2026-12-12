@@ -5,11 +5,24 @@ use neo3_codec::var_int;
 use neo3_primitives::{UInt160, UInt256};
 use primitive_types::{H160, H256};
 
+/// SDK binary serialization for standalone values and composite payloads.
+///
+/// Implement `encode_checked` for types whose encoding can fail. Existing
+/// infallible implementations only need `encode`.
 pub trait NeoSerializable {
 	type Error: Send + Sync + Debug;
 
 	fn size(&self) -> usize;
+	/// Legacy encoding without a return value.
 	fn encode(&self, writer: &mut Encoder);
+
+	/// Encode a value, reporting invalid data to the enclosing serializer.
+	/// The default delegates to `encode` for existing infallible types.
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.encode(writer);
+		Ok(())
+	}
+
 	fn decode(reader: &mut Decoder) -> Result<Self, Self::Error>
 	where
 		Self: Sized;
@@ -34,7 +47,7 @@ impl NeoSerializable for H160 {
 	where
 		Self: Sized,
 	{
-		let mut display = <[u8; 20]>::try_from(reader.read_bytes(UInt160::LENGTH)?)
+		let mut display = <[u8; 20]>::try_from(reader.read_bytes_ref(UInt160::LENGTH)?)
 			.map_err(|_| CodecError::InvalidFormat)?;
 		display.reverse();
 		Ok(H160(display))
@@ -65,7 +78,7 @@ impl NeoSerializable for H256 {
 	where
 		Self: Sized,
 	{
-		let mut display = <[u8; 32]>::try_from(reader.read_bytes(UInt256::LENGTH)?)
+		let mut display = <[u8; 32]>::try_from(reader.read_bytes_ref(UInt256::LENGTH)?)
 			.map_err(|_| CodecError::InvalidFormat)?;
 		display.reverse();
 		Ok(H256(display))
@@ -111,15 +124,15 @@ impl NeoSerializable for UInt160 {
 	}
 
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_bytes(&self.to_bytes());
+		writer.write_bytes(&self.to_array());
 	}
 
 	fn decode(reader: &mut Decoder) -> Result<Self, CodecError>
 	where
 		Self: Sized,
 	{
-		let bytes = reader.read_bytes(UInt160::LENGTH)?;
-		Self::from_bytes(&bytes).map_err(|_| CodecError::InvalidFormat)
+		let bytes = reader.read_bytes_ref(UInt160::LENGTH)?;
+		Self::from_bytes(bytes).map_err(|_| CodecError::InvalidFormat)
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -135,15 +148,15 @@ impl NeoSerializable for UInt256 {
 	}
 
 	fn encode(&self, writer: &mut Encoder) {
-		writer.write_bytes(&self.to_bytes());
+		writer.write_bytes(&self.to_array());
 	}
 
 	fn decode(reader: &mut Decoder) -> Result<Self, CodecError>
 	where
 		Self: Sized,
 	{
-		let bytes = reader.read_bytes(UInt256::LENGTH)?;
-		Self::from_bytes(&bytes).map_err(|_| CodecError::InvalidFormat)
+		let bytes = reader.read_bytes_ref(UInt256::LENGTH)?;
+		Self::from_bytes(bytes).map_err(|_| CodecError::InvalidFormat)
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -195,7 +208,8 @@ mod tests {
 		assert_eq!(encoder.to_bytes(), h160.to_array());
 
 		// The SDK and canonical wire formats must be byte-identical.
-		let canonical = <UInt160 as neo3_codec::SerializableExtensions>::to_array(&uint160).unwrap();
+		let canonical =
+			<UInt160 as neo3_codec::SerializableExtensions>::to_array(&uint160).unwrap();
 		assert_eq!(encoder.to_bytes(), canonical);
 
 		let bytes = h160.to_array();

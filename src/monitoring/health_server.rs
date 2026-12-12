@@ -62,18 +62,19 @@ impl HealthServerConfig {
 	/// Build configuration from environment variables, falling back to defaults.
 	#[must_use]
 	pub fn from_env() -> Self {
+		Self::from_lookup(|key| std::env::var(key).ok())
+	}
+
+	fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
 		let default = Self::default();
 		Self {
-			port: std::env::var("NEO_HEALTH_CHECK_PORT")
-				.ok()
+			port: get("NEO_HEALTH_CHECK_PORT")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(default.port),
-			memory_degraded_pct: std::env::var("NEO_HEALTH_MEMORY_DEGRADED_PCT")
-				.ok()
+			memory_degraded_pct: get("NEO_HEALTH_MEMORY_DEGRADED_PCT")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(default.memory_degraded_pct),
-			memory_unhealthy_pct: std::env::var("NEO_HEALTH_MEMORY_UNHEALTHY_PCT")
-				.ok()
+			memory_unhealthy_pct: get("NEO_HEALTH_MEMORY_UNHEALTHY_PCT")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(default.memory_unhealthy_pct),
 		}
@@ -93,7 +94,7 @@ pub fn config() -> HealthServerConfig {
 /// Initialize the health server configuration for `port`.
 ///
 /// Registers configuration and the process start time so probes can report
-/// uptime. Call [`serve`] from an async context to actually bind the socket.
+/// uptime. Call `serve` from an async context to actually bind the socket.
 pub fn init(port: u16) -> Result<(), Box<dyn std::error::Error>> {
 	let mut config = HealthServerConfig::from_env();
 	config.port = port;
@@ -272,8 +273,9 @@ async fn handle_connection(
 ) -> Result<(), Box<dyn std::error::Error>> {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+	let io_timeout = std::time::Duration::from_secs(5);
 	let mut buf = vec![0u8; 4096];
-	let n = stream.read(&mut buf).await?;
+	let n = tokio::time::timeout(io_timeout, stream.read(&mut buf)).await??;
 	let request = String::from_utf8_lossy(&buf[..n]);
 
 	let (status_line, body) = route(&request);
@@ -281,8 +283,8 @@ async fn handle_connection(
 		"HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
 		len = body.len(),
 	);
-	stream.write_all(response.as_bytes()).await?;
-	stream.flush().await?;
+	tokio::time::timeout(io_timeout, stream.write_all(response.as_bytes())).await??;
+	tokio::time::timeout(io_timeout, stream.flush()).await??;
 	Ok(())
 }
 
@@ -319,17 +321,28 @@ mod tests {
 
 	#[test]
 	fn config_from_env_defaults() {
-		// SAFETY: test-only; these tests run in a single thread before any
-		// server code spawns threads that might read the environment.
-		unsafe {
-			std::env::remove_var("NEO_HEALTH_CHECK_PORT");
-			std::env::remove_var("NEO_HEALTH_MEMORY_DEGRADED_PCT");
-			std::env::remove_var("NEO_HEALTH_MEMORY_UNHEALTHY_PCT");
-		}
-		let cfg = HealthServerConfig::from_env();
+		let cfg = HealthServerConfig::from_lookup(|_| None);
 		assert_eq!(cfg.port, 8080);
 		assert_eq!(cfg.memory_degraded_pct, 70);
 		assert_eq!(cfg.memory_unhealthy_pct, 85);
+	}
+
+	#[test]
+	fn config_from_env_overrides_each_field_independently() {
+		let cfg = HealthServerConfig::from_lookup(|key| {
+			Some(
+				match key {
+					"NEO_HEALTH_CHECK_PORT" => "65536",
+					"NEO_HEALTH_MEMORY_DEGRADED_PCT" => "65",
+					"NEO_HEALTH_MEMORY_UNHEALTHY_PCT" => "90",
+					_ => panic!("unexpected setting {key}"),
+				}
+				.into(),
+			)
+		});
+		assert_eq!(cfg.port, HealthServerConfig::default().port);
+		assert_eq!(cfg.memory_degraded_pct, 65);
+		assert_eq!(cfg.memory_unhealthy_pct, 90);
 	}
 
 	#[test]

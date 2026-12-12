@@ -80,14 +80,14 @@
 //!     node.mine_block().await?;
 //!     
 //!     // Take a snapshot before important operation
-//!     let snapshot = node.take_snapshot()?;
+//!     let snapshot = node.take_snapshot().await?;
 //!     
 //!     // Perform operations
 //!     node.set_token_balance(&account, U256::from(500)).await;
 //!     node.mine_block().await?;
 //!     
 //!     // Restore previous state
-//!     node.restore_snapshot(&snapshot)?;
+//!     node.restore_snapshot(&snapshot).await?;
 //!     
 //!     assert_eq!(node.get_token_balance(&account).await, Some(U256::from(1000)));
 //!     
@@ -132,8 +132,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 use time::OffsetDateTime;
+use tokio::sync::{Notify, RwLock};
 
 // =============================================================================
 // Configuration Types
@@ -380,6 +380,43 @@ struct LedgerState {
 	next_primary: usize,
 }
 
+impl LedgerState {
+	// Validate the public, editable snapshot before replacing any live state.
+	fn from_snapshot(snapshot: &NodeSnapshot) -> Result<Self, TestNodeError> {
+		let mut blocks_by_hash = HashMap::with_capacity(snapshot.blocks.len());
+		let mut transactions = HashMap::with_capacity(snapshot.transaction_to_block.len());
+		let mut height = snapshot.block_height;
+		let mut expected_hash = None;
+		for _ in 0..snapshot.blocks.len() {
+			height = height.checked_sub(1).ok_or(TestNodeError::SnapshotCorrupted)?;
+			let block = snapshot.blocks.get(&height).ok_or(TestNodeError::SnapshotCorrupted)?;
+			if block.index != height
+				|| expected_hash.is_some_and(|hash| hash != block.hash)
+				|| blocks_by_hash.insert(block.hash, height).is_some()
+			{
+				return Err(TestNodeError::SnapshotCorrupted);
+			}
+			expected_hash = Some(block.prev_hash);
+			for tx in &block.transactions {
+				if transactions.insert(tx.hash, block.hash).is_some() {
+					return Err(TestNodeError::SnapshotCorrupted);
+				}
+			}
+		}
+		if transactions != snapshot.transaction_to_block {
+			return Err(TestNodeError::SnapshotCorrupted);
+		}
+		Ok(Self {
+			block_height: snapshot.block_height,
+			blocks: snapshot.blocks.clone(),
+			blocks_by_hash,
+			transactions,
+			state_root: snapshot.state_root_hash,
+			next_primary: snapshot.next_primary,
+		})
+	}
+}
+
 /// A single block in the test ledger
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestBlock {
@@ -391,7 +428,7 @@ pub struct TestBlock {
 	pub prev_hash: H256,
 	/// Merkle root of transactions
 	pub merkle_root: H256,
-	/// Block timestamp
+	/// Block timestamp in milliseconds since the Unix epoch
 	pub timestamp: u64,
 	/// Primary validator index
 	pub primary: usize,
@@ -467,6 +504,8 @@ pub struct TestNode {
 	faults: Arc<RwLock<HashMap<H256, TestNodeError>>>,
 	/// Response delay (for simulating latency)
 	response_delay_ms: u64,
+	/// Wake all block waiters on mining or snapshot restoration.
+	blocks_changed: Notify,
 	/// Timestamp base for deterministic time
 	timestamp_base: u64,
 }
@@ -504,6 +543,7 @@ impl TestNode {
 			contracts: Arc::new(RwLock::new(HashMap::new())),
 			faults: Arc::new(RwLock::new(HashMap::new())),
 			response_delay_ms: 0,
+			blocks_changed: Notify::new(),
 			timestamp_base: ((OffsetDateTime::now_utc() - OffsetDateTime::UNIX_EPOCH)
 				.whole_milliseconds() as u64)
 				/ 1000
@@ -521,7 +561,7 @@ impl TestNode {
 		self.config.initial_height
 	}
 
-	/// Gets current block height
+	/// Returns the next block index, including the configured initial offset.
 	pub async fn get_block_count(&self) -> Result<u32, TestNodeError> {
 		if self.response_delay_ms > 0 {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
@@ -556,16 +596,8 @@ impl TestNode {
 			tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms)).await;
 		}
 		let ledger = self.ledger.read().await;
-		// Blocks are keyed by their index (0..block_height-1), so the best block
-		// is the highest index present in the ledger. Using `block_height`
-		// directly would miss the last mined block since it has already been
-		// incremented past it.
-		let max_height = ledger.blocks.keys().max().copied().ok_or(TestNodeError::UnknownBlock)?;
-		ledger
-			.blocks
-			.get(&max_height)
-			.map(|b| b.hash)
-			.ok_or(TestNodeError::UnknownBlock)
+		let index = ledger.block_height.checked_sub(1).ok_or(TestNodeError::UnknownBlock)?;
+		ledger.blocks.get(&index).map(|b| b.hash).ok_or(TestNodeError::UnknownBlock)
 	}
 
 	/// Gets block by height
@@ -602,11 +634,11 @@ impl TestNode {
 		let ledger = self.ledger.read().await;
 		let block_hash =
 			*ledger.transactions.get(&hash).ok_or(TestNodeError::UnknownTransaction)?;
-		let block = ledger
-			.blocks
-			.values()
-			.find(|b| b.hash == block_hash)
+		let index = ledger
+			.blocks_by_hash
+			.get(&block_hash)
 			.ok_or(TestNodeError::UnknownTransaction)?;
+		let block = ledger.blocks.get(index).ok_or(TestNodeError::UnknownTransaction)?;
 		Ok(block.transactions.iter().find(|tx| tx.hash == hash).cloned())
 	}
 
@@ -635,45 +667,45 @@ impl TestNode {
 	/// }
 	/// ```
 	pub async fn mine_block(&self) -> Result<TestBlock, TestNodeError> {
-		let ledger = self.ledger.write().await;
-		let prev_hash = if ledger.block_height > self.config.initial_height {
-			ledger
-				.blocks
-				.get(&(ledger.block_height - 1))
-				.map(|b| b.hash)
-				.unwrap_or(H256::zero())
-		} else {
-			H256::zero() // Genesis block
-		};
-
-		let current_time =
-			self.timestamp_base + (ledger.block_height as u64 * self.config.block_time_ms);
+		// Reserve the index and update both lookup tables in the same critical section.
+		let mut ledger = self.ledger.write().await;
+		let index = ledger.block_height;
+		let next_index = index
+			.checked_add(1)
+			.ok_or_else(|| TestNodeError::InvalidParams("Block count would exceed u32".into()))?;
+		let validators = usize::from(self.config.validator_count);
+		if ledger.next_primary >= validators {
+			return Err(TestNodeError::InvalidParams(
+				"Primary validator index is out of range".into(),
+			));
+		}
+		let prev_hash = index
+			.checked_sub(1)
+			.and_then(|previous| ledger.blocks.get(&previous))
+			.map(|block| block.hash)
+			.unwrap_or_default();
+		let timestamp = u64::from(index)
+			.checked_mul(self.config.block_time_ms)
+			.and_then(|offset| self.timestamp_base.checked_add(offset))
+			.ok_or_else(|| {
+				TestNodeError::InvalidParams("Block timestamp would exceed u64".into())
+			})?;
 		let block = TestBlock {
-			index: ledger.block_height,
-			hash: H256::from_low_u64_le(ledger.block_height as u64),
+			index,
+			hash: H256::from_low_u64_le(u64::from(index)),
 			prev_hash,
 			merkle_root: H256::zero(),
-			timestamp: current_time * 1000,
+			timestamp,
 			primary: ledger.next_primary,
 			witnesses: None,
 			transactions: Vec::new(),
 		};
-
-		let block_hash = block.hash;
-		let current_height = ledger.block_height;
-		let next_primary = ledger.next_primary;
-
-		// Clone values before releasing mutable borrow
-		let block_clone = block.clone();
-		drop(ledger); // Release mutable borrow before reading immutably
-
-		// Now perform writes with cloned values
-		let mut ledger = self.ledger.write().await;
-		let validator_count = self.config.validator_count as usize;
-		ledger.blocks.insert(current_height, block_clone);
-		ledger.blocks_by_hash.insert(block_hash, current_height);
-		ledger.next_primary = (next_primary + 1) % validator_count;
-		ledger.block_height += 1;
+		ledger.blocks.insert(index, block.clone());
+		ledger.blocks_by_hash.insert(block.hash, index);
+		ledger.next_primary = (block.primary + 1) % validators;
+		ledger.block_height = next_index;
+		drop(ledger);
+		self.blocks_changed.notify_waiters();
 
 		Ok(block)
 	}
@@ -689,6 +721,7 @@ impl TestNode {
 	/// # Returns
 	/// * `Ok(())` if successful
 	/// * `Err(TestNodeError::UnknownBlock)` if no blocks exist yet
+	/// * A validation error if the transaction hash already exists
 	///
 	/// # Example
 	/// ```rust,no_run
@@ -721,27 +754,17 @@ impl TestNode {
 	/// }
 	/// ```
 	pub async fn add_transaction(&self, tx: TestTransaction) -> Result<(), TestNodeError> {
-		// Look for the latest block in the ledger
-		let (block_hash, target_height) = {
-			let ledger = self.ledger.read().await;
-			// Find the maximum height with a block
-			let max_height = ledger.blocks.keys().max().copied().unwrap_or(0);
-			(ledger.blocks.get(&max_height).map(|b| b.hash), max_height)
-		};
-
-		let Some(block_hash) = block_hash else {
-			return Err(TestNodeError::UnknownBlock);
-		};
-
 		let mut ledger = self.ledger.write().await;
-		if let Some(block) = ledger.blocks.get_mut(&target_height) {
-			block.transactions.push(tx.clone());
-			// Use block hash as value for transactions
-			ledger.transactions.insert(tx.hash, block_hash);
-			Ok(())
-		} else {
-			Err(TestNodeError::UnknownBlock)
+		if ledger.transactions.contains_key(&tx.hash) {
+			return Err(TestNodeError::ValidationFailed("Duplicate transaction hash".into()));
 		}
+		let index = ledger.block_height.checked_sub(1).ok_or(TestNodeError::UnknownBlock)?;
+		let block = ledger.blocks.get_mut(&index).ok_or(TestNodeError::UnknownBlock)?;
+		let block_hash = block.hash;
+		let tx_hash = tx.hash;
+		block.transactions.push(tx);
+		ledger.transactions.insert(tx_hash, block_hash);
+		Ok(())
 	}
 
 	/// Takes a snapshot of the current state
@@ -764,13 +787,13 @@ impl TestNode {
 	///     node.mine_block().await?;
 	///     
 	///     // Take snapshot
-	///     let snapshot = node.take_snapshot()?;
+	///     let snapshot = node.take_snapshot().await?;
 	///     
 	///     // Modify state
 	///     node.mine_block().await?;
 	///     
 	///     // Restore
-	///     node.restore_snapshot(&snapshot)?;
+	///     node.restore_snapshot(&snapshot).await?;
 	///     assert_eq!(node.get_block_count().await?, 1);
 	///     
 	///     Ok(())
@@ -812,6 +835,9 @@ impl TestNode {
 	/// Completely restores the node to the state captured in the snapshot,
 	/// including blocks, transactions, balances, and fault injections.
 	///
+	/// Invalid block links, indices or transaction mappings produce
+	/// [TestNodeError::SnapshotCorrupted] and leave the node unchanged.
+	///
 	/// # Arguments
 	/// * `snapshot` - The snapshot to restore from
 	///
@@ -826,50 +852,23 @@ impl TestNode {
 	/// async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	///     let mut node = TestNode::builder().build_with_node();
 	///     
-	///     let snapshot = node.take_snapshot()?;
+	///     let snapshot = node.take_snapshot().await?;
 	///     
 	///     // Perform operations
 	///     node.mine_block().await?;
 	///     
 	///     // Restore to previous state
-	///     node.restore_snapshot(&snapshot)?;
+	///     node.restore_snapshot(&snapshot).await?;
 	///     
 	///     Ok(())
 	/// }
 	/// ```
 	pub async fn restore_snapshot(&self, snapshot: &NodeSnapshot) -> Result<(), TestNodeError> {
-		let mut ledger = self.ledger.write().await;
-		let mut contracts = self.contracts.write().await;
-		let mut faults = self.faults.write().await;
-
-		// Restore ledger state
-		ledger.block_height = snapshot.block_height;
-		ledger.state_root = snapshot.state_root_hash;
-		ledger.next_primary = snapshot.next_primary;
-
-		// Replace blocks and transaction mapping
-		ledger.blocks.clear();
-		ledger.blocks.extend(snapshot.blocks.clone());
-		ledger.transactions.clear();
-		ledger.transactions.extend(snapshot.transaction_to_block.clone());
-
-		// Rebuild blocks_by_hash index
-		ledger.blocks_by_hash.clear();
-		let hash_index: Vec<(H256, u32)> =
-			ledger.blocks.iter().map(|(height, block)| (block.hash, *height)).collect();
-		for (hash, height) in hash_index {
-			ledger.blocks_by_hash.insert(hash, height);
-		}
-
-		// Clear and restore faults
-		faults.clear();
-		faults.extend(snapshot.faults.clone());
-
-		// Rebuild every token contract with the balances it tracked.
-		contracts.clear();
+		let restored_ledger = LedgerState::from_snapshot(snapshot)?;
+		let mut restored_contracts = HashMap::new();
 		for (account, balances) in &snapshot.account_balances {
 			for (contract_hash, balance) in balances {
-				contracts
+				restored_contracts
 					.entry(*contract_hash)
 					.or_insert_with(|| ContractState {
 						hash: *contract_hash,
@@ -880,6 +879,14 @@ impl TestNode {
 			}
 		}
 
+		let restored_faults = snapshot.faults.clone();
+		let mut ledger = self.ledger.write().await;
+		let mut contracts = self.contracts.write().await;
+		let mut faults = self.faults.write().await;
+		*ledger = restored_ledger;
+		*contracts = restored_contracts;
+		*faults = restored_faults;
+		self.blocks_changed.notify_waiters();
 		Ok(())
 	}
 
@@ -1005,6 +1012,8 @@ impl TestNode {
 	/// use neo3::neo_protocol::{TestNode, TestNodeError};
 	/// use primitive_types::H256;
 	///
+	/// # #[tokio::main]
+	/// # async fn main() {
 	/// let node = TestNode::new();
 	///
 	/// // Inject a fault
@@ -1012,7 +1021,8 @@ impl TestNode {
 	///
 	/// // Clear all faults
 	/// node.clear_faults().await;
-	/// assert_eq!(node.check_fault(&H256::from_low_u64_le(1).await), None);
+	/// assert_eq!(node.check_fault(&H256::from_low_u64_le(1)).await, None);
+	/// # }
 	/// ```
 	pub async fn clear_faults(&self) {
 		self.faults.write().await.clear();
@@ -1034,6 +1044,8 @@ impl TestNode {
 	/// use neo3::neo_protocol::{TestNode, TestNodeError};
 	/// use primitive_types::H256;
 	///
+	/// # #[tokio::main]
+	/// # async fn main() {
 	/// let node = TestNode::new();
 	/// let tx_hash = H256::from_low_u64_le(999);
 	///
@@ -1043,6 +1055,7 @@ impl TestNode {
 	/// // After injection
 	/// node.inject_fault(tx_hash, TestNodeError::Timeout).await;
 	/// assert!(matches!(node.check_fault(&tx_hash).await, Some(TestNodeError::Timeout)));
+	/// # }
 	/// ```
 	pub async fn check_fault(&self, tx_hash: &H256) -> Option<TestNodeError> {
 		self.faults.read().await.get(tx_hash).cloned()
@@ -1076,7 +1089,7 @@ impl TestNode {
 
 	/// Waits for a specific block height to be mined
 	///
-	/// Polls the chain until the specified height is reached or timeout occurs.
+	/// Waits for mining or snapshot restoration. Simulated latency counts toward the timeout.
 	///
 	/// # Arguments
 	/// * `height` - The target block height to wait for
@@ -1119,23 +1132,30 @@ impl TestNode {
 		height: u32,
 		timeout_ms: u64,
 	) -> Result<TestBlock, TestNodeError> {
-		let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
-
-		loop {
-			// Check the condition before sleeping so an already-satisfied height
-			// returns immediately without waiting for the poll interval.
-			let current_height = self.get_block_count().await?;
-			if current_height >= height {
-				return self.get_block_by_index(height).await?.ok_or(TestNodeError::UnknownBlock);
+		let wait = async {
+			loop {
+				// Register before looking up the block so a concurrent miner cannot
+				// complete between our lookup and subscription.
+				let changed = self.blocks_changed.notified();
+				if self.response_delay_ms > 0 {
+					tokio::time::sleep(std::time::Duration::from_millis(self.response_delay_ms))
+						.await;
+				}
+				{
+					let ledger = self.ledger.read().await;
+					if let Some(block) = ledger.blocks.get(&height) {
+						return Ok(block.clone());
+					}
+					if height < ledger.block_height {
+						return Err(TestNodeError::UnknownBlock);
+					}
+				}
+				changed.await;
 			}
-
-			// Sleep for at most the poll interval, but never past the deadline.
-			let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-			if remaining.is_zero() {
-				return Err(TestNodeError::Timeout);
-			}
-			tokio::time::sleep(remaining.min(std::time::Duration::from_millis(10))).await;
-		}
+		};
+		tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), wait)
+			.await
+			.map_err(|_| TestNodeError::Timeout)?
 	}
 
 	/// Resets the chain to initial state
@@ -1166,21 +1186,14 @@ impl TestNode {
 	/// }
 	/// ```
 	pub async fn reset_chain(&self) -> Result<(), TestNodeError> {
-		let initial_height = self.config.initial_height;
+		// Acquire all guards before mutating any state, including when cancelled.
 		let mut ledger = self.ledger.write().await;
-
-		ledger.block_height = initial_height;
-		ledger.blocks.clear();
-		ledger.blocks_by_hash.clear();
-		ledger.transactions.clear();
-		ledger.state_root = H256::zero();
-		ledger.next_primary = 0;
-
-		drop(ledger);
-
-		// Clear contracts and faults
-		self.contracts.write().await.clear();
-		self.faults.write().await.clear();
+		let mut contracts = self.contracts.write().await;
+		let mut faults = self.faults.write().await;
+		*ledger = LedgerState { block_height: self.config.initial_height, ..Default::default() };
+		contracts.clear();
+		faults.clear();
+		self.blocks_changed.notify_waiters();
 
 		Ok(())
 	}
@@ -1191,8 +1204,11 @@ impl TestNode {
 	/// ```rust,no_run
 	/// use neo3::neo_protocol::TestNode;
 	///
+	/// # #[tokio::main]
+	/// # async fn main() {
 	/// let node = TestNode::new();
-	/// node.set_next_primary(2); // Set validator 2 as next primary
+	/// node.set_next_primary(2).await;
+	/// # }
 	/// ```
 	pub async fn set_next_primary(&self, index: usize) {
 		let mut ledger = self.ledger.write().await;
@@ -1287,10 +1303,31 @@ impl MockRPCProvider for TestNode {
 		}))
 	}
 
-	async fn send_raw_transaction(&self, _tx: &[u8]) -> Result<H256, TestNodeError> {
-		// Generates a deterministic transaction hash and returns it.
-		// In a full implementation, this would broadcast to validators.
-		Ok(H256::from_low_u64_le(rand::random::<u64>()))
+	async fn send_raw_transaction(&self, tx: &[u8]) -> Result<H256, TestNodeError> {
+		use neo3_codec::{MemoryReader, Serializable};
+		use neo3_protocol::payloads::Transaction;
+
+		let mut reader = MemoryReader::new(tx);
+		match <Transaction as Serializable>::deserialize(&mut reader) {
+			Ok(payload) if reader.remaining() == 0 => {
+				let hash =
+					payload.try_hash().map_err(|e| TestNodeError::ParseError(e.to_string()))?;
+				Ok(crate::neo_types::h256_from_uint256(&hash))
+			},
+			Err(err) if self.config.strict_validation => {
+				Err(TestNodeError::ParseError(err.to_string()))
+			},
+			Ok(_) if self.config.strict_validation => {
+				Err(TestNodeError::ParseError("Trailing transaction bytes".into()))
+			},
+			_ => {
+				// Permissive mode accepts opaque test fixtures. Keep their identifiers
+				// stable across retries without pretending they are signed transactions.
+				let mut digest = neo3_cryptography::Crypto::sha256(tx);
+				digest.reverse();
+				Ok(H256(digest))
+			},
+		}
 	}
 }
 
@@ -1694,7 +1731,8 @@ mod tests {
 			witnesses: Vec::new(),
 		};
 		node.add_transaction(valid_tx).await.unwrap();
-		node.inject_fault(H256::from_low_u64_le(200), TestNodeError::InsufficientFunds).await;
+		node.inject_fault(H256::from_low_u64_le(200), TestNodeError::InsufficientFunds)
+			.await;
 
 		// Then: Valid transaction is unaffected
 		let ok = node.get_transaction(H256::from_low_u64_le(100)).await;
@@ -1794,6 +1832,122 @@ mod tests {
 	// =========================================================================
 
 	#[tokio::test]
+	async fn waits_for_the_next_index_and_wakes_every_waiter() {
+		let node = TestNode::builder().with_initial_height(100).build_with_node();
+		let mut first = Box::pin(node.wait_for_block(100, 1000));
+		let mut second = Box::pin(node.wait_for_block(100, 1000));
+		assert!(futures_util::poll!(&mut first).is_pending());
+		assert!(futures_util::poll!(&mut second).is_pending());
+		let block = node.mine_block().await.unwrap();
+		assert_eq!(first.await.unwrap().hash, block.hash);
+		assert_eq!(second.await.unwrap().hash, block.hash);
+		assert_eq!(node.wait_for_block(100, 0).await.unwrap().index, 100);
+		let snapshot = node.take_snapshot().await.unwrap();
+		node.reset_chain().await.unwrap();
+		let mut restored = Box::pin(node.wait_for_block(100, 1000));
+		assert!(futures_util::poll!(&mut restored).is_pending());
+		node.restore_snapshot(&snapshot).await.unwrap();
+		assert_eq!(restored.await.unwrap().hash, block.hash);
+	}
+
+	#[tokio::test]
+	async fn waiting_budget_includes_response_delay() {
+		let mut node = TestNode::new();
+		node.mine_block().await.unwrap();
+		node.set_response_delay(100);
+		assert!(matches!(node.wait_for_block(0, 1).await, Err(TestNodeError::Timeout)));
+	}
+
+	#[tokio::test]
+	async fn corrupt_snapshots_and_duplicate_transactions_leave_state_unchanged() {
+		let node = TestNode::builder().with_initial_height(12).build_with_node();
+		let first = node.mine_block().await.unwrap();
+		let tx = TestTransaction {
+			hash: H256::from_low_u64_le(99),
+			sys_fee: 1,
+			net_fee: 2,
+			sender: H160::zero(),
+			valid_until: 100,
+			attributes: vec![],
+			witnesses: vec![],
+		};
+		node.add_transaction(tx.clone()).await.unwrap();
+		let last = node.mine_block().await.unwrap();
+		assert!(matches!(
+			node.add_transaction(tx.clone()).await,
+			Err(TestNodeError::ValidationFailed(_))
+		));
+		let valid = node.take_snapshot().await.unwrap();
+		assert_eq!(valid.transaction_to_block[&tx.hash], first.hash);
+		node.restore_snapshot(&valid).await.unwrap();
+		let mut bad = valid.clone();
+		bad.transaction_to_block.clear();
+		assert_eq!(node.restore_snapshot(&bad).await, Err(TestNodeError::SnapshotCorrupted));
+		let mut bad = valid.clone();
+		bad.blocks.get_mut(&last.index).unwrap().prev_hash = H256::zero();
+		assert_eq!(node.restore_snapshot(&bad).await, Err(TestNodeError::SnapshotCorrupted));
+		let mut bad = valid;
+		bad.block_height += 1;
+		assert_eq!(node.restore_snapshot(&bad).await, Err(TestNodeError::SnapshotCorrupted));
+		assert_eq!(node.get_best_block_hash().await.unwrap(), last.hash);
+		assert_eq!(node.get_transaction(tx.hash).await.unwrap().unwrap().sys_fee, tx.sys_fee);
+	}
+
+	#[tokio::test]
+	async fn cancelled_reset_keeps_ledger_and_faults_consistent() {
+		let node = TestNode::new();
+		let block = node.mine_block().await.unwrap();
+		node.inject_fault(block.hash, TestNodeError::Timeout).await;
+		let guard = node.faults.read().await;
+		{
+			let reset = node.reset_chain();
+			tokio::pin!(reset);
+			assert!(futures_util::poll!(reset).is_pending());
+		}
+		drop(guard);
+		assert_eq!(node.get_block_by_index(block.index).await.unwrap().unwrap().hash, block.hash);
+		assert_eq!(node.check_fault(&block.hash).await, Some(TestNodeError::Timeout));
+	}
+
+	#[tokio::test]
+	async fn concurrent_miners_produce_distinct_linked_blocks_in_milliseconds() {
+		let node = TestNode::builder().with_block_time(750).build_with_node();
+		// Queue all miners behind the same writer to exercise lock handoffs.
+		let lock = node.ledger.write().await;
+		let mut miners =
+			Box::pin(futures_util::future::join_all((0..16).map(|_| node.mine_block())));
+		assert!(futures_util::poll!(&mut miners).is_pending());
+		drop(lock);
+		let blocks = miners.await.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+		assert_eq!(node.get_block_count().await.unwrap(), 16);
+		for (index, block) in blocks.iter().enumerate() {
+			assert_eq!(block.index as usize, index);
+			assert_eq!(block.timestamp, node.timestamp_base + index as u64 * 750);
+			assert_eq!(block.primary, index % 4);
+			if index > 0 {
+				assert_eq!(block.prev_hash, blocks[index - 1].hash);
+			}
+		}
+		assert_eq!(node.get_best_block_hash().await.unwrap(), blocks[15].hash);
+	}
+
+	#[tokio::test]
+	async fn invalid_mining_configuration_keeps_ledger_unchanged() {
+		for node in [
+			TestNode::builder().with_validator_count(0).build_with_node(),
+			TestNode::builder().with_initial_height(u32::MAX).build_with_node(),
+			TestNode::builder()
+				.with_initial_height(1)
+				.with_block_time(u64::MAX)
+				.build_with_node(),
+		] {
+			assert!(matches!(node.mine_block().await, Err(TestNodeError::InvalidParams(_))));
+			assert_eq!(node.get_block_count().await.unwrap(), node.initial_height());
+			assert_eq!(node.get_best_block_hash().await, Err(TestNodeError::UnknownBlock));
+		}
+	}
+
+	#[tokio::test]
 	async fn test_integration_wait_for_block_success() {
 		// Given: A node at initial height with blocks already present
 		let node = TestNode::builder().with_initial_height(0).build_with_node();
@@ -1891,6 +2045,29 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn strict_mock_broadcast_matches_sdk_hash_and_rejects_incomplete_frames() {
+		use crate::{
+			neo_builder::{AccountSigner, Transaction, Witness, WitnessExt},
+			neo_clients::HttpProvider,
+			neo_protocol::Account,
+		};
+		let node = TestNode::builder().with_strict_validation(true).build_with_node();
+		let signer = AccountSigner::none(&Account::from(H160::from_low_u64_le(1))).unwrap();
+		let tx = Transaction::<HttpProvider> {
+			signers: vec![signer.into()],
+			witnesses: vec![Witness::from_scripts(vec![1, 2], vec![3])],
+			script: vec![0x11],
+			valid_until_block: 100,
+			..Default::default()
+		};
+		let mut wire = tx.try_to_array().unwrap();
+		assert_eq!(node.send_raw_transaction(&wire).await.unwrap(), tx.tx_id().unwrap());
+		assert!(node.send_raw_transaction(&wire[..wire.len() - 1]).await.is_err());
+		wire.push(0);
+		assert!(node.send_raw_transaction(&wire).await.is_err());
+	}
+
+	#[tokio::test]
 	async fn test_integration_mock_rpc_provider_trait() {
 		// Given: A node used through the MockRPCProvider trait
 		let node = TestNode::builder().with_initial_height(0).build_with_node();
@@ -1909,6 +2086,8 @@ mod tests {
 		// And: send_raw_transaction returns a hash
 		let tx_hash = provider.send_raw_transaction(&[1, 2, 3]).await.unwrap();
 		assert_ne!(tx_hash, H256::zero());
+		assert_eq!(provider.send_raw_transaction(&[1, 2, 3]).await.unwrap(), tx_hash);
+		assert_ne!(provider.send_raw_transaction(&[1, 2, 4]).await.unwrap(), tx_hash);
 	}
 
 	#[tokio::test]
@@ -1937,7 +2116,7 @@ mod tests {
 			.with_initial_height(0)
 			.with_validator_count(4)
 			.build_with_node();
-			node.set_next_primary(2).await;
+		node.set_next_primary(2).await;
 
 		// When: Mining a block
 		let block = node.mine_block().await.unwrap();

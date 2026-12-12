@@ -139,50 +139,30 @@ let fee = client.get_network_fee(transaction).await?;
 
 ### Basic Transaction
 
-```rust
-use neo3::neo_builder::TransactionBuilder;
-use neo3::neo_types::{Signer, WitnessScope};
-
-let mut builder = TransactionBuilder::new();
-
-// Configure transaction
-builder
-    .set_script(script_bytes)
-    .set_system_fee(1000000) // 0.01 GAS
-    .add_signer(Signer {
-        account: sender_account.get_script_hash(),
-        scopes: WitnessScope::CalledByEntry,
-        allowed_contracts: vec![],
-        allowed_groups: vec![],
-        rules: vec![],
-    })
-    .set_network_fee(500000); // 0.005 GAS
-
-// Build transaction
-let transaction = builder.build()?;
-
-// Sign transaction
-let signed_tx = transaction.sign(&private_key)?;
-
-// Send transaction
-let tx_hash = client.send_raw_transaction(signed_tx).await?;
-```
+Start with `TransactionBuilder::with_client(neo.client())`. Use
+`extend_script` and `set_signers` to specify the script and authorization.
+Call `get_unsigned_tx().await?` to review fees and expiry before signing.
+The [transaction tutorial](src/tutorials/transactions.md) includes examples
+for single signers and multisig accounts.
 
 ### NEP-17 Token Transfer
 
-```rust
-use neo3::neo_builder::Nep17TransferBuilder;
+Native NEO is indivisible. Pass `10` for ten NEO. For GAS, one GAS is
+`100_000_000` base units. The wallet's default account must be unlocked.
 
-let transfer = Nep17TransferBuilder::new()
-    .token(NEO_TOKEN_HASH)
-    .from(sender_address)
-    .to(recipient_address)
-    .amount(1000000000) // 10 NEO (8 decimals)
-    .build()?;
+```rust,no_run
+use neo3::neo_wallets::wallet::Wallet;
+use neo3::sdk::{Neo, Token};
+use std::time::Duration;
 
-// Sign and send
-let signed_tx = transfer.sign(&private_key)?;
-let tx_hash = client.send_raw_transaction(signed_tx).await?;
+async fn send_ten(neo: &Neo, wallet: &Wallet, recipient: &str)
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let hash = neo.transfer(wallet, recipient, 10, Token::NEO).await?;
+    println!("Submitted {hash:#x}");
+    neo.wait_for_nep17_transfer(hash, Duration::from_secs(60)).await?;
+    Ok(())
+}
 ```
 
 ## Wallet Management

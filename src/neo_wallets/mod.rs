@@ -27,24 +27,19 @@
 //!
 //! ```rust,no_run
 //! use neo3::neo_wallets::Wallet;
-//! use std::path::PathBuf;
+//! use std::path::Path;
 //!
-//! #[tokio::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Create a new wallet
-//!     let mut wallet = Wallet::new();
-//!     
-//!     // Create a new account in the wallet
-//!     let account = wallet.create_new_account()?;
-//!     println!("New account address: {}", account.get_address());
-//!     
-//!     // Encrypt accounts before persisting to NEP-6 JSON.
-//!     wallet.encrypt_accounts("strong_password")?;
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let mut wallet = Wallet::try_new()?;
+//!     let password = std::env::var("NEO_WALLET_PASSWORD")?;
+//!     wallet.encrypt_accounts(&password)?;
+//!     let path = Path::new("my_wallet.json");
+//!     wallet.save_to_file(path.to_path_buf())?;
 //!
-//!     // Save the wallet to a file
-//!     // SECURITY: Wallet files can contain private keys. Do not commit them to version control.
-//!     wallet.save_to_file(PathBuf::from("my_wallet.json"))?;
-//!     
+//!     // Read public metadata without unlocking accounts.
+//!     let saved = Wallet::load_from_file(path)?;
+//!     println!("Accounts: {}", saved.get_accounts().len());
+//!
 //!     Ok(())
 //! }
 //! ```

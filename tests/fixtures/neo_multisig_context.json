@@ -1,0 +1,25 @@
+{
+  "type": "Neo.Network.P2P.Payloads.Transaction",
+  "hash": "0x609143be598b7a6b2036ced27ba527e9fb5e78fb439b1ecbe81b38b968129d5e",
+  "data": "AHhWNBJ7AAAAAAAAAMgBAAAAAAAAZAAAAAFskSmIahG7YfEhOu9ccjKCyuQymgEAAUA=",
+  "items": {
+    "0x9a32e4ca8232725cef3a21f161bb116a8829916c": {
+      "script": "EgwhA3zyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4DCEDaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpYMIQJey+TRpjMKRMj375UdS/Fl5sa3Ie+tqYX7QWYbxuf9bBNBntDcOg==",
+      "parameters": [
+        {
+          "type": "Signature",
+          "value": "OdD6+1LCpAPBO4GtCwMa9Fi1CsyXPfS4dYYYrfGCMwsUHggYE5xjqX2sNxMkatI0qc7wR7DWP9/jKAbFF56fDQ=="
+        },
+        {
+          "type": "Signature",
+          "value": "P9zYjiqZsd8uqCT9JEh/v/ZTm5nPI+syBRpLgcVx8z0jEdJ3i8cCqeIQzKIPpwH6YnOMRbO0C2aev+fkGFT5Mw=="
+        }
+      ],
+      "signatures": {
+        "037cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978": "P9zYjiqZsd8uqCT9JEh/v/ZTm5nPI+syBRpLgcVx8z0jEdJ3i8cCqeIQzKIPpwH6YnOMRbO0C2aev+fkGFT5Mw==",
+        "025ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c": "OdD6+1LCpAPBO4GtCwMa9Fi1CsyXPfS4dYYYrfGCMwsUHggYE5xjqX2sNxMkatI0qc7wR7DWP9/jKAbFF56fDQ=="
+      }
+    }
+  },
+  "network": 42
+}

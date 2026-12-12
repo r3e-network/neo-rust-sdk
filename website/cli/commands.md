@@ -328,163 +328,51 @@ neo-cli wallet history --from-date 2024-01-01 --to-date 2024-01-31
 
 ### **`neo-cli nft`**
 
-Complete NFT lifecycle management.
+Use an existing NEP-11 contract. All subcommands take a contract hash
+except `list`, which can show every collection for an owner. Set global
+options such as `--network` and `--format json` before `nft`.
 
-#### **`nft deploy`**
-Deploy a new NFT collection contract.
-
-```bash
-neo-cli nft deploy [OPTIONS] --name <NAME> --symbol <SYMBOL>
-```
-
-**Options:**
-```bash
--n, --name <NAME>           Collection name (required)
--s, --symbol <SYMBOL>       Collection symbol (required)
---description <DESC>        Collection description
---max-supply <COUNT>        Maximum supply (optional)
---base-uri <URI>            Base URI for metadata
---royalty <PERCENT>         Creator royalty percentage [default: 5]
---mutable                   Allow metadata updates
---burnable                  Allow token burning
---pausable                  Allow contract pausing
---access-control            Enable role-based access
-```
-
-**Examples:**
-```bash
-# Basic collection deployment
-neo-cli nft deploy --name "My Art Collection" --symbol "MAC"
-
-# Advanced collection with features
-neo-cli nft deploy \
-  --name "Premium NFTs" \
-  --symbol "PNFT" \
-  --description "Exclusive digital art collection" \
-  --max-supply 1000 \
-  --royalty 10 \
-  --burnable \
-  --pausable
-```
-
-**Output:**
-```
-🚀 Deploying NFT Collection:
-├─ Name: My Art Collection
-├─ Symbol: MAC
-├─ Max Supply: Unlimited
-├─ Royalty: 5%
-├─ Features: Standard NEP-11
-└─ Estimated Gas: 15.7 GAS
-
-✅ Collection deployed successfully!
-📝 Contract Hash: 0x1234567890abcdef1234567890abcdef12345678
-🔍 View on explorer: https://explorer.onegate.space/contract/0x1234...
-💾 Contract saved to: ./contracts/MAC_contract.json
-```
-
-#### **`nft mint`**
-Mint new NFTs in a collection.
+#### Read an NFT
 
 ```bash
-neo-cli nft mint [OPTIONS] --contract <HASH> --to <ADDRESS> --token-id <ID>
+neo-cli nft list --owner <ADDRESS> [--contract <HASH>] [--detailed]
+neo-cli nft collection --contract <HASH>
+neo-cli nft info --contract <HASH> --token-id <ID>
+neo-cli nft metadata --contract <HASH> --token-id <ID> [--download | --output <PATH>]
 ```
 
-**Options:**
-```bash
--c, --contract <HASH>       NFT contract hash (required)
--t, --to <ADDRESS>          Recipient address (required)
---token-id <ID>             Token ID (required)
---metadata <URI>            Metadata URI
---metadata-file <FILE>      Local metadata file
---properties <JSON>         Token properties as JSON
---batch <FILE>              Batch mint from CSV file
---start-id <ID>             Starting token ID for batch
---count <COUNT>             Number of tokens to mint
-```
+The `list` command prints reusable `0x` IDs. Plain IDs are UTF-8, so `01`
+means two characters and `0x01` means one byte. For IDs starting with the
+literal characters `0x`, use the hex encoding of the whole string.
 
-**Examples:**
-```bash
-# Mint single NFT
-neo-cli nft mint \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --to NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc \
-  --token-id 001 \
-  --metadata ipfs://QmYourMetadataHash
+`info` returns the contract, ID and properties. `metadata` returns the
+property map alone, including null fields. `--download` creates a JSON
+file named from the contract and token ID. Use `--output` to choose the
+path. Existing files are preserved. The CLI does not follow image or
+metadata links.
 
-# Batch mint from file
-neo-cli nft mint \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --batch ./mint_list.csv
-
-# Mint with local metadata
-neo-cli nft mint \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --to NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc \
-  --token-id 002 \
-  --metadata-file ./metadata/002.json
-```
-
-#### **`nft transfer`**
-Transfer NFT ownership.
+#### Simulate a contract call
 
 ```bash
-neo-cli nft transfer [OPTIONS] --contract <HASH> --token-id <ID> --to <ADDRESS>
+neo-cli nft transfer --contract <HASH> --token-id <ID> --from <OWNER> --to <ADDRESS> [--amount <FRACTION>] [--data <DATA>] --dry-run
+neo-cli nft mint --contract <HASH> --token-id <ID> --account <SENDER> --to <ADDRESS> [--metadata <URI>] [--properties <JSON>] --dry-run
+neo-cli nft burn --contract <HASH> --token-id <ID> --owner <OWNER> --dry-run
+neo-cli nft set-properties --contract <HASH> --token-id <ID> --account <SENDER> --properties <JSON> --dry-run
 ```
 
-**Options:**
-```bash
--c, --contract <HASH>       NFT contract hash (required)
---token-id <ID>             Token ID (required)
--t, --to <ADDRESS>          Recipient address (required)
---from <ADDRESS>            Sender address (uses default if not specified)
---data <DATA>               Additional transfer data
---message <MESSAGE>         Transfer message/memo
-```
+Omit `--amount` for a non-divisible token. For a divisible NFT, supply a
+share between zero and one, e.g. `--amount 0.05` for five percent. The CLI
+reads `decimals` and rejects amounts that require rounding. In `list` and fractional
+`--dry-run` JSON, `amount_display` is the decimal share and `amount` is
+the base-unit integer. Both values are strings. Both transfer methods require a Boolean true result.
 
-#### **`nft info`**
-Get detailed information about an NFT.
+Check the collection's interface before using `mint`, `burn` or
+`set-properties`. Their arguments are contract-specific. A simulation
+needs only the public sender address. It neither signs nor broadcasts.
 
-```bash
-neo-cli nft info [OPTIONS] --contract <HASH> --token-id <ID>
-```
-
-**Options:**
-```bash
--c, --contract <HASH>       NFT contract hash (required)
---token-id <ID>             Token ID (required)
---include-metadata          Fetch and display metadata
---include-history           Show ownership history
---format <FORMAT>           Output format (table, json, yaml) [default: table]
-```
-
-**Output:**
-```
-🎨 NFT Information:
-├─ Collection: My Art Collection (MAC)
-├─ Token ID: 001
-├─ Owner: NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc
-├─ Creator: NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc
-├─ Minted: 2024-01-15 14:30:22
-├─ Metadata URI: ipfs://QmYourMetadataHash
-└─ Contract: 0x1234567890abcdef1234567890abcdef12345678
-
-📊 Metadata:
-├─ Name: "Awesome Digital Art #1"
-├─ Description: "A unique piece of digital art"
-├─ Image: ipfs://QmYourImageHash
-├─ Attributes:
-│   ├─ Color: Blue (15% rarity)
-│   ├─ Style: Abstract (8% rarity)
-│   └─ Edition: 1 of 100
-└─ Properties:
-    ├─ Creator: Artist Name
-    └─ Category: Digital Art
-
-🔄 Ownership History:
-├─ 2024-01-15: Minted to NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc
-└─ Current owner since: 2024-01-15 (136 days)
-```
+To submit a transaction, replace `--dry-run` with `--wallet PATH` and
+review the simulation before confirming. For `mint` and `set-properties`,
+omit `--account` to select the wallet's default account.
 
 ---
 
@@ -877,34 +765,14 @@ neo-cli wallet send \
 neo-cli wallet history --limit 5
 ```
 
-#### **NFT Collection Creation and Minting**
+#### Read and save a domain's properties
+
+The following commands select the same token by name and by raw bytes.
+The second command writes `domain.json` in the current directory.
+
 ```bash
-# 1. Deploy NFT collection
-neo-cli nft deploy \
-  --name "My Art Collection" \
-  --symbol "MAC" \
-  --description "Unique digital artworks" \
-  --max-supply 1000 \
-  --royalty 5
-
-# 2. Mint first NFT
-neo-cli nft mint \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --to NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc \
-  --token-id 001 \
-  --metadata ipfs://QmYourMetadataHash
-
-# 3. Check NFT info
-neo-cli nft info \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --token-id 001 \
-  --include-metadata
-
-# 4. Transfer NFT
-neo-cli nft transfer \
-  --contract 0x1234567890abcdef1234567890abcdef12345678 \
-  --token-id 001 \
-  --to NX8GVjjjhyZNhMhmdBbg1KrP3tJ5cAqd2c
+neo-cli --network mainnet --format json nft info --contract 0x50ac1c37690cc2cfc594472833cf57505d5f46de --token-id neow3j.neo
+neo-cli --network mainnet nft metadata --contract 0x50ac1c37690cc2cfc594472833cf57505d5f46de --token-id 0x6e656f77336a2e6e656f --output domain.json
 ```
 
 ---

@@ -4,7 +4,7 @@ use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
-	ContractParameter, NNSName, ScriptHash, deserialize_script_hash, serialize_script_hash,
+	ContractParameter, ScriptHash, deserialize_script_hash, serialize_script_hash,
 };
 use crate::{
 	builder::{AccountSigner, TransactionBuilder},
@@ -189,7 +189,12 @@ impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NeoburgerContract<'a, P>
 	}
 
 	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
+		if self.script_hash != script_hash {
+			self.script_hash = script_hash;
+			self.total_supply = None;
+			self.decimals = None;
+			self.symbol = None;
+		}
 	}
 
 	fn provider(&self) -> Option<&RpcClient<P>> {
@@ -221,11 +226,5 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoburgerContract<'a, P> {
 
 	fn set_symbol(&mut self, symbol: String) {
 		self.symbol = Some(symbol);
-	}
-
-	async fn resolve_nns_text_record(&self, _name: &NNSName) -> Result<H160, ContractError> {
-		Err(ContractError::InvalidNeoName(
-			"NeoburgerNeo does not support NNS resolution".to_string(),
-		))
 	}
 }

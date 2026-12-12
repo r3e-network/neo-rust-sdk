@@ -23,12 +23,12 @@
 //!
 //! async fn rpc_examples() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Create an HTTP client connected to a Neo TestNet node
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // Get basic blockchain information
 //!     let block_count = client.get_block_count().await?;
-//!     println!("Current block height: {}", block_count);
+//!     println!("Current block count: {}", block_count);
 //!     
 //!     let best_block_hash = client.get_best_block_hash().await?;
 //!     println!("Best block hash: {}", best_block_hash);
@@ -59,10 +59,19 @@
 
 pub use connections::*;
 pub use pubsub::{PubsubClient, SubscriptionStream};
+pub use raw_block::BlockId;
 pub use rpc_client::*;
+pub use storage::StorageCursor;
 pub use transports::*;
 
+mod batch;
+mod block_notifications;
+pub(super) mod contract_reply;
+mod raw_block;
 mod rpc_client;
+mod state;
+mod storage;
+mod tracking;
 
 mod connections;
 mod pubsub;

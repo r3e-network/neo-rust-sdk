@@ -6,8 +6,8 @@
 //!
 //! Neo's JSON-RPC surface does not expose a single "events by contract + block
 //! range" endpoint. Instead, notifications are embedded inside the application log
-//! of each transaction ([`getapplicationlog`]). [`ContractEventQuery`] builds on
-//! the existing [`RpcClient`] / [`APITrait`] primitives (`getblock` and
+//! of each transaction ([`get_application_log`](crate::neo_clients::APITrait::get_application_log)). [`ContractEventQuery`] builds on
+//! the existing [`RpcClient`] / [`APITrait`](crate::neo_clients::APITrait) primitives (`getblock` and
 //! `getapplicationlog`) to scan a block range, decode every transaction's
 //! application log, and return only the notifications that match the requested
 //! contract script hash and (optionally) event name.
@@ -26,36 +26,116 @@
 //! use std::str::FromStr;
 //!
 //! async fn transfer_events() -> Result<(), Box<dyn std::error::Error>> {
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     let gas = ScriptHash::from_str("0xd2a4cff31913016155e38e474a2c06d08be276cf")?;
 //!
-//!     // All NEP-27 "Transfer" events emitted by GAS between blocks 100 and 200.
+//!     // Read up to 50 GAS transfers from successful transactions.
 //!     let events = ContractEventQuery::new(gas)
+//!         .successful_only()
 //!         .event_name("Transfer")
 //!         .block_range(100, 200)
 //!         .limit(50)
-//!         .execute(&client)
+//!         .execute_records(&client)
 //!         .await?;
 //!
-//!     for event in events {
-//!         println!("block {} tx {:?} -> {:?}", event.block_index, event.tx_hash, event.state);
+//!     for record in events {
+//!         let (tx, execution, notification) = record.position();
+//!         println!("block {} tx {tx:#x} execution {execution} notification {notification}",
+//!             record.event.block_index);
 //!     }
 //!     Ok(())
 //! }
 //! ```
 
+use super::{EventCursor, event_cursor::EventFilter};
 use primitive_types::{H160, H256};
 use serde::{Deserialize, Serialize};
 
 use crate::neo_builder::script_hash_from_uint160;
 use crate::{
-	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
+	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::ContractError,
 	neo_protocol::{ApplicationLog, LogNotification},
 	neo_types::StackItem,
 };
+
+/// A notification with its execution index and the outcome of the whole log.
+///
+/// Notification indexes restart at zero for each execution. Use [Self::position]
+/// to distinguish two identical notifications in a single transaction. The JSON
+/// form adds `execution_index` and `log_successful` to the event fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRecord {
+	/// Zero-based position in the unfiltered application log.
+	pub execution_index: usize,
+	/// True if every execution halted without an exception. A contract can
+	/// still return false. See [ApplicationLog::is_successful].
+	pub log_successful: bool,
+	/// The notification and its location within the execution.
+	#[serde(flatten)]
+	pub event: ContractEventResult,
+}
+
+impl EventRecord {
+	/// Transaction ID, execution index and notification index, in that order.
+	/// This key identifies an event within a stable chain on one network.
+	#[must_use]
+	pub fn position(&self) -> (H256, usize, usize) {
+		(self.event.tx_hash, self.execution_index, self.event.notification_index)
+	}
+}
+
+pub(super) fn records_from_log(
+	block_index: u32,
+	log: &ApplicationLog,
+	successful_only: bool,
+	matches: impl Fn(&LogNotification) -> bool,
+) -> Result<Vec<EventRecord>, ContractError> {
+	let tx_hash = log.transaction_hash().ok_or_else(|| {
+		ContractError::InvalidResponse("Expected a transaction application log".into())
+	})?;
+	log.validate_transaction(tx_hash).map_err(ContractError::InvalidResponse)?;
+	if log.executions.is_empty() {
+		return Err(ContractError::InvalidResponse(format!(
+			"Empty application log for transaction {tx_hash:#x} in block {block_index}"
+		)));
+	}
+	Ok(matching_records(tx_hash, block_index, log, successful_only, matches).collect())
+}
+
+pub(super) fn matching_records<'a>(
+	tx_hash: H256,
+	block_index: u32,
+	log: &'a ApplicationLog,
+	successful_only: bool,
+	matches: impl Fn(&LogNotification) -> bool + 'a,
+) -> impl Iterator<Item = EventRecord> + 'a {
+	let log_successful = log.is_successful();
+	let executions = if successful_only && !log_successful { &[][..] } else { &log.executions[..] };
+	executions
+		.iter()
+		.enumerate()
+		.flat_map(|(execution_index, execution)| {
+			execution
+				.notifications
+				.iter()
+				.enumerate()
+				.map(move |(index, notification)| (execution_index, index, notification))
+		})
+		.filter(move |(_, _, notification)| matches(notification))
+		.map(move |(execution_index, index, notification)| EventRecord {
+			execution_index,
+			log_successful,
+			event: ContractEventResult::from_notification(
+				notification,
+				tx_hash,
+				block_index,
+				index,
+			),
+		})
+}
 
 /// A single NEP-27 contract event notification, paired with the chain context
 /// (transaction hash and block index) in which it was emitted.
@@ -67,16 +147,20 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractEventResult {
 	/// The script hash of the contract that emitted the notification.
+	#[serde(deserialize_with = "crate::neo_protocol::deserialize_rpc_script_hash")]
 	pub contract: H160,
 	/// The name of the emitted event (for example `"Transfer"`).
 	pub event_name: String,
 	/// The event payload, as an arbitrary NeoVM [`StackItem`].
+	#[serde(deserialize_with = "crate::neo_types::deserialize_event_state")]
 	pub state: StackItem,
 	/// The hash of the transaction whose application log contained this event.
+	#[serde(deserialize_with = "crate::neo_protocol::deserialize_rpc_hash")]
 	pub tx_hash: H256,
 	/// The index of the block that included the transaction.
 	pub block_index: u32,
-	/// The position of this notification within the transaction execution.
+	/// The position within one execution. For logs with multiple executions,
+	/// use [EventRecord::position] to distinguish notifications across them.
 	pub notification_index: usize,
 }
 
@@ -121,6 +205,8 @@ impl ContractEventResult {
 /// - **block range** (required by [`execute`](Self::execute)) — the inclusive
 ///   `from..=to` span of blocks to scan.
 /// - **limit** (optional) — an early-exit cap on the number of results.
+/// - **pagination** (optional) — skip matches with [Self::offset], then fetch
+///   pages with [Self::page_size] and [Self::cursor].
 ///
 /// Construct with [`ContractEventQuery::new`], chain the filter setters, then run
 /// [`execute`](Self::execute) against an [`RpcClient`].
@@ -131,6 +217,9 @@ pub struct ContractEventQuery {
 	from_block: Option<u32>,
 	to_block: Option<u32>,
 	limit: Option<usize>,
+	offset: Option<usize>,
+	page_size: Option<usize>,
+	pub(super) successful_only: bool,
 }
 
 impl ContractEventQuery {
@@ -142,6 +231,17 @@ impl ContractEventQuery {
 	/// Restricts results to a single event name (for example `"Transfer"`).
 	pub fn event_name(mut self, name: impl Into<String>) -> Self {
 		self.event_name = Some(name.into());
+		self
+	}
+
+	/// Include notifications only when every execution halted without an exception.
+	///
+	/// By default notifications from faulted transactions are also returned.
+	/// This filter applies before pagination and to [`Self::collect_from_log`].
+	/// It requires the whole log, so matching an individual notification is unchanged.
+	#[must_use]
+	pub fn successful_only(mut self) -> Self {
+		self.successful_only = true;
 		self
 	}
 
@@ -168,6 +268,28 @@ impl ContractEventQuery {
 	pub fn limit(mut self, limit: usize) -> Self {
 		self.limit = Some(limit);
 		self
+	}
+
+	/// Skip this many matching events once, before collecting the first page.
+	pub fn offset(mut self, offset: usize) -> Self {
+		self.offset = Some(offset);
+		self
+	}
+
+	/// Return up to this many events in a page. A zero size makes no requests.
+	pub fn page_size(mut self, size: usize) -> Self {
+		self.page_size = Some(size);
+		self
+	}
+
+	/// The pagination offset, if configured.
+	pub fn pagination_offset(&self) -> Option<usize> {
+		self.offset
+	}
+
+	/// The page size, if configured.
+	pub fn page_size_value(&self) -> Option<usize> {
+		self.page_size
 	}
 
 	/// The contract script hash this query targets.
@@ -223,20 +345,23 @@ impl ContractEventQuery {
 		block_index: u32,
 		log: &ApplicationLog,
 	) -> Vec<ContractEventResult> {
-		let mut results = Vec::new();
-		for execution in &log.executions {
-			for (index, notification) in execution.notifications.iter().enumerate() {
-				if self.matches(notification) {
-					results.push(ContractEventResult::from_notification(
-						notification,
-						tx_hash,
-						block_index,
-						index,
-					));
-				}
-			}
-		}
-		results
+		matching_records(tx_hash, block_index, log, self.successful_only, |n| self.matches(n))
+			.map(|record| record.event)
+			.collect()
+	}
+
+	/// Extract matching records from a transaction log without making RPC calls.
+	/// Uses the ID from the log. The caller supplies the block index. As with
+	/// [Self::collect_from_log], range, offset and result limits do not apply.
+	///
+	/// Returns an error for a missing transaction ID, block log, unexpected
+	/// trigger or empty execution list.
+	pub fn records_from_log(
+		&self,
+		block_index: u32,
+		log: &ApplicationLog,
+	) -> Result<Vec<EventRecord>, ContractError> {
+		records_from_log(block_index, log, self.successful_only, |n| self.matches(n))
 	}
 
 	/// Validates the configured block range, returning the inclusive bounds.
@@ -265,16 +390,18 @@ impl ContractEventQuery {
 
 	/// Executes the query against `client`, scanning the configured block range.
 	///
-	/// For each block in `from..=to` the full block is fetched (`getblock`) to
-	/// enumerate its transactions, and each transaction's application log
-	/// (`getapplicationlog`) is decoded and filtered. Scanning stops early once
-	/// [`limit`](Self::limit) results have been collected.
+	/// For each block the client extracts transaction hashes in block order
+	/// and validates the transaction ID of each application log. Each log
+	/// is decoded and filtered. Scanning stops early once
+	/// the smaller of [Self::limit] and [Self::page_size] has been reached.
+	/// With neither set, the complete range is scanned. Use [Self::cursor]
+	/// to read further pages without rescanning earlier blocks.
 	///
 	/// # Errors
 	///
 	/// Returns [`ContractError::InvalidArgError`] if the block range is missing or
 	/// inverted, or a wrapped [`ContractError::ProviderError`] if any RPC call
-	/// fails.
+	/// fails. An empty execution list returns [ContractError::InvalidResponse].
 	pub async fn execute<P>(
 		&self,
 		client: &RpcClient<P>,
@@ -282,26 +409,37 @@ impl ContractEventQuery {
 	where
 		P: JsonRpcProvider,
 	{
-		let (from, to) = self.validated_range()?;
-		let mut results: Vec<ContractEventResult> = Vec::new();
+		self.cursor(client)?.read_page(self.page_size.unwrap_or(usize::MAX)).await
+	}
 
-		for index in from..=to {
-			let block = client.get_block_by_index(index, true).await?;
-			for tx in block.transactions.unwrap_or_default() {
-				let tx_hash = tx.hash;
-				let log = client.get_application_log(tx_hash).await?;
-				results.extend(self.collect_from_log(tx_hash, index, &log));
+	/// Run [Self::execute] with the execution index and log outcome included.
+	/// Filters, offset, page size and limit apply exactly as in [Self::execute].
+	/// For multiple pages, use [EventCursor::next_records].
+	pub async fn execute_records<P: JsonRpcProvider>(
+		&self,
+		client: &RpcClient<P>,
+	) -> Result<Vec<EventRecord>, ContractError> {
+		self.cursor(client)?.read_records(self.page_size.unwrap_or(usize::MAX)).await
+	}
 
-				if let Some(limit) = self.limit
-					&& results.len() >= limit
-				{
-					results.truncate(limit);
-					return Ok(results);
-				}
-			}
-		}
-
-		Ok(results)
+	/// Create a reusable cursor without making a request. The default page size
+	/// is 100 events. Each call to [EventCursor::next_page] continues where the
+	/// previous page stopped. The limit is shared across all pages.
+	///
+	/// Returns [ContractError::InvalidArgError] for a missing or inverted range.
+	pub fn cursor<'a, P: JsonRpcProvider>(
+		&self,
+		client: &'a RpcClient<P>,
+	) -> Result<EventCursor<'a, P>, ContractError> {
+		let range = self.validated_range()?;
+		Ok(EventCursor::new(
+			client,
+			EventFilter::Contract(self.clone()),
+			range,
+			self.offset,
+			self.limit,
+			self.page_size,
+		))
 	}
 }
 
@@ -344,6 +482,33 @@ mod tests {
 				notifications,
 			}],
 		})
+	}
+
+	#[tokio::test]
+	async fn invalid_notification_does_not_advance_the_event_cursor_or_shift_indexes() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let contract = sample_contract();
+		let hash = H256::from_low_u64_be(1234);
+		provider
+			.push_result("getblock", json!({"index":12,"merkleroot":hash,"tx":[{"hash":hash}]}));
+		let log = application_log(
+			hash,
+			vec![notification(contract, "First"), notification(contract, "Second")],
+		);
+		let valid = serde_json::to_value(log).unwrap();
+		let mut damaged = valid.clone();
+		damaged["executions"][0]["notifications"][0] = json!({"eventname":"First"});
+		provider.push_result("getapplicationlog", damaged);
+		let query = ContractEventQuery::new(contract).event_name("Second").block_range(12, 12);
+		let mut cursor = query.cursor(&client).unwrap();
+		assert!(cursor.next_page().await.is_err());
+		assert_eq!(provider.take_requests().len(), 2);
+		provider.push_result("getapplicationlog", valid);
+		let page = cursor.next_page().await.unwrap();
+		assert_eq!(page.len(), 1);
+		assert_eq!(page[0].notification_index, 1);
+		assert_eq!(provider.take_requests().len(), 1);
 	}
 
 	#[test]
@@ -475,7 +640,7 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: tx.hash,
 			time: 0,
 			nonce: "0".to_string(),
 			index: 100,
@@ -554,7 +719,7 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: tx.hash,
 			time: 0,
 			nonce: "0".to_string(),
 			index: 200,
@@ -598,5 +763,19 @@ mod tests {
 			.unwrap();
 
 		assert_eq!(results.len(), 2);
+	}
+
+	#[tokio::test]
+	async fn contract_event_query_limit_zero_makes_no_rpc_calls() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let results = ContractEventQuery::new(sample_contract())
+			.block_range(1, 10)
+			.limit(0)
+			.execute(&client)
+			.await
+			.unwrap();
+		assert!(results.is_empty());
+		assert!(provider.take_requests().is_empty());
 	}
 }

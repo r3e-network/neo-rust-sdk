@@ -1,6 +1,6 @@
 # NeoRust Examples
 
-This directory contains comprehensive, production-ready examples demonstrating how to use the NeoRust SDK for various Neo N3 blockchain operations.
+These examples use the Neo N3 Rust SDK. Start with the [basic examples](basic/README.md) to create a wallet offline, query balances or preview a transfer without broadcasting it.
 
 ## 🎯 **Quick Start**
 
@@ -14,15 +14,15 @@ Choose an example category based on what you want to accomplish:
 
 ## 📚 **Example Categories**
 
-### **Core Neo N3 Examples** (✅ Production Ready)
+### Core Neo N3 examples
 
 | Category | Description | Key Features |
 |----------|-------------|--------------|
-| **[neo_nodes](neo_nodes/)** | Node connectivity and blockchain queries | Network health, block exploration, multi-endpoint testing |
+| **[neo_nodes](neo_nodes/README.md)** | Node connectivity and blockchain queries | Network health, block exploration, multi-endpoint testing |
 | **[neo_wallets](neo_wallets/)** | Wallet and account management | Account creation, encryption, backup/recovery, multi-sig |
-| **[neo_transactions](neo_transactions/)** | Transaction creation and broadcasting | GAS/NEO transfers, multi-call transactions, fee estimation |
+| **[neo_transactions](neo_transactions/)** | Transaction preparation | GAS and NEO transfer scripts, multi-call scripts and transaction expiry |
 | **[neo_smart_contracts](neo_smart_contracts/)** | Smart contract interaction | Read-only calls, state changes, best practices |
-| **[neo_contracts](neo_contracts/)** | Contract deployment guide | NEF files, manifests, deployment workflow |
+| **[neo_contracts](neo_contracts/)** | TestNet deployment simulation | NEF files, manifests and predicted contract hashes |
 | **[neo_nep17_tokens](neo_nep17_tokens/)** | NEP-17 token operations | Token info, balance queries, transfer scripts |
 
 ### **Advanced Examples** 
@@ -30,7 +30,7 @@ Choose an example category based on what you want to accomplish:
 | Category | Description | Status |
 |----------|-------------|---------|
 | **[neo_famous_contracts](neo_famous_contracts/)** | Well-known Neo contracts | ✅ Production Ready |
-| **[neo_nns](neo_nns/)** | Neo Name Service | 🔄 Needs updating |
+| **[neo_nns](neo_nns/)** | NeoNS registration, resolution and record iteration | Read-only |
 | **[neo_x](neo_x/)** | EVM compatibility layer | 🔄 Needs updating |
 
 ### **General Examples** (📝 Legacy)
@@ -42,100 +42,64 @@ Choose an example category based on what you want to accomplish:
 | **[providers](providers/)** | Provider examples | 📝 Legacy |
 | **[contracts](contracts/)** | Contract examples | 📝 Legacy |
 
-## 🚀 **Running Examples**
+## Running examples
 
-### **Method 1: Run Specific Example**
+Use Rust 1.100 or later, as declared in the [workspace manifest](../Cargo.toml).
+Run the commands from the workspace root. The `-p` flag selects the package that
+contains each example.
+
 ```bash
-# Navigate to example category
-cd examples/neo_nodes
+# Check the examples across all workspace packages.
+cargo check --locked --workspace --examples
 
-# Run specific example
-cargo run --example connect_to_node
+# Verify TestNet, compare block and header counts and watch new blocks.
+cargo run --locked -p neo_nodes_examples --example modern_node_interaction
+
+# Locate an existing TestNet transaction without signing or sending anything.
+cargo run --locked -p basic-examples --example 05_track_transaction -- "$TX_HASH"
+
+# Read an existing MainNet transaction, including faults and any recorded calls.
+NEO_RPC_URL=https://mainnet1.neo.coz.io:443 cargo run --locked -p examples-transactions --example trace_transaction -- 0xf4be5514ac7eaac55a2dcd9e4b588632cab0e7db7b4a7852b14be80c1b15cc82
+
+# Create a fresh account locally without connecting to a node.
+cargo run --locked -p basic-examples --example 02_create_wallet
+
+# Query recent TestNet transfer events for the sample account.
+cargo run --locked -p basic-examples --example nep91_basic
+
+# Build transfer scripts and inspect the validity window without broadcasting.
+cargo run --locked -p neo_transactions_examples --example create_and_send_transaction
 ```
 
-### **Method 2: Run from Workspace Root**
+### Simulate a deployment
+
+The [deployment example](neo_contracts/examples/deploy_neo_contract.rs) loads
+the bundled TestContract NEF and manifest. Set `NEO_DEPLOYER_ADDRESS` to a public
+N3 address to predict the contract hash and simulate deployment on TestNet.
+It sends an `invokescript` request with the deployer as signer. It never signs
+or broadcasts a transaction. If the address is unset, the example reads `NEO_WIF`
+for compatibility.
+
 ```bash
-# From project root
-cargo run --example connect_to_node -p neo_nodes_examples
+NEO_DEPLOYER_ADDRESS=NM7Aky765FG8NhhwtxjXRx7jEL1cnw7PBP cargo run --locked -p neo_contracts_examples --example deploy_neo_contract
 ```
 
-### **Method 3: Test Compilation**
+In PowerShell, set `$env:NEO_DEPLOYER_ADDRESS = "NM7Aky765FG8NhhwtxjXRx7jEL1cnw7PBP"`
+before running the same `cargo run` command.
+
+To check the expected hash locally without an account or network connection,
+run the fixture test.
+
 ```bash
-# Test all examples compile
-cd examples/neo_nodes && cargo check
+cargo test --locked -p neo_contracts_examples --example deploy_neo_contract
 ```
 
-## 🛠 **Example Features**
+### Troubleshooting
 
-### **Production-Ready Code**
-- ✅ Proper error handling and edge cases
-- ✅ Comprehensive documentation and comments
-- ✅ Real-world usage patterns
-- ✅ Security best practices
-- ✅ Network connectivity resilience
-
-### **Educational Content**
-- 📚 Step-by-step explanations
-- 💡 Best practices and security tips
-- 🔧 Common pitfalls and solutions
-- 📊 Performance considerations
-- 🎯 Real-world use cases
-
-### **API Compatibility**
-- ✅ Uses latest NeoRust production APIs
-- ✅ Follows current Neo N3 protocols
-- ✅ Compatible with TestNet and MainNet
-- ✅ Proper type safety and validation
-
-## 📋 **Prerequisites**
-
-### **Development Environment**
-- **Rust**: 1.70+ (2021 edition)
-- **Platform**: macOS, Linux, Windows
-- **Network**: Internet connection for blockchain interaction
-
-### **Neo N3 Knowledge**
-- Basic understanding of blockchain concepts
-- Familiarity with Neo N3 architecture
-- Knowledge of smart contract principles (for contract examples)
-
-### **Optional Tools**
-- **Neo CLI**: For advanced blockchain operations
-- **Neo-Express**: For local development blockchain
-- **TestNet Wallet**: For testing with real network
-
-## 🌐 **Network Configuration**
-
-Examples are configured for **Neo N3 TestNet** by default:
-- **TestNet RPC**: `https://testnet1.neo.org:443/`
-- **Explorer**: [TestNet Neotube](https://testnet.neotube.io/)
-- **Faucet**: Get test GAS/NEO from community faucets
-
-To use **MainNet**, update RPC endpoints in examples:
-- **MainNet RPC**: `https://mainnet1.neo.org:443/`
-- **Explorer**: [MainNet Neotube](https://neotube.io/)
-
-Environment toggles:
-- Set `NEO_RPC_URL` to point examples at a specific node (otherwise they use TestNet defaults or skip live calls when possible).
-- Some examples include mock/offline paths; they will print a hint when a live RPC URL is required.
-- Feature flags: enable `ws` for WebSocket transport and `ipc` for IPC transport when running examples that use those clients.
-
-## 🔧 **Troubleshooting**
-
-### **Common Issues**
-
-| Issue | Solution |
-|-------|----------|
-| **Compilation errors** | Run `cargo update` and ensure Rust 1.70+ |
-| **Network timeouts** | Check internet connection and try different RPC endpoint |
-| **Missing dependencies** | Run `cargo clean && cargo build` |
-| **Type errors** | Ensure using latest NeoRust version |
-
-### **Debug Mode**
-Enable detailed logging for troubleshooting:
-```bash
-RUST_LOG=debug cargo run --example connect_to_node
-```
+- For compilation errors, check `rustc --version` and the package name in the example's `Cargo.toml`.
+- Check the network and endpoint in the selected source file. Some examples
+  query both MainNet and TestNet. Only examples that read `NEO_RPC_URL` honor that setting.
+- For event scans, use a node that serves `getapplicationlog` for the selected blocks.
 
 ### **Example-Specific Issues**
 
@@ -143,7 +107,7 @@ RUST_LOG=debug cargo run --example connect_to_node
 |---------|---------------|-----------|
 | **neo_nodes** | Network connectivity | Try multiple endpoints |
 | **neo_wallets** | Key management | Use proper secure storage |
-| **neo_contracts** | Deployment costs | Ensure sufficient GAS balance |
+| **neo_contracts** | Simulation failure | Check the VM exception and the deployer address |
 | **neo_nep17_tokens** | Token queries | Verify contract addresses |
 
 ## 📖 **Learning Path**
@@ -156,7 +120,7 @@ RUST_LOG=debug cargo run --example connect_to_node
 ### **Intermediate Path**  
 1. **[create_and_send_transaction](neo_transactions/examples/create_and_send_transaction.rs)** - Transaction creation
 2. **[interact_with_contract](neo_smart_contracts/examples/interact_with_contract.rs)** - Contract interaction
-3. **[deploy_neo_contract](neo_contracts/examples/deploy_neo_contract.rs)** - Contract deployment
+3. **[deploy_neo_contract](neo_contracts/examples/deploy_neo_contract.rs)** - TestNet deployment simulation
 
 ### **Advanced Path**
 1. **[famous_contracts](neo_famous_contracts/)** - Production contract interaction

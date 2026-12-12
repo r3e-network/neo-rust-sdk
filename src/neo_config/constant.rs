@@ -34,22 +34,22 @@ impl NeoConstants {
 	pub const VERIFICATION_SCRIPT_SIZE: u32 = 40;
 	pub const MAX_ITERATOR_ITEMS_DEFAULT: u32 = 100;
 
-	pub const MAX_SUBITEMS: u32 =
-		neo3_protocol::payloads::signer::MAX_SIGNER_SUBITEMS as u32;
+	pub const MAX_SUBITEMS: u32 = neo3_protocol::payloads::signer::MAX_SIGNER_SUBITEMS as u32;
 	pub const MAX_NESTING_DEPTH: u8 = 2;
 
 	// === Transactions & Contracts (canonical: neo3_primitives / neo3_protocol) ===
 
 	pub const CURRENT_TX_VERSION: u8 = 0;
 	pub const MAX_TRANSACTION_SIZE: u32 = constants::MAX_TRANSACTION_SIZE as u32;
+	/// The node reads the transaction script with a separate unsigned 16-bit length limit.
+	pub const MAX_TRANSACTION_SCRIPT_SIZE: u32 = u16::MAX as u32;
 	/// Maximum witness (verification/invocation) script size on the node wire.
 	///
 	/// Matches the canonical `Witness` limits `MAX_INVOCATION_SCRIPT` and
 	/// `MAX_VERIFICATION_SCRIPT` (1024 bytes each, private in the node's
 	/// `neo-protocol/src/witness.rs`).
 	pub const MAX_WITNESS_SCRIPT_SIZE: u32 = 1024;
-	pub const MAX_TRANSACTION_ATTRIBUTES: u32 =
-		constants::MAX_TRANSACTION_ATTRIBUTES as u32;
+	pub const MAX_TRANSACTION_ATTRIBUTES: u32 = constants::MAX_TRANSACTION_ATTRIBUTES as u32;
 	pub const MAX_SIGNER_SUBITEMS: u32 =
 		neo3_protocol::payloads::signer::MAX_SIGNER_SUBITEMS as u32;
 	pub const MAX_MANIFEST_SIZE: u32 = 0xFFFF;
@@ -89,8 +89,12 @@ impl NeoConstants {
 	/// runtime by setting the `NEO3_RPC_TIMEOUT_SECS` environment variable to a positive integer.
 	#[cfg(not(all(feature = "sgx", target_env = "sgx")))]
 	pub fn rpc_request_timeout() -> Option<core::time::Duration> {
-		std::env::var("NEO3_RPC_TIMEOUT_SECS")
-			.ok()
+		Self::parse_rpc_timeout(std::env::var("NEO3_RPC_TIMEOUT_SECS").ok().as_deref())
+	}
+
+	#[cfg(not(all(feature = "sgx", target_env = "sgx")))]
+	fn parse_rpc_timeout(value: Option<&str>) -> Option<core::time::Duration> {
+		value
 			.and_then(|v| v.parse::<u64>().ok())
 			.filter(|&v| v > 0)
 			.map(core::time::Duration::from_secs)
@@ -144,58 +148,31 @@ pub fn var_int_size(value: usize) -> usize {
 #[cfg(test)]
 mod tests {
 	use super::NeoConstants;
-	use serial_test::serial;
 
-	fn with_env_var(key: &str, value: Option<&str>, f: impl FnOnce()) {
-		let prev = std::env::var(key).ok();
-		// SAFETY: test-only helper. Environment mutation happens exclusively
-		// under `#[serial]`-guarded tests, so no other thread reads the
-		// environment concurrently.
-		match value {
-			Some(v) => unsafe { std::env::set_var(key, v) },
-			None => unsafe { std::env::remove_var(key) },
-		}
-		f();
-		match prev {
-			Some(v) => unsafe { std::env::set_var(key, v) },
-			None => unsafe { std::env::remove_var(key) },
-		}
-	}
-
+	#[cfg(not(all(feature = "sgx", target_env = "sgx")))]
 	#[test]
-	#[serial]
 	fn rpc_request_timeout_parses_env_var() {
-		with_env_var("NEO3_RPC_TIMEOUT_SECS", None, || {
-			assert_eq!(NeoConstants::rpc_request_timeout(), None);
-		});
-
-		with_env_var("NEO3_RPC_TIMEOUT_SECS", Some("5"), || {
-			assert_eq!(
-				NeoConstants::rpc_request_timeout(),
-				Some(core::time::Duration::from_secs(5))
-			);
-		});
-
-		with_env_var("NEO3_RPC_TIMEOUT_SECS", Some("0"), || {
-			assert_eq!(NeoConstants::rpc_request_timeout(), None);
-		});
-
-		with_env_var("NEO3_RPC_TIMEOUT_SECS", Some("not-a-number"), || {
-			assert_eq!(NeoConstants::rpc_request_timeout(), None);
-		});
+		for invalid in [
+			None,
+			Some(""),
+			Some("0"),
+			Some("-1"),
+			Some("not-a-number"),
+			Some("18446744073709551616"),
+		] {
+			assert_eq!(NeoConstants::parse_rpc_timeout(invalid), None);
+		}
+		assert_eq!(
+			NeoConstants::parse_rpc_timeout(Some("5")),
+			Some(core::time::Duration::from_secs(5))
+		);
 	}
 
 	#[test]
 	fn canonical_constants_match_node() {
 		// Magic numbers, sizes and limits are owned by the node.
-		assert_eq!(
-			NeoConstants::MAGIC_NUMBER_MAINNET,
-			neo3_primitives::constants::MAINNET_MAGIC
-		);
-		assert_eq!(
-			NeoConstants::MAGIC_NUMBER_TESTNET,
-			neo3_primitives::constants::TESTNET_MAGIC
-		);
+		assert_eq!(NeoConstants::MAGIC_NUMBER_MAINNET, neo3_primitives::constants::MAINNET_MAGIC);
+		assert_eq!(NeoConstants::MAGIC_NUMBER_TESTNET, neo3_primitives::constants::TESTNET_MAGIC);
 		assert_eq!(
 			NeoConstants::MAX_TRANSACTION_SIZE as usize,
 			neo3_primitives::constants::MAX_TRANSACTION_SIZE
@@ -204,14 +181,8 @@ mod tests {
 			NeoConstants::MAX_TRANSACTION_ATTRIBUTES as usize,
 			neo3_primitives::constants::MAX_TRANSACTION_ATTRIBUTES
 		);
-		assert_eq!(
-			NeoConstants::HASH160_SIZE as usize,
-			neo3_primitives::constants::ADDRESS_SIZE
-		);
-		assert_eq!(
-			NeoConstants::HASH256_SIZE as usize,
-			neo3_primitives::constants::HASH_SIZE
-		);
+		assert_eq!(NeoConstants::HASH160_SIZE as usize, neo3_primitives::constants::ADDRESS_SIZE);
+		assert_eq!(NeoConstants::HASH256_SIZE as usize, neo3_primitives::constants::HASH_SIZE);
 	}
 
 	#[test]

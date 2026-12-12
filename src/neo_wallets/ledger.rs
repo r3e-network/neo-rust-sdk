@@ -1,85 +1,72 @@
-use std::{fmt, str::FromStr, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use crate::{
 	Address, ScriptHashExtension, builder::Transaction, neo_clients::JsonRpcProvider,
 	neo_wallets::WalletError,
 };
 use coins_ledger::transports::LedgerAsync;
-use primitive_types::{H160, H256};
+use primitive_types::H160;
 use sha2::Digest;
 
 /// Neo N3 APDU commands for Ledger devices.
 mod apdu {
 	use coins_ledger::common::APDUCommand;
 
-	/// APDU command to get the Neo N3 address for a given derivation path.
-	pub(crate) fn get_address(derivation_path: &[u32], display: bool) -> APDUCommand {
-		let mut data = Vec::new();
-		data.push(derivation_path.len() as u8);
-
-		for item in derivation_path.iter() {
-			data.push((*item >> 24) as u8);
-			data.push((*item >> 16) as u8);
-			data.push((*item >> 8) as u8);
-			data.push(*item as u8);
+	fn encode_derivation_path(derivation_path: &[u32], payload: &[u8]) -> Result<Vec<u8>, String> {
+		let len = u8::try_from(derivation_path.len())
+			.map_err(|_| "Derivation path exceeds 255 components".to_string())?;
+		let mut data = Vec::with_capacity(1 + derivation_path.len() * 4 + payload.len());
+		data.push(len);
+		for &item in derivation_path {
+			data.extend_from_slice(&item.to_be_bytes());
 		}
+		data.extend_from_slice(payload);
+		Ok(data)
+	}
 
-		APDUCommand {
+	/// APDU command to get the Neo N3 address for a given derivation path.
+	pub(crate) fn get_address(
+		derivation_path: &[u32],
+		display: bool,
+	) -> Result<APDUCommand, String> {
+		let data = encode_derivation_path(derivation_path, &[])?;
+		Ok(APDUCommand {
 			cla: 0x80,
 			ins: 0x02,
 			p1: if display { 0x01 } else { 0x00 },
 			p2: 0x00,
 			data: data.into(),
 			response_len: Some(65),
-		}
+		})
 	}
 
 	/// APDU command to sign a Neo N3 transaction.
-	pub(crate) fn sign_tx(derivation_path: &[u32], tx_hash: &[u8]) -> APDUCommand {
-		let mut data = Vec::new();
-		data.push(derivation_path.len() as u8);
-
-		for item in derivation_path.iter() {
-			data.push((*item >> 24) as u8);
-			data.push((*item >> 16) as u8);
-			data.push((*item >> 8) as u8);
-			data.push(*item as u8);
-		}
-
-		data.extend_from_slice(tx_hash);
-
-		APDUCommand {
+	pub(crate) fn sign_tx(derivation_path: &[u32], tx_hash: &[u8]) -> Result<APDUCommand, String> {
+		let data = encode_derivation_path(derivation_path, tx_hash)?;
+		Ok(APDUCommand {
 			cla: 0x80,
 			ins: 0x04,
 			p1: 0x00,
 			p2: 0x00,
 			data: data.into(),
 			response_len: Some(64),
-		}
+		})
 	}
 
 	/// APDU command to sign a Neo N3 message.
-	pub(crate) fn sign_message(derivation_path: &[u32], message_hash: &[u8]) -> APDUCommand {
-		let mut data = Vec::new();
-		data.push(derivation_path.len() as u8);
-
-		for item in derivation_path.iter() {
-			data.push((*item >> 24) as u8);
-			data.push((*item >> 16) as u8);
-			data.push((*item >> 8) as u8);
-			data.push(*item as u8);
-		}
-
-		data.extend_from_slice(message_hash);
-
-		APDUCommand {
+	pub(crate) fn sign_message(
+		derivation_path: &[u32],
+		message_hash: &[u8],
+	) -> Result<APDUCommand, String> {
+		let data = encode_derivation_path(derivation_path, message_hash)?;
+		Ok(APDUCommand {
 			cla: 0x80,
 			ins: 0x08,
 			p1: 0x00,
 			p2: 0x00,
 			data: data.into(),
 			response_len: Some(64),
-		}
+		})
 	}
 }
 
@@ -136,7 +123,7 @@ impl<T: LedgerAsync> LedgerWallet<T> {
 	/// Gets the Neo N3 address for the current derivation path.
 	pub async fn get_address(&self) -> Result<Address, WalletError> {
 		let path = self.derivation_path.to_vec();
-		let command = apdu::get_address(&path, false);
+		let command = apdu::get_address(&path, false).map_err(WalletError::LedgerError)?;
 
 		let response = self
 			.ledger
@@ -161,33 +148,16 @@ impl<T: LedgerAsync> LedgerWallet<T> {
 		}
 
 		let public_key = &data[0..65];
-		// Convert the public key to a Neo N3 address
-		let address =
-			Address::from_str(&format!("0x{}", H160::from_slice(&public_key[1..21]).to_hex()))
-				.map_err(|e| WalletError::LedgerError(format!("Failed to derive address: {e}")))?;
+		// Convert the public key to a Neo N3 address via ScriptHash
+		let script_hash = H160::from_public_key(public_key)
+			.map_err(|e| WalletError::LedgerError(format!("Failed to derive address: {e}")))?;
 
-		Ok(address)
+		Ok(script_hash.to_address())
 	}
 
-	/// Signs a transaction using the Ledger device.
-	pub async fn sign_transaction<'a, P: JsonRpcProvider + 'static>(
-		&self,
-		tx: &Transaction<'a, P>,
-	) -> Result<k256::ecdsa::Signature, WalletError> {
-		let path = self.derivation_path.to_vec();
-
-		// Get the transaction hash
-		let tx_hash = tx.get_hash_data().await?;
-
-		// Create the APDU command
-		let command = apdu::sign_tx(&path, &tx_hash);
-
-		// Send the command to the Ledger device
-		let response =
-			self.ledger.exchange(&command).await.map_err(|e| {
-				WalletError::LedgerError(format!("Failed to sign transaction: {e}"))
-			})?;
-
+	fn parse_signature_response(
+		response: &coins_ledger::common::APDUAnswer,
+	) -> Result<p256::ecdsa::Signature, WalletError> {
 		if response.retcode() != 0x9000 {
 			return Err(WalletError::LedgerError(format!(
 				"Ledger error: {:x}",
@@ -195,7 +165,6 @@ impl<T: LedgerAsync> LedgerWallet<T> {
 			)));
 		}
 
-		// Parse the signature from the response
 		let data = response
 			.data()
 			.ok_or_else(|| WalletError::LedgerError("No data in response".to_string()))?;
@@ -203,31 +172,48 @@ impl<T: LedgerAsync> LedgerWallet<T> {
 			return Err(WalletError::LedgerError("Invalid signature length".to_string()));
 		}
 
-		// Convert the signature to a Signature
-		let r = H256::from_slice(&data[0..32]);
-		let s = H256::from_slice(&data[32..64]);
+		p256::ecdsa::Signature::from_slice(data)
+			.map_err(|e| WalletError::LedgerError(format!("Failed to create signature: {e}")))
+	}
 
-		// Create a Signature from r and s
-		let r_bytes: [u8; 32] = r.into();
-		let s_bytes: [u8; 32] = s.into();
-		let signature = k256::ecdsa::Signature::from_scalars(r_bytes, s_bytes)
-			.map_err(|e| WalletError::LedgerError(format!("Failed to create signature: {e}")))?;
+	/// Signs a transaction using the Ledger device.
+	pub async fn sign_transaction<'a, P: JsonRpcProvider + 'static>(
+		&self,
+		tx: &Transaction<'a, P>,
+	) -> Result<p256::ecdsa::Signature, WalletError> {
+		let path = self.derivation_path.to_vec();
 
-		Ok(signature)
+		// Get the transaction hash
+		let expected =
+			self.network.map(u32::try_from).transpose().map_err(|_| {
+				WalletError::AccountState("N3 network magic must fit in u32".into())
+			})?;
+		let tx_hash = tx.checked_signing_data(expected).await?;
+
+		// Create the APDU command
+		let command = apdu::sign_tx(&path, &tx_hash).map_err(WalletError::LedgerError)?;
+
+		// Send the command to the Ledger device
+		let response =
+			self.ledger.exchange(&command).await.map_err(|e| {
+				WalletError::LedgerError(format!("Failed to sign transaction: {e}"))
+			})?;
+
+		Self::parse_signature_response(&response)
 	}
 
 	/// Signs a message using the Ledger device.
 	pub async fn sign_message(
 		&self,
 		message: &[u8],
-	) -> Result<k256::ecdsa::Signature, WalletError> {
+	) -> Result<p256::ecdsa::Signature, WalletError> {
 		let path = self.derivation_path.to_vec();
 
 		// Hash the message using SHA-256
 		let message_hash = sha2::Sha256::digest(message);
 
 		// Create the APDU command
-		let command = apdu::sign_message(&path, &message_hash);
+		let command = apdu::sign_message(&path, &message_hash).map_err(WalletError::LedgerError)?;
 
 		// Send the command to the Ledger device
 		let response = self
@@ -236,32 +222,7 @@ impl<T: LedgerAsync> LedgerWallet<T> {
 			.await
 			.map_err(|e| WalletError::LedgerError(format!("Failed to sign message: {e}")))?;
 
-		if response.retcode() != 0x9000 {
-			return Err(WalletError::LedgerError(format!(
-				"Ledger error: {:x}",
-				response.retcode()
-			)));
-		}
-
-		// Parse the signature from the response
-		let data = response
-			.data()
-			.ok_or_else(|| WalletError::LedgerError("No data in response".to_string()))?;
-		if data.len() != 64 {
-			return Err(WalletError::LedgerError("Invalid signature length".to_string()));
-		}
-
-		// Convert the signature to a Signature
-		let r = H256::from_slice(&data[0..32]);
-		let s = H256::from_slice(&data[32..64]);
-
-		// Create a Signature from r and s
-		let r_bytes: [u8; 32] = r.into();
-		let s_bytes: [u8; 32] = s.into();
-		let signature = k256::ecdsa::Signature::from_scalars(r_bytes, s_bytes)
-			.map_err(|e| WalletError::LedgerError(format!("Failed to create signature: {e}")))?;
-
-		Ok(signature)
+		Self::parse_signature_response(&response)
 	}
 }
 
@@ -273,5 +234,17 @@ impl<T: LedgerAsync> fmt::Debug for LedgerWallet<T> {
 			.field("address", &self.address)
 			.field("network", &self.network)
 			.finish()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	#[test]
+	fn p256_ecdsa_signature_from_slice_parses_64_byte_raw_signature() {
+		let mut raw = [0u8; 64];
+		raw[31] = 1;
+		raw[63] = 2;
+		let sig = p256::ecdsa::Signature::from_slice(&raw).expect("valid P-256 scalars");
+		assert_eq!(sig.to_bytes().as_slice(), &raw);
 	}
 }

@@ -41,7 +41,7 @@ impl Hash for AddressOrScriptHash {
 
 impl Default for AddressOrScriptHash {
 	fn default() -> Self {
-		AddressOrScriptHash::Address(Default::default())
+		AddressOrScriptHash::ScriptHash(H160::zero())
 	}
 }
 

@@ -25,11 +25,11 @@ pub struct WhitelistedContract {
 	/// The name of the whitelisted method.
 	pub method: String,
 
-	/// The number of arguments the method takes.
+	/// The number of arguments the method takes, or -1 for any arity.
 	/// This is used to uniquely identify overloaded methods.
 	pub arg_count: i32,
 
-	/// The fixed execution fee for this method (in GAS units).
+	/// The fixed execution fee in GAS base units (10^-8 GAS).
 	/// This replaces the calculated execution fee when the method is invoked.
 	pub fixed_fee: i64,
 }
@@ -40,28 +40,44 @@ impl WhitelistedContract {
 		Self { contract_hash, method, arg_count, fixed_fee }
 	}
 
-	/// Attempts to parse a WhitelistedContract from a stack item.
-	///
-	/// The stack item should be a Struct with 4 elements:
-	/// [contract_hash, method, arg_count, fixed_fee]
-	pub fn from_stack_item(item: &StackItem) -> Result<Self, String> {
-		match item {
-			StackItem::Struct(value) | StackItem::Array(value) if value.len() >= 4 => {
-				let contract_hash =
-					value[0].as_hash160().ok_or_else(|| "Invalid contract hash".to_string())?;
-
-				let method =
-					value[1].as_string().ok_or_else(|| "Invalid method name".to_string())?;
-
-				let arg_count =
-					value[2].as_int().ok_or_else(|| "Invalid arg count".to_string())? as i32;
-
-				let fixed_fee = value[3].as_int().ok_or_else(|| "Invalid fixed fee".to_string())?;
-
-				Ok(Self { contract_hash, method, arg_count, fixed_fee })
-			},
-			_ => Err("Expected Struct or Array with 4 elements".to_string()),
+	/// Check a method selector and fee before creating a policy proposal.
+	pub(crate) fn validate_fields(
+		method: &str,
+		arg_count: i32,
+		fixed_fee: i64,
+	) -> Result<(), String> {
+		if method.is_empty() {
+			return Err("Missing whitelist method name".into());
 		}
+		if arg_count < -1 {
+			return Err("Whitelist argument count must be -1 or nonnegative".into());
+		}
+		if fixed_fee < 0 {
+			return Err("Fixed fee cannot be negative".into());
+		}
+		Ok(())
+	}
+
+	/// Decode a four-field native fee record without coercing booleans or truncating integers.
+	pub fn from_stack_item(item: &StackItem) -> Result<Self, String> {
+		let Some([hash, name, count, fee]) = item.as_array_ref() else {
+			return Err("Expected a four-field whitelist record".into());
+		};
+		let contract_hash = hash.as_hash160().ok_or("Invalid contract hash")?;
+		let (StackItem::Buffer(bytes) | StackItem::ByteString(bytes)) = name else {
+			return Err("Expected a whitelist method name".into());
+		};
+		let method = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 method name")?;
+		let integer = |item: &StackItem| match item {
+			StackItem::Integer(_) | StackItem::BigInteger(_) => item.as_int(),
+			_ => None,
+		};
+		let arg_count = integer(count)
+			.and_then(|n| i32::try_from(n).ok())
+			.ok_or("Invalid argument count")?;
+		let fixed_fee = integer(fee).ok_or("Invalid fixed fee")?;
+		Self::validate_fields(method, arg_count, fixed_fee)?;
+		Ok(Self::new(contract_hash, method.to_owned(), arg_count, fixed_fee))
 	}
 }
 
@@ -78,6 +94,42 @@ impl std::fmt::Display for WhitelistedContract {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn fixed_fee_records_require_exact_types_and_checked_arity() {
+		let fields = vec![
+			StackItem::ByteString((1..=20).collect()),
+			StackItem::Buffer(b"balanceOf".to_vec()),
+			StackItem::Integer(-1),
+			StackItem::Integer(0),
+		];
+		let record =
+			WhitelistedContract::from_stack_item(&StackItem::Struct(fields.clone())).unwrap();
+		assert_eq!(record.contract_hash.as_bytes(), (1..=20).rev().collect::<Vec<_>>().as_slice());
+		assert_eq!(record.method, "balanceOf");
+		assert_eq!((record.arg_count, record.fixed_fee), (-1, 0));
+		for (idx, invalid) in [
+			(2, StackItem::Integer(4_294_967_297)),
+			(2, StackItem::Integer(-2)),
+			(2, StackItem::Boolean(true)),
+			(3, StackItem::Pointer(0)),
+			(3, StackItem::Integer(-1)),
+			(3, StackItem::Boolean(false)),
+			(1, StackItem::ByteString(vec![255])),
+			(1, StackItem::ByteString(vec![])),
+			(0, StackItem::Buffer(vec![1; 19])),
+		] {
+			let mut row = fields.clone();
+			row[idx] = invalid;
+			assert!(
+				WhitelistedContract::from_stack_item(&StackItem::Array(row)).is_err(),
+				"field {idx}"
+			);
+		}
+		let mut extra = fields;
+		extra.push(StackItem::Null);
+		assert!(WhitelistedContract::from_stack_item(&StackItem::Struct(extra)).is_err());
+	}
 
 	#[test]
 	fn test_whitelisted_contract_new() {

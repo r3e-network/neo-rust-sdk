@@ -142,8 +142,11 @@ pub struct ScryptParamsDef {
 impl Serialize for ScryptParamsDef {
 	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
 		use serde::ser::SerializeStruct;
+		let n = 1u64.checked_shl(self.log_n as u32).ok_or_else(|| {
+			serde::ser::Error::custom(format!("Scrypt log_n {} out of range for u64", self.log_n))
+		})?;
 		let mut s = serializer.serialize_struct("ScryptParamsDef", 3)?;
-		s.serialize_field("n", &(1u64 << self.log_n))?;
+		s.serialize_field("n", &n)?;
 		s.serialize_field("r", &self.r)?;
 		s.serialize_field("p", &self.p)?;
 		s.end()
@@ -159,15 +162,18 @@ impl<'de> Deserialize<'de> for ScryptParamsDef {
 			p: u32,
 		}
 		let raw = Raw::deserialize(deserializer)?;
-		// NEP-6 stores the actual N value (a power of 2, e.g. 16384).
-		// Convert to log_n for the scrypt crate.
-		let log_n = if raw.n > 0 && (raw.n & (raw.n - 1)) == 0 {
-			// Perfect power of 2 — compute log2
-			(raw.n as f64).log2().round() as u8
-		} else {
-			// Fallback: treat as literal log_n (non-standard but defensive)
-			raw.n as u8
-		};
+		if raw.n == 0 || !raw.n.is_power_of_two() {
+			return Err(serde::de::Error::custom(format!(
+				"Scrypt N parameter must be a non-zero power of 2, got {}",
+				raw.n
+			)));
+		}
+		let log_n = u8::try_from(raw.n.trailing_zeros()).map_err(|_| {
+			serde::de::Error::custom(format!(
+				"Scrypt N parameter {} exceeds supported range",
+				raw.n
+			))
+		})?;
 		Ok(Self { log_n, r: raw.r, p: raw.p })
 	}
 }
@@ -189,7 +195,11 @@ pub trait TryBase64Encode {
 
 impl TryBase64Encode for str {
 	fn try_to_base64(&self) -> Result<String, TypeError> {
-		let hex_str = self.trim_start_matches("0x");
+		let hex_str = self.strip_prefix("0x").or_else(|| self.strip_prefix("0X")).unwrap_or(self);
+		// The underlying decoder also accepts a prefix. Reject a second one.
+		if hex_str.starts_with("0x") || hex_str.starts_with("0X") {
+			return Err(TypeError::InvalidFormat("Repeated hexadecimal prefix".into()));
+		}
 		hex::decode(hex_str)
 			.map(|bytes| general_purpose::STANDARD.encode(bytes))
 			.map_err(|err| {

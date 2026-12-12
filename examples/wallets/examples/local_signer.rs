@@ -52,10 +52,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	// Test connection
 	let version = client.get_version().await?;
 	println!("   ✅ Connected to Neo node");
-	if let Some(protocol) = version.protocol {
-		println!("   🌐 Network Magic: {}", protocol.network);
-		println!("   ⏱️  Block time: {} ms", protocol.ms_per_block);
-	}
+	println!("   🌐 Network Magic: {}", version.protocol.network);
+	println!("   ⏱️  Block time: {} ms", version.protocol.milliseconds_per_block);
 
 	// 4. Check account balance
 	println!("\n4. Checking account balance:");
@@ -92,22 +90,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let script = ScriptBuilder::new().contract_call(&neo_token, "symbol", &[], None)?.to_bytes();
 
 	// Build transaction
+	let expiry = neo3::neo_builder::checked_valid_until_block(
+		client.get_block_count().await?,
+		client.max_valid_until_block_increment().min(100),
+	)?;
 	let tx_builder = TransactionBuilder::with_client(&client);
 	let tx_builder = tx_builder
 		.set_script(Some(script))
 		.set_signers(vec![AccountSigner::called_by_entry(&account)?.into()])?
-		.valid_until_block(client.get_block_count().await? + 100)?;
+		.valid_until_block(expiry)?;
 
-	// Get unsigned transaction
-	let unsigned_tx = tx_builder.clone().get_unsigned_tx().await?;
-	println!("   📝 Transaction created");
-	println!("   🆔 Nonce: {}", unsigned_tx.nonce());
-	println!("   ⏰ Valid until block: {}", unsigned_tx.valid_until_block());
-	println!("   💸 System fee: {}", unsigned_tx.sys_fee());
-	println!("   🌐 Network fee: {}", unsigned_tx.net_fee());
-
-	// Sign the transaction
+	// Sign once and report the actual fees and nonce of this transaction.
 	let signed_tx = tx_builder.sign().await?;
+	println!("   📝 Transaction created");
+	println!("   🆔 Nonce: {}", signed_tx.nonce());
+	println!("   ⏰ Valid until block: {}", signed_tx.valid_until_block());
+	println!("   💸 System fee: {}", signed_tx.sys_fee());
+	println!("   🌐 Network fee: {}", signed_tx.net_fee());
+
 	println!("   ✅ Transaction signed successfully");
 	println!("   🔏 Witnesses: {}", signed_tx.witnesses().len());
 
@@ -121,7 +121,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 		let signature = key_pair.sign(message_bytes)?;
 		println!("   ✅ Message signed");
 		println!("   📝 Message: {message}");
-		println!("   🔏 Signature length: {} bytes", signature.to_bytes().len());
+		println!("   🔏 Signature length: {} bytes", signature.len());
 
 		// Note: Signature verification would be done by the network when the transaction is submitted
 		println!("   ℹ️  Signature verification is performed by the Neo network");

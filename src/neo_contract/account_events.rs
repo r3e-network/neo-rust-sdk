@@ -7,8 +7,8 @@
 //!
 //! Neo's JSON-RPC surface does not expose an "events by account + block range"
 //! endpoint. Notifications are embedded inside the application log of each
-//! transaction ([`getapplicationlog`]). [`AccountEventQuery`] builds on the
-//! existing [`RpcClient`] / [`APITrait`] primitives (`getblock` and
+//! transaction ([`get_application_log`](crate::neo_clients::APITrait::get_application_log)). [`AccountEventQuery`] builds on the
+//! existing [`RpcClient`] / [`APITrait`](crate::neo_clients::APITrait) primitives (`getblock` and
 //! `getapplicationlog`) to scan a block range, decode every transaction's
 //! application log, and return only the notifications whose event `state`
 //! contains the requested account script hash — optionally narrowed by an
@@ -28,7 +28,7 @@
 //! use std::str::FromStr;
 //!
 //! async fn account_activity() -> Result<(), Box<dyn std::error::Error>> {
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!
 //!     let account = ScriptHash::from_str("0x0000000000000000000000000000000000000001")?;
@@ -48,10 +48,15 @@
 //! }
 //! ```
 
+use super::{EventCursor, event_cursor::EventFilter};
+use super::{
+	EventRecord,
+	events::{matching_records, records_from_log},
+};
 use primitive_types::{H160, H256};
 
 use crate::{
-	neo_clients::{APITrait, JsonRpcProvider, RpcClient},
+	neo_clients::{JsonRpcProvider, RpcClient},
 	neo_contract::{ContractError, ContractEventResult},
 	neo_protocol::{ApplicationLog, LogNotification},
 	neo_types::{ScriptHashExtension, StackItem},
@@ -93,27 +98,13 @@ pub type AccountEventResult = ContractEventResult;
 ///
 /// # Performance
 ///
-/// ## RPC Cost Analysis
+/// Scanning 100 blocks with five transactions each takes 100 block requests
+/// and 500 log requests without an early result cap. The client reads only the
+/// transaction hashes from each verbose block. Filters apply locally.
 ///
-/// [`execute`](Self::execute) has no server-side index to lean on: it fetches
-/// every block in the configured range (`getblock`) and then the application log
-/// of *every* transaction in those blocks (`getapplicationlog`). The number of
-/// RPC round-trips therefore grows with both the width of the block range and
-/// the transaction density of each block. A range of 100 blocks with an average
-/// of 5 transactions per block requires ~600 sequential RPC calls (1 getblock +
-/// 500 getapplicationlog + overhead).
-///
-/// ### 🚨 Cost Warnings
-/// - **Wide ranges are expensive**: Scanning 10,000 blocks can require >50,000 RPC calls
-/// - **Sequential latency adds up**: With 200ms avg latency, 1000 calls = ~200s
-/// - **Rate limits apply**: Many public nodes limit requests/second; consider backoff
-///
-/// ### Optimization Strategies
-/// - ✅ **Use smaller ranges**: Query by day (≈720 blocks) instead of months
-/// - ✅ **Set `limit` early**: Stop scanning once you have enough results
-/// - ✅ **Filter by event name**: Reduces filtering work on client side
-/// - ✅ **Paginate deep queries**: Use [`offset`](Self::offset) + [`page_size`](Self::page_size)
-///   to walk through a fixed block range without retaining every matching event
+/// Keep ranges narrow and set [Self::limit] to stop early. A new call to
+/// [Self::execute] starts from the beginning even with [Self::offset]. For
+/// multiple consecutive pages, [Self::cursor] reuses the current block and log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountEventQuery {
 	account: H160,
@@ -124,6 +115,7 @@ pub struct AccountEventQuery {
 	limit: Option<usize>,
 	offset: Option<usize>,
 	page_size: Option<usize>,
+	pub(super) successful_only: bool,
 }
 
 impl AccountEventQuery {
@@ -138,6 +130,7 @@ impl AccountEventQuery {
 			limit: None,
 			offset: None,
 			page_size: None,
+			successful_only: false,
 		}
 	}
 
@@ -164,6 +157,17 @@ impl AccountEventQuery {
 	/// Restricts results to a single event name (for example `"Transfer"`).
 	pub fn event_name(mut self, name: impl Into<String>) -> Self {
 		self.event_name = Some(name.into());
+		self
+	}
+
+	/// Include notifications only when every execution halted without an exception.
+	///
+	/// By default notifications from faulted transactions are also returned.
+	/// This filter applies before pagination and to [`Self::collect_from_log`].
+	/// It requires the whole log, so matching an individual notification is unchanged.
+	#[must_use]
+	pub fn successful_only(mut self) -> Self {
+		self.successful_only = true;
 		self
 	}
 
@@ -194,7 +198,7 @@ impl AccountEventQuery {
 	}
 
 	/// Sets the pagination offset (number of results to skip). Combined with
-	/// [`page_size`](Self::page_size) this allows streaming through large result sets.
+	/// [Self::page_size] this selects a single page. Use [Self::cursor] to continue.
 	///
 	/// # Example
 	///
@@ -332,22 +336,25 @@ impl AccountEventQuery {
 		block_index: u32,
 		log: &ApplicationLog,
 	) -> Vec<AccountEventResult> {
-		let mut results = Vec::new();
-		for execution in &log.executions {
-			for (index, notification) in execution.notifications.iter().enumerate() {
-				if self.matches_account(notification) {
-					results.push(AccountEventResult::new(
-						script_hash_from_uint160(&notification.contract),
-						notification.event_name.clone(),
-						notification.state.clone(),
-						tx_hash,
-						block_index,
-						index,
-					));
-				}
-			}
-		}
-		results
+		matching_records(tx_hash, block_index, log, self.successful_only, |n| {
+			self.matches_account(n)
+		})
+		.map(|record| record.event)
+		.collect()
+	}
+
+	/// Extract matching records from a transaction log without making RPC calls.
+	/// Uses the ID from the log. The caller supplies the block index. As with
+	/// [Self::collect_from_log], range, offset and result limits do not apply.
+	///
+	/// Returns an error for a missing transaction ID, block log, unexpected
+	/// trigger or empty execution list.
+	pub fn records_from_log(
+		&self,
+		block_index: u32,
+		log: &ApplicationLog,
+	) -> Result<Vec<EventRecord>, ContractError> {
+		records_from_log(block_index, log, self.successful_only, |n| self.matches_account(n))
 	}
 
 	/// Validates the configured block range, returning the inclusive bounds.
@@ -376,9 +383,9 @@ impl AccountEventQuery {
 
 	/// Executes the query against `client`, scanning the configured block range.
 	///
-	/// For each block in `from..=to` the full block is fetched (`getblock`) to
-	/// enumerate its transactions, and each transaction's application log
-	/// (`getapplicationlog`) is decoded and filtered. Scanning stops early once
+	/// For each block the client extracts transaction hashes in block order
+	/// and validates the transaction ID of each application log. Each log
+	/// is decoded and filtered. Scanning stops early once
 	/// the effective result cap has been collected. The cap is the smaller of
 	/// [`limit`](Self::limit) and [`page_size`](Self::page_size) when both are set.
 	/// If [`offset`](Self::offset) is set, that many matching events are discarded
@@ -395,7 +402,7 @@ impl AccountEventQuery {
 	///
 	/// Returns [`ContractError::InvalidArgError`] if the block range is missing or
 	/// inverted, or a wrapped [`ContractError::ProviderError`] if any RPC call
-	/// fails.
+	/// fails. An empty execution list returns [ContractError::InvalidResponse].
 	pub async fn execute<P>(
 		&self,
 		client: &RpcClient<P>,
@@ -403,35 +410,41 @@ impl AccountEventQuery {
 	where
 		P: JsonRpcProvider,
 	{
-		let (from, to) = self.validated_range()?;
-		let result_cap = self.effective_result_cap();
-		if result_cap == Some(0) {
-			return Ok(Vec::new());
-		}
+		self.cursor(client)?
+			.read_page(self.effective_result_cap().unwrap_or(usize::MAX))
+			.await
+	}
 
-		let mut results: Vec<AccountEventResult> = Vec::new();
-		let mut remaining_offset = self.offset.unwrap_or(0);
+	/// Run [Self::execute] with the execution index and log outcome included.
+	/// Filters, offset, page size and limit apply exactly as in [Self::execute].
+	/// For multiple pages, use [EventCursor::next_records].
+	pub async fn execute_records<P: JsonRpcProvider>(
+		&self,
+		client: &RpcClient<P>,
+	) -> Result<Vec<EventRecord>, ContractError> {
+		self.cursor(client)?
+			.read_records(self.effective_result_cap().unwrap_or(usize::MAX))
+			.await
+	}
 
-		for index in from..=to {
-			let block = client.get_block_by_index(index, true).await?;
-			for tx in block.transactions.unwrap_or_default() {
-				let tx_hash = tx.hash;
-				let log = client.get_application_log(tx_hash).await?;
-				let matched = self.collect_from_log(tx_hash, index, &log);
-				let skip_count = remaining_offset.min(matched.len());
-				remaining_offset -= skip_count;
-				results.extend(matched.into_iter().skip(skip_count));
-
-				if let Some(cap) = result_cap
-					&& results.len() >= cap
-				{
-					results.truncate(cap);
-					return Ok(results);
-				}
-			}
-		}
-
-		Ok(results)
+	/// Create a reusable cursor without making a request. The default page size
+	/// is 100 events. Each call to [EventCursor::next_page] continues where the
+	/// previous page stopped. The limit is shared across all pages.
+	///
+	/// Returns [ContractError::InvalidArgError] for a missing or inverted range.
+	pub fn cursor<'a, P: JsonRpcProvider>(
+		&self,
+		client: &'a RpcClient<P>,
+	) -> Result<EventCursor<'a, P>, ContractError> {
+		let range = self.validated_range()?;
+		Ok(EventCursor::new(
+			client,
+			EventFilter::Account(self.clone()),
+			range,
+			self.offset,
+			self.limit,
+			self.page_size,
+		))
 	}
 
 	/// Compatibility wrapper for [`execute`](Self::execute).
@@ -459,7 +472,7 @@ impl AccountEventQuery {
 	/// use std::str::FromStr;
 	///
 	/// async fn query_transfers_fast() -> Result<(), Box<dyn std::error::Error>> {
-	///     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+	///     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	///     let client = RpcClient::new(provider);
 	///
 	///     let account = ScriptHash::from_str("0x0000000000000000000000000000000000000001")?;
@@ -579,7 +592,10 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: crate::neo_protocol::transaction_merkle_root(
+				transactions.iter().map(|tx| tx.hash),
+			)
+			.unwrap(),
 			time: 0,
 			nonce: "0".to_string(),
 			index,
@@ -806,6 +822,48 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn rejects_another_blocks_transactions_even_when_empty() {
+		let provider = MockProvider::new();
+		provider.push_result("getblock", serde_json::to_value(block(18, vec![])).unwrap());
+		let client = RpcClient::new(provider.clone());
+		let query = AccountEventQuery::new(sample_account()).block_range(17, 17);
+		let err = query.execute(&client).await.unwrap_err();
+		assert!(err.to_string().contains("17") && err.to_string().contains("18"));
+		assert_eq!(provider.take_requests().len(), 1);
+	}
+
+	#[tokio::test]
+	async fn rejects_missing_transaction_list_in_a_verbose_block() {
+		let provider = MockProvider::new();
+		let mut response = serde_json::to_value(block(17, vec![])).unwrap();
+		response.as_object_mut().unwrap().remove("tx");
+		provider.push_result("getblock", response);
+		let client = RpcClient::new(provider);
+		let query = AccountEventQuery::new(sample_account()).block_range(17, 17);
+		assert!(query.execute(&client).await.is_err());
+	}
+
+	#[tokio::test]
+	async fn rejects_mismatched_or_absent_transaction_id_before_filtering() {
+		let provider = MockProvider::new();
+		let tx_hash = H256::from_low_u64_be(0x010203);
+		let other = H256::from_low_u64_be(0x040506);
+		provider.push_result(
+			"getblock",
+			serde_json::to_value(block(17, vec![transaction(tx_hash)])).unwrap(),
+		);
+		let client = RpcClient::new(provider.clone());
+		let query = AccountEventQuery::new(sample_account()).block_range(17, 17);
+		let mut log = application_log(other, vec![]);
+		for id in [log.tx_id, None] {
+			log.tx_id = id;
+			provider.push_result("getapplicationlog", serde_json::to_value(&log).unwrap());
+			let err = query.execute(&client).await.unwrap_err();
+			assert!(err.to_string().contains(&format!("{tx_hash:#x}")), "{err}");
+		}
+	}
+
+	#[tokio::test]
 	async fn execute_scans_and_filters() {
 		let account = sample_account();
 		let other_account = H160::repeat_byte(0xbb);
@@ -833,7 +891,7 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: tx.hash,
 			time: 0,
 			nonce: "0".to_string(),
 			index: 100,
@@ -913,7 +971,7 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: tx.hash,
 			time: 0,
 			nonce: "0".to_string(),
 			index: 200,
@@ -986,7 +1044,7 @@ mod tests {
 			size: 0,
 			version: 0,
 			prev_block_hash: H256::zero(),
-			merkle_root_hash: H256::zero(),
+			merkle_root_hash: tx.hash,
 			time: 0,
 			nonce: "0".to_string(),
 			index: 300,
@@ -1204,6 +1262,334 @@ mod tests {
 
 		assert!(limit_results.is_empty());
 		assert!(limit_provider.take_requests().is_empty());
+	}
+
+	#[tokio::test]
+	async fn event_records_disambiguate_identical_notifications_and_keep_unfiltered_positions() {
+		use crate::neo_contract::ContractEventQuery;
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let contract = sample_contract();
+		let hash = H256::from_low_u64_be(0x1234);
+		let notification = |name| account_notification(contract, name, account);
+		let mut log = application_log(hash, vec![notification("Skip"), notification("Transfer")]);
+		let duplicate = log.executions[0].clone();
+		let mut empty = duplicate.clone();
+		empty.notifications.clear();
+		log.executions.extend([empty, duplicate]);
+		push_block_with_logs(&provider, 42, std::slice::from_ref(&log));
+
+		let accounts = AccountEventQuery::new(account).event_name("Transfer").block_range(42, 42);
+		let contracts =
+			ContractEventQuery::new(contract).event_name("Transfer").block_range(42, 42);
+		let expected = accounts.records_from_log(42, &log).unwrap();
+		assert_eq!(expected.len(), 2);
+		assert_eq!(expected[0].event, expected[1].event);
+		assert_eq!(expected[0].position(), (hash, 0, 1));
+		assert_eq!(expected[1].position(), (hash, 2, 1));
+		assert!(expected.iter().all(|r| r.log_successful));
+		assert_eq!(contracts.records_from_log(42, &log).unwrap(), expected);
+		assert_eq!(accounts.execute_records(&client).await.unwrap(), expected);
+		assert_eq!(contracts.execute_records(&client).await.unwrap(), expected);
+		assert_eq!(provider.take_requests().len(), 4);
+
+		let mut cursor = accounts.clone().page_size(1).cursor(&client).unwrap();
+		assert_eq!(cursor.next_page().await.unwrap(), [expected[0].event.clone()]);
+		assert_eq!(cursor.next_records().await.unwrap(), expected[1..]);
+		assert!(cursor.next_records().await.unwrap().is_empty());
+		assert_eq!(provider.take_requests().len(), 2);
+		let mut cursor = contracts.page_size(1).cursor(&client).unwrap();
+		assert_eq!(cursor.next_records().await.unwrap(), expected[..1]);
+		assert_eq!(cursor.next_page().await.unwrap(), [expected[1].event.clone()]);
+		assert_eq!(provider.take_requests().len(), 2);
+		assert_eq!(
+			accounts.offset(1).limit(1).execute_records(&client).await.unwrap(),
+			expected[1..]
+		);
+
+		let encoded = serde_json::to_value(&expected[1]).unwrap();
+		assert_eq!(encoded["execution_index"], 2);
+		assert_eq!(encoded["notification_index"], 1);
+		assert_eq!(encoded["tx_hash"], json!(hash));
+		assert_eq!(encoded["state"]["type"], "Array");
+		assert_eq!(serde_json::from_value::<EventRecord>(encoded.clone()).unwrap(), expected[1]);
+		for (field, value) in [
+			("contract", json!("ab".repeat(19) + "  ")),
+			("tx_hash", json!("0x12")),
+			("state", json!({"type":"Array","value":[{"type":"Unknown","value":"1"}]})),
+		] {
+			let mut bad = encoded.clone();
+			bad[field] = value;
+			assert!(serde_json::from_value::<EventRecord>(bad).is_err(), "{field}");
+		}
+	}
+
+	#[tokio::test]
+	async fn record_outcome_is_for_the_entire_log_and_survives_a_failed_page() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let notification = || account_notification(sample_contract(), "Transfer", account);
+		let (a, b) = (H256::from_low_u64_be(7), H256::from_low_u64_be(8));
+		let mut log = application_log(a, vec![notification()]);
+		let mut fault = log.executions[0].clone();
+		fault.vm_state = VmState::Fault;
+		fault.notifications.clear();
+		log.executions.push(fault);
+		push_block_with_logs(&provider, 1, std::slice::from_ref(&log));
+		let query = AccountEventQuery::new(account).block_range(1, 2).page_size(2);
+		let mut cursor = query.cursor(&client).unwrap();
+		assert!(cursor.next_page().await.is_err());
+		assert_eq!(provider.take_requests().len(), 3);
+		push_block_with_logs(&provider, 2, &[application_log(b, vec![notification()])]);
+		let page = cursor.next_records().await.unwrap();
+		assert_eq!(provider.take_requests().len(), 2);
+		assert_eq!(page.len(), 2);
+		assert_eq!(page[0].position(), (a, 0, 0));
+		assert!(!page[0].log_successful);
+		assert!(page[1].log_successful);
+		assert_eq!(page[1].position(), (b, 0, 0));
+		assert_eq!(query.records_from_log(1, &log).unwrap(), page[..1]);
+		let successful = query.successful_only();
+		assert!(successful.records_from_log(1, &log).unwrap().is_empty());
+		assert_eq!(successful.execute_records(&client).await.unwrap(), page[1..]);
+		log.executions[0].trigger = TriggerType::OnPersist;
+		assert!(successful.records_from_log(1, &log).is_err());
+		log.executions.clear();
+		assert!(successful.records_from_log(1, &log).is_err());
+		assert!(successful.records_from_log(1, &ApplicationLog::default()).is_err());
+	}
+
+	#[tokio::test]
+	async fn cursor_resumes_inside_executions_and_never_rescans_a_block() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let contract = sample_contract();
+		let transfer = || account_notification(contract, "Transfer", account);
+		let first = H256::from_low_u64_be(1);
+		let second = H256::from_low_u64_be(2);
+		let mut log = application_log(first, vec![transfer(), transfer(), transfer(), transfer()]);
+		let mut execution = log.executions[0].clone();
+		execution.notifications =
+			vec![account_notification(contract, "Other", account), transfer()];
+		log.executions.push(execution);
+		push_block_with_logs(&provider, 9, &[log]);
+		push_block_with_logs(&provider, 10, &[]);
+		push_block_with_logs(
+			&provider,
+			11,
+			&[application_log(second, vec![transfer(), transfer()])],
+		);
+
+		let mut cursor = AccountEventQuery::new(account)
+			.contract(contract)
+			.event_name("Transfer")
+			.block_range(9, 12)
+			.offset(1)
+			.page_size(2)
+			.limit(5)
+			.cursor(&client)
+			.unwrap();
+		assert!(provider.take_requests().is_empty());
+		let mut received = Vec::new();
+		for expected in [2, 2, 1, 0, 0] {
+			let page = cursor.next_page().await.unwrap();
+			assert_eq!(page.len(), expected);
+			received.extend(
+				page.into_iter()
+					.map(|event| (event.block_index, event.tx_hash, event.notification_index)),
+			);
+		}
+		assert_eq!(
+			received,
+			[(9, first, 1), (9, first, 2), (9, first, 3), (9, first, 1), (11, second, 0)]
+		);
+		let requests = provider.take_requests();
+		assert_eq!(
+			requests.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+			["getblock", "getapplicationlog", "getblock", "getblock", "getapplicationlog"]
+		);
+	}
+
+	#[tokio::test]
+	async fn successful_only_checks_the_whole_log_before_filtering_and_pagination() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let contract = sample_contract();
+		let transfer = || account_notification(contract, "Transfer", account);
+		let first = H256::from_low_u64_be(1);
+		let second = H256::from_low_u64_be(2);
+		let third = H256::from_low_u64_be(3);
+		let mut fault = application_log(first, vec![transfer()]);
+		let mut last = fault.executions[0].clone();
+		last.vm_state = neo3_vm::VmState::Fault;
+		last.notifications.clear();
+		fault.executions.push(last);
+		let mut exception = application_log(second, vec![transfer()]);
+		exception.executions[0].exception_message = Some("abort".into());
+		let success = application_log(third, vec![transfer(), transfer()]);
+		let accounts = AccountEventQuery::new(account).block_range(9, 9);
+		let contracts = crate::neo_contract::ContractEventQuery::new(contract).block_range(9, 9);
+		assert_eq!(accounts.collect_from_log(first, 9, &fault).len(), 1);
+		assert_eq!(contracts.collect_from_log(first, 9, &fault).len(), 1);
+		let accounts = accounts.successful_only().offset(1).limit(1);
+		let contracts = contracts.successful_only().offset(1).limit(1);
+		assert!(accounts.collect_from_log(first, 9, &fault).is_empty());
+		assert!(contracts.collect_from_log(second, 9, &exception).is_empty());
+		assert_eq!(accounts.collect_from_log(third, 9, &success).len(), 2);
+		push_block_with_logs(&provider, 9, &[fault, exception, success]);
+		for page in
+			[accounts.execute(&client).await.unwrap(), contracts.execute(&client).await.unwrap()]
+		{
+			assert_eq!(page.len(), 1);
+			assert_eq!((page[0].tx_hash, page[0].notification_index), (third, 1));
+		}
+	}
+
+	#[tokio::test]
+	async fn cursor_retries_an_empty_execution_list_without_skipping_the_transaction() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let hash = H256::from_low_u64_be(42);
+		let account = sample_account();
+		provider
+			.push_result("getblock", json!({"index":42,"merkleroot":hash,"tx":[{"hash":hash}]}));
+		provider.push_result("getapplicationlog", json!({"txid":hash,"executions":[]}));
+		let query = AccountEventQuery::new(account).block_range(42, 42);
+		let mut cursor = query.cursor(&client).unwrap();
+		let error = cursor.next_page().await.unwrap_err();
+		assert!(error.to_string().contains(&format!("{hash:#x}")), "{error}");
+		let transfer = account_notification(sample_contract(), "Transfer", account);
+		provider.push_result(
+			"getapplicationlog",
+			serde_json::to_value(application_log(hash, vec![transfer])).unwrap(),
+		);
+		assert_eq!(cursor.next_page().await.unwrap()[0].tx_hash, hash);
+		assert_eq!(provider.take_requests().len(), 3);
+	}
+
+	#[tokio::test]
+	async fn failed_page_preserves_matches_and_retries_only_the_failed_request() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let contract = sample_contract();
+		let first = H256::from_low_u64_be(1);
+		let second = H256::from_low_u64_be(2);
+		let transfer = || account_notification(contract, "Transfer", account);
+		// Unrelated transaction fields are not needed by the scanner.
+		provider.push_result(
+			"getblock",
+			json!({"index":u32::MAX,"merkleroot":crate::neo_protocol::transaction_merkle_root([first,second].into_iter()).unwrap(), "tx":[{"hash":first},{"hash":second}]}),
+		);
+		provider.push_result_with_params(
+			"getapplicationlog",
+			json!([hex::encode(first.0)]),
+			serde_json::to_value(application_log(first, vec![transfer(), transfer()])).unwrap(),
+		);
+		let query = crate::neo_contract::ContractEventQuery::new(contract)
+			.block_range(u32::MAX, u32::MAX)
+			.offset(1)
+			.page_size(2);
+		assert_eq!(query.pagination_offset(), Some(1));
+		assert_eq!(query.page_size_value(), Some(2));
+		let mut cursor = query.cursor(&client).unwrap();
+		assert!(cursor.next_page().await.is_err());
+		assert_eq!(provider.take_requests().len(), 3);
+		provider.push_result_with_params(
+			"getapplicationlog",
+			json!([hex::encode(second.0)]),
+			serde_json::to_value(application_log(second, vec![transfer(), transfer()])).unwrap(),
+		);
+		let page = cursor.next_page().await.unwrap();
+		assert_eq!(page.len(), 2);
+		assert_eq!((page[0].tx_hash, page[0].notification_index), (first, 1));
+		assert_eq!((page[1].tx_hash, page[1].notification_index), (second, 0));
+		assert_eq!(cursor.next_page().await.unwrap()[0].notification_index, 1);
+		assert!(cursor.next_page().await.unwrap().is_empty());
+		assert_eq!(provider.take_requests().len(), 1);
+		assert_eq!(query.execute(&client).await.unwrap(), page);
+	}
+
+	#[tokio::test]
+	async fn cancelling_a_pending_page_retries_the_same_block() {
+		use crate::neo_clients::{JsonRpcProvider, ProviderError};
+		use std::sync::atomic::{AtomicUsize, Ordering};
+
+		#[derive(Debug)]
+		struct PauseSecondBlock(MockProvider, AtomicUsize);
+
+		#[async_trait::async_trait]
+		impl JsonRpcProvider for PauseSecondBlock {
+			type Error = ProviderError;
+			async fn fetch<T, R>(&self, method: &str, params: T) -> Result<R, ProviderError>
+			where
+				T: std::fmt::Debug + serde::Serialize + Send + Sync,
+				R: serde::de::DeserializeOwned + Send,
+			{
+				if method == "getblock" && self.1.fetch_add(1, Ordering::Relaxed) == 1 {
+					return std::future::pending().await;
+				}
+				self.0.fetch(method, params).await
+			}
+		}
+
+		let provider = MockProvider::new();
+		let client = RpcClient::new(PauseSecondBlock(provider.clone(), AtomicUsize::new(0)));
+		let account = sample_account();
+		for index in 1..=2 {
+			let event = account_notification(sample_contract(), "Transfer", account);
+			push_block_with_logs(
+				&provider,
+				index,
+				&[application_log(H256::from_low_u64_be(index.into()), vec![event])],
+			);
+		}
+		let mut cursor = AccountEventQuery::new(account)
+			.block_range(1, 2)
+			.page_size(2)
+			.cursor(&client)
+			.unwrap();
+		tokio::select! {
+			biased;
+			result = cursor.next_page() => panic!("second block should be pending: {result:?}"),
+			() = std::future::ready(()) => {}
+		}
+		assert_eq!(provider.take_requests().len(), 2);
+		let page = cursor.next_page().await.unwrap();
+		assert_eq!(page.iter().map(|event| event.block_index).collect::<Vec<_>>(), [1, 2]);
+		assert_eq!(provider.take_requests().len(), 2);
+		assert!(cursor.next_page().await.unwrap().is_empty());
+	}
+
+	#[tokio::test]
+	async fn cursor_default_page_size_does_not_limit_execute() {
+		let provider = MockProvider::new();
+		let client = RpcClient::new(provider.clone());
+		let account = sample_account();
+		let notification = account_notification(sample_contract(), "Transfer", account);
+		push_block_with_logs(
+			&provider,
+			1,
+			&[application_log(H256::zero(), vec![notification; 101])],
+		);
+		let query = AccountEventQuery::new(account).block_range(1, 1);
+		let all = query.execute(&client).await.unwrap();
+		assert_eq!(all.len(), 101);
+		let mut cursor = query.cursor(&client).unwrap();
+		assert_eq!(cursor.next_page().await.unwrap(), all[..100]);
+		assert_eq!(cursor.next_page().await.unwrap(), all[100..]);
+		assert!(cursor.next_page().await.unwrap().is_empty());
+		assert_eq!(provider.take_requests().len(), 4);
+		let empty = crate::neo_contract::ContractEventQuery::new(sample_contract())
+			.block_range(1, 1)
+			.page_size(0);
+		assert!(empty.cursor(&client).unwrap().next_page().await.unwrap().is_empty());
+		assert!(empty.execute(&client).await.unwrap().is_empty());
+		assert!(provider.take_requests().is_empty());
 	}
 
 	#[tokio::test]

@@ -7,16 +7,13 @@
 //! - High-level SDK API
 
 use bip39::Language;
-use neo3::neo_builder::{
-	ContractParameter, ContractParameterExt, GAS_TOKEN_HASH, Signer, TransactionSigner,
-	WitnessScope,
-};
+use neo3::neo_builder::{GAS_TOKEN_HASH, Signer, TransactionSigner, WitnessScope};
 use neo3::neo_clients::{HttpProvider, RpcClient};
 use neo3::neo_error::unified::NeoError as UnifiedNeoError;
-use neo3::neo_types::AddressExtension;
+use neo3::neo_types::{AddressExtension, ContractParameter, ContractParameterExt};
 #[cfg(feature = "ws")]
 use neo3::sdk::websocket::{SubscriptionType, WebSocketClient};
-use neo3::sdk::{Neo, hd_wallet::*, transaction_simulator::*};
+use neo3::sdk::{DecimalAmount, Neo, hd_wallet::*, transaction_simulator::*};
 use std::sync::Arc;
 
 #[tokio::main]

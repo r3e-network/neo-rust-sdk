@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 1. Connect to Neo N3 TestNet
 	println!("\n📡 1. Connecting to Neo N3 TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())
 		.map_err(|e| format!("Failed to create provider: {e}"))?;
 	let client = RpcClient::new(provider);
 	println!("   ✅ Connected successfully");
@@ -27,7 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\n👤 2. Setting up account for interaction...");
 
 	// Create a demo account (for production deployments, load from secure storage)
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate()?;
 	let account = Account::from_key_pair(key_pair, None, None)?;
 	println!("   Demo account address: {}", account.get_address());
 	println!("   💡 For production deployments: Load account from secure WIF or hardware wallet");
@@ -97,7 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		&[
 			neo_types::ContractParameter::h160(&demo_script_hash),
 			neo_types::ContractParameter::h160(&recipient),
-			neo_types::ContractParameter::integer(transfer_amount as i64),
+			neo_types::ContractParameter::integer((transfer_amount as i64).into()),
 			neo_types::ContractParameter::any(),
 		],
 		None,

@@ -149,8 +149,8 @@ fn check_memory_health(registry: &Arc<HealthRegistry>) {
 	let Some(memory_usage_percent) = current_memory_usage_percent() else {
 		registry.update(
 			"memory",
-			HealthStatus::Degraded,
-			Some("Memory usage is unavailable on this platform".to_string()),
+			HealthStatus::Healthy,
+			Some("Memory monitoring not supported on this platform".to_string()),
 		);
 		return;
 	};
@@ -184,7 +184,7 @@ fn current_memory_usage_percent() -> Option<u64> {
 	if total == 0 {
 		return None;
 	}
-	Some(((total - available) * 100) / total)
+	Some(total.saturating_sub(available).saturating_mul(100) / total)
 }
 
 #[cfg(not(target_os = "linux"))]

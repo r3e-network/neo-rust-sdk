@@ -1,11 +1,7 @@
-use neo3::prelude::U256;
-/// Neo N3 Big Number Comparison and Equivalence Example
-///
-/// This example demonstrates how to compare and check equivalence of large numbers
-/// in Neo N3 contexts, such as token amounts, contract values, and cryptographic operations.
 use neo3::{
 	neo_clients::{APITrait, HttpProvider, RpcClient},
-	neo_types::ScriptHash,
+	neo_types::{ScriptHash, StackValueExt},
+	prelude::U256,
 };
 use std::str::FromStr;
 

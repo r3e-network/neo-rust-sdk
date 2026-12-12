@@ -17,7 +17,7 @@ use crate::{
 	builder::TransactionError,
 	codec::{Decoder, Encoder, NeoSerializable},
 };
-use neo3_codec::{BinaryWriter, MemoryReader, Serializable};
+use neo3_codec::{MemoryReader, Serializable};
 use neo3_primitives::{WitnessCondition, WitnessRule};
 use std::hash::{Hash, Hasher};
 
@@ -40,13 +40,19 @@ impl NeoSerializable for WitnessCondition {
 		WitnessCondition::size(self)
 	}
 
-	/// Encodes through the canonical `neo-io` witness-rule codec.
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		if !self.is_valid(WitnessCondition::MAX_NESTING_DEPTH) {
+			return Err(TransactionError::InvalidWitnessCondition);
+		}
+		writer
+			.write_canonical(self)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(self, &mut binary_writer) {
+		if let Err(err) = self.encode_checked(writer) {
 			tracing::warn!(error = %err, "Failed to encode witness condition");
 		}
-		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	/// Decodes through the canonical `neo-io` witness-rule codec.
@@ -54,18 +60,15 @@ impl NeoSerializable for WitnessCondition {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
+		// Parse with the canonical codec directly from the unread slice, then
 		// advance the real decoder by exactly the bytes the condition used.
-		let mut peek = reader.clone();
-		let bytes = peek
-			.read_bytes(peek.available())
-			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let condition = <WitnessCondition as Serializable>::deserialize(&mut memory_reader)
 			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
 		let consumed = bytes.len() - memory_reader.remaining();
 		reader
-			.read_bytes(consumed)
+			.advance(consumed)
 			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
 		Ok(condition)
 	}
@@ -73,7 +76,7 @@ impl NeoSerializable for WitnessCondition {
 	fn to_array(&self) -> Vec<u8> {
 		let mut writer = Encoder::new();
 		self.encode(&mut writer);
-		writer.to_bytes()
+		writer.into_bytes()
 	}
 }
 
@@ -85,13 +88,19 @@ impl NeoSerializable for WitnessRule {
 		WitnessRule::size(self)
 	}
 
-	/// Encodes through the canonical `neo-io` witness-rule codec.
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		if !self.is_valid() {
+			return Err(TransactionError::InvalidWitnessCondition);
+		}
+		writer
+			.write_canonical(self)
+			.map_err(|_| TransactionError::InvalidWitnessCondition)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
-		let mut binary_writer = BinaryWriter::new();
-		if let Err(err) = Serializable::serialize(self, &mut binary_writer) {
+		if let Err(err) = self.encode_checked(writer) {
 			tracing::warn!(error = %err, "Failed to encode witness rule");
 		}
-		writer.write_bytes(&binary_writer.into_bytes());
 	}
 
 	/// Decodes through the canonical `neo-io` witness-rule codec.
@@ -99,18 +108,15 @@ impl NeoSerializable for WitnessRule {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
+		// Parse with the canonical codec directly from the unread slice, then
 		// advance the real decoder by exactly the bytes the rule used.
-		let mut peek = reader.clone();
-		let bytes = peek
-			.read_bytes(peek.available())
-			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
-		let mut memory_reader = MemoryReader::new(&bytes);
+		let bytes = reader.remaining_slice();
+		let mut memory_reader = MemoryReader::new(bytes);
 		let rule = <WitnessRule as Serializable>::deserialize(&mut memory_reader)
 			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
 		let consumed = bytes.len() - memory_reader.remaining();
 		reader
-			.read_bytes(consumed)
+			.advance(consumed)
 			.map_err(|_| TransactionError::InvalidWitnessCondition)?;
 		Ok(rule)
 	}
@@ -118,7 +124,7 @@ impl NeoSerializable for WitnessRule {
 	fn to_array(&self) -> Vec<u8> {
 		let mut writer = Encoder::new();
 		self.encode(&mut writer);
-		writer.to_bytes()
+		writer.into_bytes()
 	}
 }
 
@@ -479,6 +485,19 @@ mod tests {
 			.expect("Failed to decode WitnessRule JSON with Not condition");
 
 		assert!(matches!(rule.condition, WitnessCondition::Not { .. }));
+	}
+
+	#[test]
+	fn invalid_condition_and_rule_reject_partial_writes() {
+		let condition = WitnessCondition::Or { conditions: vec![] };
+		let rule = WitnessRule::new(WitnessRuleAction::Allow, condition.clone());
+		let mut writer = Encoder::new();
+		writer.write_u8(23);
+		assert!(condition.encode_checked(&mut writer).is_err());
+		assert!(rule.encode_checked(&mut writer).is_err());
+		condition.encode(&mut writer);
+		rule.encode(&mut writer);
+		assert_eq!(writer.as_bytes(), [23]);
 	}
 
 	#[test]

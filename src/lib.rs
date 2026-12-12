@@ -75,8 +75,8 @@
 //! - **ledger**: Enables Ledger hardware wallet types. The feature gate is compile-checked, but
 //!   production use should include real-device signing tests in your release environment.
 //!
-//! - **ws** / **legacy-ws**: Enables WebSocket transport for real-time subscriptions. `legacy-ws` is an
-//!   alias for `ws`.
+//! - **ws**: Enables WebSocket transport and native NeoGo event feeds.
+//! - **legacy-ws**: Enables the older WebSocket transport for compatibility.
 //!
 //! - **otlp**: Enables OpenTelemetry OTLP trace export via gRPC. Pulls in tonic/gRPC and the
 //!   OpenTelemetry stack. Use `--features otlp` to activate.
@@ -98,13 +98,13 @@
 //!
 //! ```toml
 //! [dependencies]
-//! neo3 = { version = "5.0", features = ["futures", "ledger"] }
+//! neo3 = { version = "7.0", features = ["futures", "ledger"] }
 //! ```
 //!
 //! You can disable default features with:
 //!
 //! ```toml
-//! neo3 = { version = "5.0", default-features = false, features = ["futures"] }
+//! neo3 = { version = "7.0", default-features = false, features = ["futures"] }
 //! ```
 //!
 //! ## Overview
@@ -113,7 +113,7 @@
 //! intuitive, type-safe, and productive. The library provides full support for all
 //! Neo N3 features and follows Rust best practices for reliability and performance.
 //!
-//! ### New in v1.0.x
+//! ### High-Level SDK Features
 //! - **WebSocket Support**: Real-time blockchain events with automatic reconnection
 //! - **HD Wallets (BIP-39/44)**: Deterministic wallet generation and derivation
 //! - **Transaction Simulation**: Preview fees, VM state, and state changes before sending
@@ -156,12 +156,12 @@
 //!
 //! async fn neo_example() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Connect to Neo TestNet
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // Get basic blockchain information
-//!     let block_height = client.get_block_count().await?;
-//!     println!("Connected to Neo TestNet at height: {}", block_height);
+//!     let block_count = client.get_block_count().await?;
+//!     println!("Connected to Neo TestNet with {} blocks", block_count);
 //!     
 //!     // Create a new wallet account
 //!     let account = Account::create()?;
@@ -187,7 +187,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Connect to Neo N3 MainNet
-//!     let provider = HttpProvider::new("https://mainnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::MainNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // Get basic blockchain information
@@ -203,66 +203,39 @@
 //!
 //! ### Creating and sending a transaction
 //!
+//! This example uses a caller-supplied account and recipient. Check the
+//! connected network and the recipient before submitting the transfer.
+//!
 //! ```no_run
-//! use neo3::neo_clients::{HttpProvider, RpcClient, APITrait};
-//! use neo3::neo_protocol::{Account, AccountTrait};
-//! use neo3::neo_types::{ScriptHash, ContractParameter, ContractParameterExt, ScriptHashExtension};
-//! use neo3::neo_builder::{ScriptBuilder, ScriptBuilderExt, TransactionBuilder, AccountSigner};
-//! use std::str::FromStr;
+//! use neo3::neo_builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, TransactionBuilder};
+//! use neo3::neo_protocol::Account;
+//! use neo3::neo_types::{ContractParameter, ContractParameterExt, ScriptHash};
+//! use neo3::sdk::{Neo, Token};
+//! use std::time::Duration;
 //!
-//! #[tokio::main]
-//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     // Initialize the JSON-RPC provider
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
-//!     let client = RpcClient::new(provider);
-//!
-//!     // Create accounts for the sender and recipient
-//!     // Load sender key from an environment variable to avoid hardcoding secrets.
-//!     let sender_wif = std::env::var("NEO_WIF")?;
-//!     let sender = Account::from_wif(&sender_wif)?;
-//!     let recipient = ScriptHash::from_address("NbTiM6h8r99kpRtb428XcsUk1TzKed2gTc")?;
-//!
-//!     // Get the GAS token contract
-//!     let gas_token_hash = ScriptHash::from_str("d2a4cff31913016155e38e474a2c06d08be276cf")?;
-//!     
-//!     // Build the transaction using the ScriptBuilder
+//! async fn send_one_gas(neo: &Neo, sender: &Account, recipient: ScriptHash)
+//!     -> Result<(), Box<dyn std::error::Error>>
+//! {
 //!     let script = ScriptBuilder::new()
 //!         .contract_call(
-//!             &gas_token_hash,
+//!             &Token::GAS.contract_hash(),
 //!             "transfer",
 //!             &[
 //!                 ContractParameter::h160(&sender.get_script_hash()),
 //!                 ContractParameter::h160(&recipient),
-//!                 ContractParameter::integer(1_0000_0000.into()), // 1 GAS (8 decimals)
+//!                 ContractParameter::integer(100_000_000.into()),
 //!                 ContractParameter::any(),
 //!             ],
 //!             None,
 //!         )?
 //!         .to_bytes();
-//!     
-//!     // Create and configure the transaction
-//!     let mut tx_builder = TransactionBuilder::with_client(&client);
-//!     tx_builder
+//!     let builder = TransactionBuilder::with_client(neo.client())
 //!         .set_script(Some(script))
-//!         .set_signers(vec![AccountSigner::called_by_entry(&sender)?.into()])?
-//!         .valid_until_block(client.get_block_count().await? + 5760)?; // Valid for ~1 day
-//!
-//!     // Sign the transaction
-//!     let mut tx = tx_builder.sign().await?;
-//!
-//!     // Send the transaction
+//!         .set_signers(vec![AccountSigner::called_by_entry(sender)?.into()])?;
+//!     let mut tx = builder.sign_transfer().await?;
 //!     let result = tx.send_tx().await?;
-//!     println!("Transaction sent: {}", result.hash);
-//!
-//!     // Wait for the transaction to be confirmed
-//!     println!("Waiting for confirmation...");
-//!     tx.track_tx(10).await?;
-//!     println!("Transaction confirmed!");
-//!
-//!     // Get the application log
-//!     let app_log = tx.get_application_log(&client).await?;
-//!     println!("Application log: {:?}", app_log);
-//!
+//!     println!("Submitted {:#x}", result.hash);
+//!     neo.wait_for_transfer(result.hash, Duration::from_secs(60)).await?;
 //!     Ok(())
 //! }
 //! ```
@@ -277,7 +250,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Connect to Neo N3 TestNet
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // Get the NEO token contract
@@ -315,7 +288,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Connect to Neo N3 TestNet
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // Create an account from WIF (Wallet Import Format)
@@ -357,7 +330,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Connect to Neo N3 TestNet
-//!     let provider = HttpProvider::new("https://testnet1.neo.org:443")?;
+//!     let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 //!     let client = RpcClient::new(provider);
 //!     
 //!     // NNS contract on TestNet (use MainNet hash for production)
@@ -490,7 +463,7 @@ pub mod neo_x;
 // Monitoring infrastructure
 pub mod monitoring;
 
-// High-level SDK API (new in v1.0.x)
+// High-level SDK API
 pub mod sdk;
 
 // Re-exports for convenience
@@ -613,6 +586,36 @@ pub use futures;
 
 #[cfg(feature = "ledger")]
 pub use coins_ledger;
+
+// The quick start contains a WebSocket example. Compile the complete set
+// together when that feature is enabled, including from a packaged checkout.
+#[cfg(all(doctest, feature = "ws"))]
+#[doc = include_str!("../README.md")]
+mod readme_examples {}
+
+#[cfg(all(doctest, feature = "ws"))]
+#[doc = include_str!("../docs/guides/websocket.md")]
+mod websocket_guide {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/src/tutorials/transactions.md")]
+mod transaction_tutorial {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/contracts/README.md")]
+mod smart_contract_guide {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/contracts/system-contracts.md")]
+mod system_contracts_guide {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/contracts/token-standards.md")]
+mod token_standards_guide {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../docs/src/tutorials/nep17-tokens.md")]
+mod nep17_tutorial {}
 
 #[cfg(test)]
 mod tests {

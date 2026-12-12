@@ -1,6 +1,6 @@
 [package]
 name = "neo3"
-version = "6.0.0"
+version = "7.0.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["R3E Network <jimmy@r3e.network> (c) 2020-2026"]
@@ -17,7 +17,17 @@ include = [
     "/Cargo.lock",
     "/build.rs",
     "/README.md",
+    "/KNOWN_ISSUES.md",
     "/CHANGELOG.md",
+    "/docs/contracts/README.md",
+    "/docs/contracts/system-contracts.md",
+    "/docs/contracts/token-standards.md",
+    "/docs/guides/websocket.md",
+    "/docs/src/tutorials/nns.md",
+    "/docs/src/tutorials/nep17-tokens.md",
+    "/docs/src/tutorials/transactions.md",
+    "/docs/neo-x/bridge.md",
+    "/docs/neo-x/README.md",
     "/LICENSE",
     "/LICENSE-APACHE",
     "/LICENSE-MIT",
@@ -26,6 +36,24 @@ include = [
     "/benches/**",
     "/examples/*.rs",
     "/src/**",
+    # Test fixtures also used by the mock client's default responses.
+    "/test_resources/responses/contract/nns_*.json",
+    "/test_resources/responses/getnep17balances_ofDefaultAccount.json",
+    "/test_resources/responses/calculatenetworkfee.json",
+    "/test_resources/responses/getblockcount_1000.json",
+    "/test_resources/responses/getcommittee.json",
+    "/test_resources/responses/invokefunction_balanceOf_1000000.json",
+    "/test_resources/responses/invokefunction_transfer_neo.json",
+    "/test_resources/responses/invokescript_exception.json",
+    "/test_resources/responses/invokescript_fault.json",
+    "/test_resources/responses/invokescript_invalidscript.json",
+    "/test_resources/responses/invokescript_necessary_mock.json",
+    "/test_resources/responses/invokescript_symbol_neo.json",
+    "/test_resources/responses/invokescript_transfer_with_fixed_sysfee.json",
+    "/test_resources/responses/sendrawtransaction.json",
+    "/test_resources/wallet/account.json",
+    "/test_resources/wallet/multiSigAccount.json",
+    "/test_resources/wallet/wallet.json",
     "/tests/**",
 ]
 
@@ -182,10 +210,8 @@ bip39 = { version = "2.2.2", features = ["rand", "zeroize"] }
 
 # Canonical Neo N3 foundation crates, owned by the node (neo-rs) and consumed
 # through the `neo_core` facade (plus type-level bridges in `neo_types`/
-# `neo_builder`/`neo_protocol`). They are git-tag dependencies until the family
-# is published to crates.io; the keys already use the published `neo3-*` names,
-# so switching later is a one-line change per crate (see docs/CRATE_PUBLICATION.md
-# in the neo-rs repository).
+# `neo_builder`/`neo_protocol`). The `neo3-*` dependency aliases keep the SDK's
+# imports consistent while Cargo resolves the published `neo-*` packages.
 neo3-primitives = { version = "0.23.0", package = "neo-primitives" }
 neo3-codec = { version = "0.23.0", package = "neo-codec" }
 neo3-json = { version = "0.23.0", package = "neo-json" }
@@ -204,6 +230,8 @@ neo3-rpc-client = { version = "0.23.0", package = "neo-rpc-client" }
 # and signer-local, `reqwest` enables the HTTP transport.
 alloy = { version = "2.1", features = ["essentials", "reqwest"] }
 
+tempfile = "3.27"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.50", features = ["full"] }
 
@@ -212,20 +240,10 @@ tokio = { version = "1.50", features = ["full"] }
 tokio = { version = "1.45", default-features = false, features = ["sync", "macros", "io-util", "rt", "time"] }
 
 [dev-dependencies]
-mockall = "0.14.0"
-tracing = "0.1"
 tracing-subscriber = "0.3.23"
 criterion = { version = "0.5", features = ["html_reports"] }
-tempfile = "3.27"
 serial_test = "3.5.0"
 proptest = "1.11"
-env_logger = "0.11"
-# NOTE: `cargo-nextest` is a binary test-runner tool, not a library. It was
-# previously incorrectly declared as a dev-dependency (L224) and removed.
-# Install it instead with `cargo install cargo-nextest` (or `cargo binstall cargo-nextest`) and run
-# tests via `cargo nextest run`.
-insta = "1.32"
-proptest-derive = "0.4"
 # Differential hash oracle for tests/fuzz/cryptographic_fuzz.rs: the production
 # hash trait delegates to the canonical neo-crypto crate, so the fuzz test keeps
 # checking it against the ripemd crate directly.
@@ -305,24 +323,3 @@ opt-level = 1
 
 [profile.test.package."*"]
 opt-level = 3
-
-# Development bridge: consume the local neo-rs workspace instead of the git
-# tag. Required while convergence waves need node-side changes that are not
-# published as a tag yet (e.g. Hash impls on the contract-manifest family).
-# Remove this section (or re-point at a fresh tag) before publishing.
-[patch."https://github.com/r3e-network/neo-rs"]
-neo-primitives = { path = "../neo-rs/neo-primitives" }
-neo-codec = { path = "../neo-rs/neo-codec" }
-neo-json = { path = "../neo-rs/neo-json" }
-neo-cryptography = { path = "../neo-rs/neo-cryptography" }
-neo-vm = { path = "../neo-rs/neo-vm" }
-neo-protocol = { path = "../neo-rs/neo-protocol" }
-neo-smart-contract = { path = "../neo-rs/neo-smart-contract" }
-# neo-rpc-client and the node crates it binds (ledger, storage, wallets,
-# native contracts, actors).
-neo-rpc-client = { path = "../neo-rs/neo-rpc-client" }
-neo-actors = { path = "../neo-rs/neo-actors" }
-neo-ledger = { path = "../neo-rs/neo-ledger" }
-neo-storage = { path = "../neo-rs/neo-storage" }
-neo-native-contracts = { path = "../neo-rs/neo-native-contracts" }
-neo-wallets = { path = "../neo-rs/neo-wallets" }

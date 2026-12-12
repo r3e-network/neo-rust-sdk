@@ -14,9 +14,9 @@
 //!
 //! | Operation                              | Class | Note                       |
 //! |----------------------------------------|-------|----------------------------|
-//! | `wallet_creation`                      | micro | allocation only            |
-//! | `account_addition`                     | micro | keygen dominated           |
-//! | `encrypt_1_account`                    | macro | scrypt KDF dominated       |
+//! | `wallet_creation`                      | micro | includes first keypair            |
+//! | `account_addition`                     | micro | one keypair + insertion           |
+//! | `encrypt_sequential/1`                    | macro | scrypt KDF dominated       |
 //! | `encrypt_parallel_10_accounts`         | macro | rayon-parallel scrypt      |
 //! | `password_verify_correct`              | macro | single scrypt decrypt      |
 //! | `backup_5_accounts` / `recover_*`      | macro | serialization + IO         |
@@ -31,7 +31,9 @@ use std::time::Duration;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use neo3::{
 	neo_protocol::{Account, AccountTrait},
+	neo_types::ScriptHash,
 	neo_wallets::{Wallet, WalletBackup, WalletTrait},
+	sdk::hd_wallet::{DerivationPath, HDWallet},
 };
 use tempfile::TempDir;
 
@@ -63,10 +65,11 @@ fn kdf_group<'a>(
 }
 
 fn seeded_wallet(count: usize) -> Wallet {
-	let mut wallet = Wallet::new();
+	let mut wallet = Wallet::default();
 	for _ in 0..count {
 		wallet.add_account(Account::create().unwrap());
 	}
+	assert_eq!(wallet.accounts.len(), count);
 	wallet
 }
 
@@ -77,17 +80,38 @@ fn seeded_wallet(count: usize) -> Wallet {
 fn bench_wallet_lifecycle(c: &mut Criterion) {
 	let mut group = fast_group(c, "wallet/lifecycle");
 
-	group.bench_function("wallet_creation", |b| b.iter(|| std::hint::black_box(Wallet::new())));
+	group.bench_function("wallet_creation", |b| {
+		b.iter(|| std::hint::black_box(Wallet::try_new().unwrap()))
+	});
 
 	group.bench_function("account_addition", |b| {
 		b.iter(|| {
-			let mut wallet = Wallet::new();
+			let mut wallet = Wallet::default();
 			let account = Account::create().unwrap();
 			wallet.add_account(account);
-			std::hint::black_box(())
+			std::hint::black_box(wallet)
 		});
 	});
 
+	group.finish();
+}
+
+/// Time only construction, with deterministic watch-only inputs prepared outside the timer.
+fn bench_from_accounts(c: &mut Criterion) {
+	let mut group = fast_group(c, "wallet/from_accounts");
+	for count in [500u64, 2000, 4000] {
+		let accounts: Vec<_> = (1..=count)
+			.map(|i| Account::from_script_hash(&ScriptHash::from_low_u64_be(i)).unwrap())
+			.collect();
+		group.throughput(criterion::Throughput::Elements(count));
+		group.bench_function(BenchmarkId::from_parameter(count), |b| {
+			b.iter_batched(
+				|| accounts.clone(),
+				|batch| Wallet::from_accounts(batch).unwrap(),
+				criterion::BatchSize::PerIteration,
+			)
+		});
+	}
 	group.finish();
 }
 
@@ -141,7 +165,7 @@ fn bench_password_verification(c: &mut Criterion) {
 		b.iter(|| std::hint::black_box(wallet.verify_password("correct_password")))
 	});
 
-	// Incorrect password still runs scrypt before failing (constant-time-ish).
+	// The single encrypted account also exercises the rejection path.
 	group.bench_function("password_verify_incorrect", |b| {
 		b.iter(|| std::hint::black_box(wallet.verify_password("wrong_password")))
 	});
@@ -189,9 +213,52 @@ fn bench_backup_recovery(c: &mut Criterion) {
 	group.finish();
 }
 
+// Compare the same 32 addresses from a fresh cache. Wallet construction
+// and mnemonic processing happen outside the timed portion of each sample.
+fn bench_hd_derivation(c: &mut Criterion) {
+	use criterion::BatchSize;
+	const COUNT: u32 = 32;
+	let fresh = || {
+		HDWallet::from_phrase(
+			"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+			None,
+			bip39::Language::English,
+		)
+		.unwrap()
+	};
+	let mut group = c.benchmark_group("wallet/hd");
+	group
+		.warm_up_time(Duration::from_secs(1))
+		.measurement_time(Duration::from_secs(4))
+		.sample_size(20);
+	group.bench_function("individual_32", |b| {
+		b.iter_batched_ref(
+			fresh,
+			|wallet| {
+				(0..COUNT)
+					.map(|index| {
+						wallet.derive_path(DerivationPath::new_neo(0, index).unwrap()).unwrap()
+					})
+					.collect::<Vec<_>>()
+			},
+			BatchSize::PerIteration,
+		)
+	});
+	group.bench_function("batch_32", |b| {
+		b.iter_batched_ref(
+			fresh,
+			|wallet| wallet.derive_addresses(0, 0, COUNT).unwrap(),
+			BatchSize::PerIteration,
+		)
+	});
+	group.finish();
+}
+
 criterion_group!(
 	wallet_benches,
+	bench_hd_derivation,
 	bench_wallet_lifecycle,
+	bench_from_accounts,
 	bench_encryption,
 	bench_password_verification,
 	bench_backup_recovery,

@@ -1,6 +1,6 @@
 /// This example demonstrates message signing in Neo N3.
 use neo3::{
-	neo_crypto::{HashableForVec, KeyPair},
+	neo_crypto::{HashableForVec, KeyPair, KeyPairExt, Secp256r1PublicKeyExt},
 	neo_protocol::{Account, AccountTrait},
 	neo_wallets::{Wallet, WalletTrait},
 };
@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Create a random key pair for demonstration
 	println!("\nStep 1: Creating a key pair");
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate()?;
 	let account = Account::from_key_pair(key_pair.clone(), None, None)?;
 	let address = account.get_address();
 	println!("Generated address: {address}");
@@ -40,11 +40,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\nStep 4: Signing the message");
 
 	// Hash the message (Neo uses SHA256 for message signing)
-	let message_hash = message.hash256();
+	let message_hash = message.sha256();
 	println!("Message hash: {}", hex::encode(&message_hash));
 
-	// Sign with the private key
-	let signature = key_pair.private_key_ref()?.sign_prehash(&message_hash)?;
+	// Sign with the key pair
+	let signature = neo3::neo_crypto::KeyPairExt::sign(&key_pair, message)?;
 	let signature_bytes = signature.to_bytes();
 	println!("Signature created successfully");
 	println!("Signature (hex): {}", hex::encode(signature_bytes));
@@ -53,14 +53,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\nStep 5: Verifying the signature");
 
 	// Verify the signature using the public key
-	let is_valid = key_pair.public_key_ref().verify(&message_hash, &signature).is_ok();
+	let is_valid = key_pair.public_key_ref().verify(message, &signature).is_ok();
 	println!("Signature verification: {}", if is_valid { "✅ VALID" } else { "❌ INVALID" });
 
 	// Demonstrate verification with a tampered message
 	println!("\nStep 6: Testing with tampered message");
 	let tampered_message = b"Hello, Neo N3! (tampered)";
-	let tampered_hash = tampered_message.hash256();
-	let is_tampered_valid = key_pair.public_key_ref().verify(&tampered_hash, &signature).is_ok();
+	let is_tampered_valid = key_pair.public_key_ref().verify(tampered_message, &signature).is_ok();
 	println!(
 		"Tampered message verification: {}",
 		if is_tampered_valid { "✅ VALID" } else { "❌ INVALID" }
@@ -82,8 +81,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	);
 	println!("Structured message:\n{structured_message}");
 
-	let structured_hash = structured_message.as_bytes().hash256();
-	let structured_signature = key_pair.private_key_ref()?.sign_prehash(&structured_hash)?;
+	let structured_signature =
+		neo3::neo_crypto::KeyPairExt::sign(&key_pair, structured_message.as_bytes())?;
 	println!("\nStructured message signature: {}", hex::encode(structured_signature.to_bytes()));
 
 	println!("\n🔒 Security Best Practices:");

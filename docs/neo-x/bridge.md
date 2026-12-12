@@ -1,198 +1,70 @@
-# Neo X Bridge
+# Native GAS bridge
 
-## Overview
+`EcosystemClient` submits GAS transfers through the version 3 bridge. The active wallet determines the direction. Verify the source network and the recipient on the receiving chain before signing.
 
-The Neo X Bridge enables cross-chain transfers of assets between Neo N3 and Neo X. This bridging functionality allows users to leverage both ecosystems while maintaining access to their assets.
+| Source | Destination | Amount precision | Source result |
+| --- | --- | --- | --- |
+| Neo N3 | Nonzero 20-byte EVM address in hex | 8 decimal places | Broadcast accepted |
+| Neo X | Nonzero N3 address in Base58Check | 18 decimal places, with at most 8 after deducting the bridge fee | Successful EVM receipt |
 
-## How the Bridge Works
+## Set a spending limit
 
-The Neo X Bridge operates through a set of smart contracts deployed on both Neo N3 and Neo X. These contracts work together to:
+`bridge_with_max_fee` takes decimal GAS strings. The first amount is the total bridge budget, including the bridge fee. The second is the largest bridge fee you accept within that budget. The source wallet also pays network fees.
 
-1. Lock assets on the source chain
-2. Mint equivalent tokens on the destination chain
-3. Track and verify cross-chain transfers
-4. Process withdrawal requests
-
-## Supported Tokens
-
-The bridge supports the following token types:
-
-| Token | Neo N3 Format | Neo X Format |
-|-------|--------------|--------------|
-| GAS   | Native GAS   | ERC-20       |
-| NEO   | Native NEO   | ERC-20       |
-| NEP-17 Tokens | NEP-17 | ERC-20 |
-
-## Bridge Operations
-
-### Bridging from Neo N3 to Neo X
-
-When bridging assets from Neo N3 to Neo X:
+For example, a budget of 5 GAS and a quoted bridge fee of 0.1 GAS leave 4.9 GAS for the recipient. These numbers illustrate the calculation. The client queries the contract before submitting. If the fee exceeds your limit or the remaining amount is zero, it stops before signing.
 
 ```rust,no_run
-use neo3::prelude::*;
-use neo3::neo_x::bridge::*;
+use neo3::sdk::unified::EcosystemClient;
+use neo3::neo_types::TxHash;
 
-async fn bridge_to_neox() -> Result<(), Box<dyn std::error::Error>> {
-    // Create providers for both chains
-    let neo_provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    let neox_provider = NeoXProvider::new_http("https://rpc.neoX.io");
-    
-    // Load account
-    let account = Account::from_wif("your-private-key-wif")?;
-    
-    // Create bridge contract instance
-    let bridge = NeoXBridgeContract::new(neo_provider.clone(), neox_provider.clone());
-    
-    // Bridge GAS to Neo X
-    let amount = 1_00000000; // 1 GAS (8 decimals)
-    let destination_address = "0x1234567890123456789012345678901234567890"; // Ethereum-format address
-    
-    let txid = bridge.bridge_to_neox(
-        &account,
-        BridgeToken::Gas,
-        amount,
-        destination_address,
-    ).await?;
-    
-    println!("Bridge transaction initiated: {}", txid);
-    
-    Ok(())
+async fn submit(
+    client: &EcosystemClient<'_>,
+    destination: &str,
+    total_gas: &str,
+    maximum_bridge_fee: &str,
+) -> Result<TxHash, Box<dyn std::error::Error>> {
+    let hash = client.bridge_with_max_fee(destination, total_gas, maximum_bridge_fee).await?;
+    println!("Source transaction {hash:#x}");
+    Ok(hash)
 }
 ```
 
-### Bridging from Neo X to Neo N3
+`bridge_to_other_chain` uses the current quote without a user-supplied fee limit and returns a descriptive string. Both paths pass the quoted fee to the contract as the maximum. If the on-chain fee changes before execution, check the actual amount and fee in the source transaction.
 
-When bridging assets from Neo X to Neo N3:
+## From Neo N3
 
-```rust,no_run
-use neo3::prelude::*;
-use neo3::neo_x::bridge::*;
+The unified client selects the [published N3 deployment](https://github.com/bane-labs/bridge-neo-contracts#mainnet) using the endpoint's network magic. An unknown network requires a custom contract binding. For low-level calls, `NeoXBridgeContract::new` selects MainNet and `for_network` selects MainNet or TestNet. Use `with_script_hash` for a custom deployment.
 
-async fn bridge_to_neo() -> Result<(), Box<dyn std::error::Error>> {
-    // Create providers for both chains
-    let neo_provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    let neox_provider = NeoXProvider::new_http("https://rpc.neoX.io");
-    
-    // Load account (with Ethereum-compatible private key)
-    let account = Account::from_ethereum_key("0xprivate-key-hex");
-    
-    // Create bridge contract instance
-    let bridge = NeoXBridgeContract::new(neo_provider.clone(), neox_provider.clone());
-    
-    // Bridge GAS back to Neo N3
-    let amount = 1_000_000_000_000_000_000u128; // 1 GAS (18 decimals on Neo X)
-    let destination_address = "Neo1AbcDefGhiJklMnoPqrsTuvWxYz12345"; // Neo N3 address
-    
-    let txid = bridge.bridge_to_neo(
-        &account,
-        BridgeToken::Gas,
-        amount,
-        destination_address,
-    ).await?;
-    
-    println!("Bridge transaction initiated: {}", txid);
-    
-    Ok(())
-}
+The low-level `deposit_native` method takes the **net amount** and a **separate fee cap** in N3 base units. You can build the [depositNative](https://github.com/bane-labs/bridge-neo-contracts/blob/3.0.0/src/main/java/network/bane/bridge/BridgeContract.java) script offline.
+
+```rust
+use neo3::{
+    neo_clients::HttpProvider,
+    neo_protocol::Account,
+    neo_types::ScriptHash,
+    neo_x::NeoXBridgeContract,
+};
+
+# async fn prepare() -> Result<(), Box<dyn std::error::Error>> {
+let bridge = NeoXBridgeContract::<HttpProvider>::new(None)?;
+let sender = Account::from(ScriptHash::repeat_byte(0x11));
+let recipient = ScriptHash::repeat_byte(0x22);
+let builder = bridge.deposit_native(recipient, 100_000_000, 1_000_000, &sender).await?;
+assert_eq!(builder.signers().len(), 1);
+assert!(builder.script().is_some());
+# Ok(())
+# }
+# tokio::runtime::Runtime::new().unwrap().block_on(prepare()).unwrap();
 ```
 
-## Checking Bridge Status
+Run `cargo run --locked -p neo_x_examples --example neo_x_bridge` for an unsigned example. Append `-- <N3_RPC_URL>` to also read the contract name and current deposit fee.
 
-You can monitor the status of your bridge transactions:
+## From Neo X
 
-```rust,no_run
-async fn check_bridge_status(txid: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let neo_provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    let neox_provider = NeoXProvider::new_http("https://rpc.neoX.io");
-    
-    let bridge = NeoXBridgeContract::new(neo_provider.clone(), neox_provider.clone());
-    
-    // Check if a transaction has been processed
-    let status = bridge.get_transaction_status(txid).await?;
-    println!("Bridge transaction status: {:?}", status);
-    
-    // For Neo N3 to Neo X transfers
-    if let Some(neo_x_hash) = bridge.get_neox_transaction_hash(txid).await? {
-        println!("Corresponding Neo X transaction: {}", neo_x_hash);
-    }
-    
-    // For Neo X to Neo N3 transfers
-    if let Some(neo_hash) = bridge.get_neo_transaction_hash(txid).await? {
-        println!("Corresponding Neo N3 transaction: {}", neo_hash);
-    }
-    
-    Ok(())
-}
-```
+Set `NEOX_BRIDGE_EVM_ADDRESS` to the verified TokenBridge proxy for the source network. Consult the [published Neo X deployments](https://github.com/bane-labs/bridge-evm-contracts#deployments-on-neo-x-mainnet-and-testnet). The SDK requires an explicit nonzero address.
 
-## Security Considerations
+The client reads `nativeBridge()`, checks the pause flag, amount bounds and decimal scaling, then encodes [withdrawNative(address,uint256)](https://github.com/bane-labs/bridge-evm-contracts/blob/3.0.0/contracts/bridge/BridgeImpl.sol). The payable value includes the bridge fee. Amounts that would require rounding on N3 are rejected.
 
-When using the Neo X Bridge:
+## Check delivery
 
-1. **Verification**: Always verify destination addresses before initiating bridge transfers
-2. **Waiting Time**: Bridge operations typically take several minutes to complete
-3. **Gas Costs**: Ensure sufficient GAS/ETH for transaction fees on both chains
-4. **Transaction Limits**: Be aware of any bridge limits for maximum transaction amounts
-5. **Contract Addresses**: Only use official bridge contracts (verify addresses on Neo documentation)
-
-## Emergency Procedures
-
-If you encounter issues with your bridge transaction:
-
-1. **Check Status**: Use the bridge status API to verify transaction status
-2. **Transaction ID**: Keep both source chain and destination chain transaction IDs
-3. **Support Channels**: Contact Neo support through official channels
-4. **Recovery**: In some cases, emergency procedures may be available for stuck transactions
-
-## Advanced Bridge Operations
-
-### Custom Token Registration
-
-For projects wanting to bridge custom tokens between Neo N3 and Neo X:
-
-```rust,no_run
-async fn register_custom_token() -> Result<(), Box<dyn std::error::Error>> {
-    let neo_provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    let neox_provider = NeoXProvider::new_http("https://rpc.neoX.io");
-    
-    let bridge = NeoXBridgeContract::new(neo_provider.clone(), neox_provider.clone());
-    
-    // Register a custom NEP-17 token for bridging
-    let admin_account = Account::from_wif("admin-private-key-wif")?;
-    let nep17_contract = "0x1234567890123456789012345678901234567890"; // NEP-17 contract hash
-    
-    let txid = bridge.register_token(
-        &admin_account,
-        nep17_contract,
-        "TOKEN", // Symbol
-        8, // Decimals
-    ).await?;
-    
-    println!("Token registration initiated: {}", txid);
-    
-    Ok(())
-}
-```
-
-### Bridge Fee Management
-
-Bridge operations may include fees:
-
-```rust,no_run
-async fn check_bridge_fees() -> Result<(), Box<dyn std::error::Error>> {
-    let neo_provider = Provider::new_http("https://mainnet1.neo.coz.io:443");
-    let neox_provider = NeoXProvider::new_http("https://rpc.neoX.io");
-    
-    let bridge = NeoXBridgeContract::new(neo_provider.clone(), neox_provider.clone());
-    
-    // Get current bridge fees
-    let fees = bridge.get_bridge_fees().await?;
-    
-    println!("Current bridge fees:");
-    println!("Neo N3 to Neo X: {}", fees.neo_to_neox);
-    println!("Neo X to Neo N3: {}", fees.neox_to_neo);
-    
-    Ok(())
-}
-```
+Record the source hash and check the destination separately. A successful source operation does not guarantee that the destination transfer has completed. A Neo X receipt timeout leaves the result unknown. Look up the hash in `NeoError::Transaction` before deciding whether to submit another transaction.

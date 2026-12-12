@@ -30,6 +30,17 @@ impl Default for InvocationScript {
 }
 
 impl InvocationScript {
+	/// Import exactly one length-prefixed witness script. Reject non-minimal
+	/// lengths, oversize scripts, truncated input and trailing bytes.
+	pub fn try_from_serialized_script(bytes: &[u8]) -> Result<Self, BuilderError> {
+		Ok(Self { script: super::witness::decode_script_payload(bytes)? })
+	}
+
+	/// Consume this wrapper and return the original script without a length prefix.
+	pub fn into_script(self) -> Vec<u8> {
+		self.script
+	}
+
 	/// Constructs an empty invocation script.
 	pub fn new() -> Self {
 		Self { script: Vec::new() }
@@ -47,31 +58,17 @@ impl InvocationScript {
 		Self { script }
 	}
 
-	pub fn from_serialized_script(script: Vec<u8>) -> Self {
-		if script.is_empty() {
-			return Self::new();
-		}
-
-		// `InvocationScript` is serialized as VarBytes (var-int length prefix + script bytes).
-		// To avoid panics and to avoid ambiguously treating a raw script as length-prefixed,
-		// only parse it as "serialized" when the length prefix matches the total input size.
+	/// Compatibility parser for both raw and length-prefixed scripts.
+	/// Use `new_with_script` for known raw input or `try_from_serialized_script`
+	/// for a complete length-prefixed input that must pass validation.
+	pub fn from_serialized_script(mut script: Vec<u8>) -> Self {
 		let mut decoder = Decoder::new(&script);
-		let declared_len = match decoder.read_var_int() {
-			Ok(len) if len >= 0 => match len.try_into() {
-				Ok(len) => len,
-				Err(_) => return Self::new_with_script(script),
-			},
-			_ => return Self::new_with_script(script),
-		};
-		let prefix_len = decoder.position();
-		if prefix_len + declared_len != script.len() {
-			return Self::new_with_script(script);
+		if let Ok(payload) = decoder.read_var_bytes_ref(usize::MAX)
+			&& decoder.available() == 0
+		{
+			script.drain(..script.len() - payload.len());
 		}
-
-		match decoder.read_bytes(declared_len) {
-			Ok(bytes) => Self::new_with_script(bytes),
-			Err(_) => Self::new_with_script(script),
-		}
+		Self::new_with_script(script)
 	}
 
 	/// Creates an invocation script from the given signature.
@@ -104,10 +101,14 @@ impl InvocationScript {
 		message: Vec<u8>,
 		key_pair: &KeyPair,
 	) -> Result<Self, BuilderError> {
+		Self::sign_message(&message, key_pair)
+	}
+
+	pub(super) fn sign_message(message: &[u8], key_pair: &KeyPair) -> Result<Self, BuilderError> {
 		let signature = key_pair
 			.private_key_ref()
 			.map_err(|e| BuilderError::IllegalState(format!("No private key: {e}")))?
-			.sign_tx(&message)?;
+			.sign_tx(message)?;
 		Ok(Self::from_signature(signature))
 	}
 
@@ -149,42 +150,41 @@ impl InvocationScript {
 	pub fn try_to_array(&self) -> Result<Vec<u8>, BuilderError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 }
 
 impl InvocationScript {
-	/// Unbundles the script into a list of signatures if this invocation script contains signatures.
-	///
-	/// # Returns
-	///
-	/// The list of signatures found in this script
-	pub fn get_signatures(&self) -> Vec<Secp256r1Signature> {
-		let mut reader = Decoder::new(&self.script);
-		// Pre-allocate with estimated capacity: signature is 64-65 bytes + 2 byte overhead
-		let estimated_count = self.script.len() / 66;
-		let mut sigs = Vec::with_capacity(estimated_count.max(1));
-		while reader.available() > 0 {
-			let opcode = reader.read_u8();
-			if opcode != OpCode::PUSHDATA1.byte() {
-				break;
-			}
-			if reader.available() == 0 {
-				break;
-			}
-			let len = reader.read_u8() as usize;
-			let bytes = match reader.read_bytes(len) {
-				Ok(bytes) => bytes,
-				Err(_) => break,
-			};
-			let signature = match Secp256r1Signature::from_bytes(&bytes) {
-				Ok(sig) => sig,
-				Err(_) => break,
-			};
-			sigs.push(signature);
-		}
-		sigs
+	/// Read consecutive 64-byte signature pushes. Reject any malformed suffix.
+	/// This checks the instruction layout only.
+	pub fn try_get_signatures(&self) -> Result<Vec<Secp256r1Signature>, BuilderError> {
+		decode_signatures(&self.script)
 	}
+
+	/// Return an empty list if the script is not entirely made of signature pushes.
+	pub fn get_signatures(&self) -> Vec<Secp256r1Signature> {
+		self.try_get_signatures().unwrap_or_default()
+	}
+}
+
+pub(super) fn decode_signatures(script: &[u8]) -> Result<Vec<Secp256r1Signature>, BuilderError> {
+	const SIZE: usize = NeoConstants::SIGNATURE_SIZE as usize;
+	let (chunks, remainder) = script.as_chunks::<{ SIZE + 2 }>();
+	if !remainder.is_empty() {
+		return Err(BuilderError::InvalidScript("Incomplete signature push".into()));
+	}
+	chunks
+		.iter()
+		.enumerate()
+		.map(|(index, chunk)| {
+			if chunk[0] != OpCode::PUSHDATA1.byte() || chunk[1] as usize != SIZE {
+				return Err(BuilderError::InvalidScript(format!(
+					"Invalid signature push at index {index}"
+				)));
+			}
+			Ok(Secp256r1Signature::from_bytes(&chunk[2..])?)
+		})
+		.collect()
 }
 
 impl NeoSerializable for InvocationScript {
@@ -194,15 +194,13 @@ impl NeoSerializable for InvocationScript {
 		var_size(self.script.len()) + self.script.len()
 	}
 
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
 		if let Err(err) = self.try_encode(writer) {
-			tracing::warn!(
-				error = ?err,
-				"Failed to serialize invocation script via safe path; falling back to legacy encoder"
-			);
-			if let Err(legacy_err) = writer.write_var_bytes(&self.script) {
-				tracing::warn!(error = %legacy_err, "Failed to encode invocation script");
-			}
+			tracing::warn!(error = %err, "Failed to encode invocation script");
 		}
 	}
 
@@ -213,15 +211,8 @@ impl NeoSerializable for InvocationScript {
 	}
 	fn to_array(&self) -> Vec<u8> {
 		self.try_to_array().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = ?err,
-				"Failed to serialize invocation script via safe path; falling back to legacy encoder"
-			);
-			let mut writer = Encoder::new();
-			if let Err(legacy_err) = writer.write_var_bytes(&self.script) {
-				tracing::warn!(error = %legacy_err, "Failed to encode invocation script");
-			}
-			writer.to_bytes()
+			tracing::warn!(error = %err, "Failed to encode invocation script");
+			Vec::new()
 		})
 	}
 }
@@ -294,7 +285,47 @@ mod tests {
 			signature.clone(),
 			signature.clone(),
 		]);
-		inv.get_signatures().iter().for_each(|sig| assert_eq!(*sig, signature));
+		assert_eq!(inv.try_get_signatures().unwrap(), vec![signature; 3]);
+	}
+
+	#[test]
+	fn strict_script_import_checks_prefix_width_limits_and_trailing_bytes() {
+		use crate::builder::VerificationScript;
+
+		for len in [0, 1, 252, 253, 256, NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize] {
+			let raw = vec![0x41; len];
+			let mut wire = InvocationScript::new_with_script(raw.clone()).try_to_array().unwrap();
+			assert_eq!(
+				InvocationScript::try_from_serialized_script(&wire).unwrap().into_script(),
+				raw
+			);
+			assert_eq!(
+				VerificationScript::try_from_serialized_script(&wire).unwrap().into_script(),
+				raw
+			);
+			wire.push(0);
+			assert!(InvocationScript::try_from_serialized_script(&wire).is_err());
+			assert!(VerificationScript::try_from_serialized_script(&wire).is_err());
+		}
+		let mut oversized = Encoder::new();
+		oversized
+			.write_var_bytes(&vec![0x41; NeoConstants::MAX_WITNESS_SCRIPT_SIZE as usize + 1])
+			.unwrap();
+		for bad in
+			[&[][..], &[1], &[0xfd, 1, 0, 0x41], &[0xfe, 255, 255, 255, 255], oversized.as_bytes()]
+		{
+			assert!(InvocationScript::try_from_serialized_script(bad).is_err());
+			assert!(VerificationScript::try_from_serialized_script(bad).is_err());
+		}
+	}
+
+	#[test]
+	fn malformed_signature_tail_never_returns_a_partial_list() {
+		let signature = Secp256r1Signature::from_bytes(&[1; 64]).unwrap();
+		let mut script = InvocationScript::from_signature(signature);
+		script.script.push(OpCode::PUSHDATA1.byte());
+		assert!(script.try_get_signatures().is_err());
+		assert!(script.get_signatures().is_empty());
 	}
 
 	#[test]

@@ -4,9 +4,7 @@ use getset::{Getters, Setters};
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-	crypto::Secp256r1PublicKey, neo_crypto::utils::ToHexString, neo_types::OpCode, prelude::Bytes,
-};
+use crate::{crypto::Secp256r1PublicKey, neo_types::OpCode, prelude::Bytes};
 
 use crate::{
 	builder::{BuilderError, InteropService, ScriptBuilder, ScriptBuilderExt},
@@ -16,7 +14,7 @@ use crate::{
 	var_size,
 };
 use num_bigint::BigInt;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::ToPrimitive;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Getters, Setters, Serialize, Deserialize)]
 pub struct VerificationScript {
@@ -31,30 +29,94 @@ impl Default for VerificationScript {
 }
 
 impl VerificationScript {
+	/// Import exactly one length-prefixed witness script. Reject non-minimal
+	/// lengths, oversize scripts, truncated input and trailing bytes.
+	pub fn try_from_serialized_script(bytes: &[u8]) -> Result<Self, BuilderError> {
+		Ok(Self { script: super::witness::decode_script_payload(bytes)? })
+	}
+
+	/// Consume this wrapper and return the original script without a length prefix.
+	pub fn into_script(self) -> Vec<u8> {
+		self.script
+	}
+
 	pub fn new() -> Self {
 		Self { script: Bytes::new() }
 	}
 
 	pub fn from(script: Bytes) -> Self {
-		Self { script: script.to_vec() }
+		Self { script }
 	}
 
+	pub(super) fn validate_key(key: &Secp256r1PublicKey) -> Result<(), BuilderError> {
+		if key.curve() != neo3_cryptography::ECCurve::Secp256r1 || key.is_infinity() {
+			return Err(BuilderError::SignerConfiguration(
+				"Expected a finite secp256r1 public key for an N3 signature".into(),
+			));
+		}
+		Ok(())
+	}
+
+	/// Build a standard signature script for a finite secp256r1 public key.
+	/// The underlying ECPoint type can also represent other curves.
+	pub fn try_from_public_key(public_key: &Secp256r1PublicKey) -> Result<Self, BuilderError> {
+		Self::validate_key(public_key)?;
+		Ok(Self::from_public_key(public_key))
+	}
+
+	/// Assemble a script without checking the curve. Use [Self::try_from_public_key]
+	/// for keys supplied by another application.
 	pub fn from_public_key(public_key: &Secp256r1PublicKey) -> Self {
 		let mut builder = ScriptBuilder::new();
 		builder
-			.push_data(public_key.get_encoded(true))
+			.emit_push(public_key.as_bytes())
 			.sys_call(InteropService::SystemCryptoCheckSig);
 		Self::from(builder.to_bytes())
 	}
 
+	/// Build a multisignature script after checking participant count, uniqueness
+	/// and threshold. On success the keys are sorted in script order.
+	pub fn try_from_multi_sig(
+		public_keys: &mut [Secp256r1PublicKey],
+		threshold: u8,
+	) -> Result<Self, BuilderError> {
+		if public_keys.len() > NeoConstants::MAX_PUBLIC_KEYS_PER_MULTI_SIG as usize
+			|| threshold == 0
+			|| threshold as usize > public_keys.len()
+		{
+			return Err(BuilderError::SignerConfiguration(format!(
+				"Invalid multi-sig threshold {threshold} for {} participants (maximum {})",
+				public_keys.len(),
+				NeoConstants::MAX_PUBLIC_KEYS_PER_MULTI_SIG
+			)));
+		}
+		Self::validate_distinct_keys(public_keys)?;
+		Ok(Self::from_multi_sig(public_keys, threshold))
+	}
+
+	pub(super) fn validate_distinct_keys(keys: &[Secp256r1PublicKey]) -> Result<(), BuilderError> {
+		let mut seen = std::collections::HashSet::with_capacity(keys.len());
+		for key in keys {
+			Self::validate_key(key)?;
+			if !seen.insert(key) {
+				return Err(BuilderError::SignerConfiguration(
+					"Duplicate multi-sig public key".into(),
+				));
+			}
+		}
+		Ok(())
+	}
+
+	/// Assemble a script without checking the participant list. Prefer
+	/// `try_from_multi_sig` when constructing a signing account.
 	pub fn from_multi_sig(public_keys: &mut [Secp256r1PublicKey], threshold: u8) -> Self {
 		// Build multi-sig script
 		let mut builder = ScriptBuilder::new();
 		builder.push_integer(BigInt::from(threshold));
-		// Canonical Neo N3 sort: by compressed encoded bytes (via Ord impl)
+		// Neo N3 compares X coordinates first, then Y.
 		public_keys.sort();
 		for key in public_keys.iter() {
-			builder.push_data(key.get_encoded(true));
+			builder.emit_push(key.as_bytes());
 		}
 		builder
 			.push_integer(BigInt::from(public_keys.len()))
@@ -62,21 +124,63 @@ impl VerificationScript {
 		Self::from(builder.to_bytes())
 	}
 
+	pub(super) fn single_sig_key(script: &[u8]) -> Option<Secp256r1PublicKey> {
+		if script.len() != 40 {
+			return None;
+		}
+		if script[0] != OpCode::PUSHDATA1.byte()
+			|| script[1] != 33
+			|| script[35] != OpCode::SYSCALL.byte()
+			|| script[36..] != InteropService::SystemCryptoCheckSig.hash_bytes()
+		{
+			return None;
+		}
+		<Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(&script[2..35]).ok()
+	}
+
+	/// Inspect the threshold and participant keys in the exact order encoded
+	/// in the script. Imported scripts need not use this SDK's sort order.
+	pub fn multi_sig_parameters(&self) -> Option<(usize, Vec<Secp256r1PublicKey>)> {
+		Self::multi_sig_keys(&self.script)
+	}
+
+	pub(super) fn multi_sig_keys(script: &[u8]) -> Option<(usize, Vec<Secp256r1PublicKey>)> {
+		if script.len() < 42 {
+			return None;
+		}
+
+		let mut reader = Decoder::new(script);
+		let threshold = reader.read_push_int().ok()?.to_usize()?;
+		let max_keys = NeoConstants::MAX_PUBLIC_KEYS_PER_MULTI_SIG as usize;
+		if !(1..=max_keys).contains(&threshold) {
+			return None;
+		}
+
+		let mut keys = Vec::new();
+		while reader.remaining_slice().first() == Some(&OpCode::PUSHDATA1.byte()) {
+			if keys.len() == max_keys || reader.read_bytes_ref(2).ok()?[1] != 33 {
+				return None;
+			}
+			let bytes = reader.read_bytes_ref(33).ok()?;
+			keys.push(<Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(bytes).ok()?);
+		}
+		if keys.len() < threshold || reader.read_push_int().ok()?.to_usize()? != keys.len() {
+			return None;
+		}
+		if reader.read_u8_safe().ok()? != OpCode::SYSCALL.byte()
+			|| reader.remaining_slice() != InteropService::SystemCryptoCheckMultiSig.hash_bytes()
+		{
+			return None;
+		}
+
+		Some((threshold, keys))
+	}
+
 	/// Checks if this verification script is from a single signature account.
 	///
 	/// Returns `true` if this script is from a single signature account, otherwise `false`.
 	pub fn is_single_sig(&self) -> bool {
-		if self.script.len() != 40 {
-			return false;
-		}
-
-		let interop_service = &self.script[self.script.len() - 4..]; // Get the last 4 bytes
-		let interop_service_hex = interop_service.to_hex_string();
-
-		self.script[0] == OpCode::PUSHDATA1.byte()
-			&& self.script[1] == 33
-			&& self.script[35] == OpCode::SYSCALL.byte()
-			&& interop_service_hex == InteropService::SystemCryptoCheckSig.hash() // Assuming `hash` returns a hex string
+		Self::single_sig_key(&self.script).is_some()
 	}
 
 	/// Checks if this verification script is from a multi-signature account.
@@ -85,82 +189,7 @@ impl VerificationScript {
 	/// Otherwise returns `false`.
 	#[doc(hidden)]
 	pub fn is_multi_sig(&self) -> bool {
-		if self.script.len() < 42 {
-			return false;
-		}
-
-		let mut reader = Decoder::new(&self.script);
-
-		let threshold = match reader.by_ref().read_push_int() {
-			Ok(n) => n,
-			Err(_) => return false,
-		};
-		let threshold_u32 = match threshold.to_u32() {
-			Some(value) => value,
-			None => return false,
-		};
-		if !(1..=NeoConstants::MAX_PUBLIC_KEYS_PER_MULTI_SIG).contains(&threshold_u32) {
-			return false;
-		}
-
-		let mut m: BigInt = BigInt::zero();
-		while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PUSHDATA1.byte() {
-			if reader.available() == 0 {
-				return false;
-			}
-			let len = reader.by_ref().read_u8();
-			if len != 33 {
-				return false;
-			}
-			let public_key_bytes = match reader.by_ref().read_bytes(33) {
-				Ok(bytes) => bytes,
-				Err(_) => return false,
-			};
-			if <Secp256r1PublicKey as Secp256r1PublicKeyExt>::from_bytes(&public_key_bytes).is_err()
-			{
-				return false;
-			}
-			m += 1;
-			reader.mark();
-		}
-
-		if !(m >= threshold && m <= BigInt::from(NeoConstants::MAX_PUBLIC_KEYS_PER_MULTI_SIG)) {
-			return false;
-		}
-
-		reader.reset();
-
-		match reader.by_ref().read_push_int() {
-			Ok(count) if count == m => {},
-			_ => return false,
-		};
-		if reader.available() == 0 || reader.by_ref().read_u8() != OpCode::SYSCALL.byte() {
-			return false;
-		}
-
-		let service_bytes = match reader.by_ref().read_bytes(4) {
-			Ok(bytes) => bytes.to_hex_string(),
-			Err(_) => return false,
-		};
-		let hash = InteropService::SystemCryptoCheckMultiSig.hash(); //.from_hex().unwrap();
-		//assert_eq!(service_bytes, hash);
-		if service_bytes != hash {
-			return false;
-		}
-
-		// match reader.by_ref().read_var_int() {
-		// 	Ok(v) =>
-		// 		if BigInt::from(v) != m {
-		// 			return false
-		// 		},
-		// 	Err(_) => return false,
-		// }
-
-		// if reader.by_ref().read_u8() != OpCode::SYSCALL as u8 {
-		// 	return false
-		// }
-
-		true
+		self.multi_sig_parameters().is_some()
 	}
 
 	// other methods
@@ -170,70 +199,18 @@ impl VerificationScript {
 		H160::from_slice(&script_hash)
 	}
 
+	/// Read signature pushes from a raw invocation payload. Standard
+	/// verification scripts contain public keys and return an empty list.
 	pub fn get_signatures(&self) -> Vec<Secp256r1Signature> {
-		let mut reader = Decoder::new(&self.script);
-		let mut signatures = vec![];
-
-		while reader.available() > 0 {
-			let opcode = reader.read_u8();
-			if opcode != OpCode::PUSHDATA1.byte() {
-				break;
-			}
-			if reader.available() == 0 {
-				break;
-			}
-			let len = reader.read_u8() as usize;
-			let bytes = match reader.read_bytes(len) {
-				Ok(bytes) => bytes,
-				Err(_) => break,
-			};
-			let signature = match Secp256r1Signature::from_bytes(&bytes) {
-				Ok(sig) => sig,
-				Err(_) => break,
-			};
-			signatures.push(signature);
-		}
-
-		signatures
+		super::invocation_script::decode_signatures(&self.script).unwrap_or_default()
 	}
 
 	pub fn get_public_keys(&self) -> Result<Vec<Secp256r1PublicKey>, BuilderError> {
-		if self.is_single_sig() {
-			let mut reader = Decoder::new(&self.script);
-			reader.by_ref().read_u8(); // skip pushdata1
-			let len = reader.by_ref().read_u8(); // skip length
-			if len != 33 {
-				return Err(BuilderError::InvalidScript(
-					"Invalid single-sig verification script".to_string(),
-				));
-			}
-
-			let point = reader.by_ref().read_bytes(33)?;
-			let key = Secp256r1PublicKeyExt::from_bytes(&point)?;
+		if let Some(key) = Self::single_sig_key(&self.script) {
 			return Ok(vec![key]);
 		}
 
-		if self.is_multi_sig() {
-			let mut reader = Decoder::new(&self.script);
-			reader.by_ref().read_push_int()?; // skip threshold
-
-			let mut keys = vec![];
-			while reader.available() > 0 && reader.by_ref().read_u8() == OpCode::PUSHDATA1.byte() {
-				if reader.available() == 0 {
-					return Err(BuilderError::InvalidScript(
-						"Invalid multi-sig verification script".to_string(),
-					));
-				}
-				let len = reader.by_ref().read_u8();
-				if len != 33 {
-					return Err(BuilderError::InvalidScript(
-						"Invalid multi-sig verification script".to_string(),
-					));
-				}
-				let point = reader.by_ref().read_bytes(33)?;
-				keys.push(Secp256r1PublicKeyExt::from_bytes(&point)?);
-			}
-
+		if let Some((_, keys)) = self.multi_sig_parameters() {
 			return Ok(keys);
 		}
 
@@ -241,16 +218,10 @@ impl VerificationScript {
 	}
 
 	pub fn get_signing_threshold(&self) -> Result<usize, BuilderError> {
-		if self.is_single_sig() {
+		if Self::single_sig_key(&self.script).is_some() {
 			Ok(1)
-		} else if self.is_multi_sig() {
-			let reader = &mut Decoder::new(&self.script);
-			reader
-				.by_ref()
-				.read_push_int()?
-				.to_usize()
-				.ok_or_else(|| BuilderError::InvalidScript("Invalid signing threshold".to_string()))
-		//Ok(reader.by_ref().read_bigint()?.to_usize().unwrap())
+		} else if let Some((threshold, _)) = self.multi_sig_parameters() {
+			Ok(threshold)
 		} else {
 			Err(BuilderError::InvalidScript("Invalid verification script".to_string()))
 		}
@@ -283,7 +254,7 @@ impl VerificationScript {
 	pub fn try_to_array(&self) -> Result<Vec<u8>, BuilderError> {
 		let mut writer = Encoder::new();
 		self.try_encode(&mut writer)?;
-		Ok(writer.to_bytes())
+		Ok(writer.into_bytes())
 	}
 }
 
@@ -294,15 +265,13 @@ impl NeoSerializable for VerificationScript {
 		var_size(self.script.len()) + self.script.len()
 	}
 
+	fn encode_checked(&self, writer: &mut Encoder) -> Result<(), Self::Error> {
+		self.try_encode(writer)
+	}
+
 	fn encode(&self, writer: &mut Encoder) {
 		if let Err(err) = self.try_encode(writer) {
-			tracing::warn!(
-				error = ?err,
-				"Failed to serialize verification script via safe path; falling back to legacy encoder"
-			);
-			if let Err(legacy_err) = writer.write_var_bytes(&self.script) {
-				tracing::warn!(error = %legacy_err, "Failed to encode verification script");
-			}
+			tracing::warn!(error = %err, "Failed to encode verification script");
 		}
 	}
 
@@ -313,15 +282,8 @@ impl NeoSerializable for VerificationScript {
 	}
 	fn to_array(&self) -> Vec<u8> {
 		self.try_to_array().unwrap_or_else(|err| {
-			tracing::warn!(
-				error = ?err,
-				"Failed to serialize verification script via safe path; falling back to legacy encoder"
-			);
-			let mut writer = Encoder::new();
-			if let Err(legacy_err) = writer.write_var_bytes(&self.script) {
-				tracing::warn!(error = %legacy_err, "Failed to encode verification script");
-			}
-			writer.to_bytes()
+			tracing::warn!(error = %err, "Failed to encode verification script");
+			Vec::new()
 		})
 	}
 }
@@ -331,7 +293,7 @@ mod tests {
 	use hex_literal::hex;
 
 	use super::*;
-	use crate::neo_crypto::utils::FromHexString;
+	use crate::neo_crypto::utils::{FromHexString, ToHexString};
 
 	#[test]
 	fn test_from_public_key() {
@@ -404,8 +366,7 @@ mod tests {
 
 		let serialized = script.to_array();
 
-		// Manually deserialize
-		let deserialized = VerificationScript::from(serialized[1..].to_vec());
+		let deserialized = VerificationScript::try_from_serialized_script(&serialized).unwrap();
 
 		// Check deserialized script matches
 		assert_eq!(deserialized.script(), &expected.from_hex_string().unwrap());

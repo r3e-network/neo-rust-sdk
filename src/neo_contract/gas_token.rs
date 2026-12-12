@@ -4,12 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{
-		ContractError,
-		traits::{FungibleTokenTrait, SmartContractTrait, TokenTrait},
-	},
+	neo_contract::traits::{FungibleTokenTrait, SmartContractTrait, TokenTrait},
 	neo_types::{
-		NNSName, ScriptHash,
+		ScriptHash,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
 	},
 };
@@ -70,12 +67,6 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for GasToken<'a, P> {
 	fn set_symbol(&mut self, symbol: String) {
 		self.symbol = Option::from(symbol);
 	}
-
-	async fn resolve_nns_text_record(&self, _name: &NNSName) -> Result<H160, ContractError> {
-		Err(ContractError::UnsupportedOperation(
-			"GAS token does not support NNS text record resolution".to_string(),
-		))
-	}
 }
 
 #[async_trait]
@@ -87,7 +78,12 @@ impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for GasToken<'a, P> {
 	}
 
 	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
+		if self.script_hash != script_hash {
+			self.script_hash = script_hash;
+			self.total_supply = None;
+			self.decimals = None;
+			self.symbol = None;
+		}
 	}
 
 	fn provider(&self) -> Option<&RpcClient<P>> {

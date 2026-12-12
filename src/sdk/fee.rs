@@ -1,31 +1,12 @@
 //! Dynamic, priority-aware fee estimation for the high-level [`Neo`](super::Neo) send flow.
 //!
-//! Historically the SDK relied entirely on [`TransactionBuilder`]'s built-in
-//! fee estimation: the builder calls `invokescript` for the system fee and
-//! `calculatenetworkfee` for the network fee right before signing. That path is
-//! correct but offers no lever for callers who want to bias a transaction for
-//! faster mempool inclusion or add an execution-safety margin.
+//! The transaction builder uses one invocation to estimate execution and apply
+//! a [FeePriority] margin. A [FeePolicy::Fixed] policy supplies extra fees in
+//! GAS base units. Both policies still require a network fee quote.
 //!
-//! This module wires the dedicated [`GasEstimator`] into the SDK send flow and
-//! layers a small, backward-compatible policy on top of it:
-//!
-//! - [`FeePriority`] — a `Low`/`Medium`/`High` selector that turns a base
-//!   estimated fee into a margin multiplier.
-//! - [`FeePolicy`] — chooses between *dynamic* estimation (default) and a
-//!   *fixed* caller-supplied override.
-//! - [`resolve_fee_adjustment`] — the glue that produces the additional
-//!   system/network fees handed to the builder just before signing.
-//!
-//! ## Backward compatibility & graceful degradation
-//!
-//! The default policy is [`FeePolicy::Dynamic`] with [`FeePriority::Medium`].
-//! Dynamic estimation requires a live provider that answers `invokescript`; when
-//! that call is unavailable or fails, [`resolve_fee_adjustment`] degrades
-//! gracefully to a zero adjustment so the builder falls back to its existing
-//! estimation behaviour. This keeps every existing caller and every
-//! `MockProvider`-based test working unchanged.
-//!
-//! [`TransactionBuilder`]: crate::neo_builder::TransactionBuilder
+//! [resolve_fee_adjustment] is available for callers who need a separate
+//! estimate before building. It returns zero additional fees if the dynamic
+//! estimate is unavailable. The SDK send path uses the builder directly.
 
 use crate::neo_builder::{GasEstimator, Signer};
 use crate::neo_clients::{APITrait, ProviderError};
@@ -35,12 +16,11 @@ const MEDIUM_MARGIN_PERCENT: u8 = 10;
 /// Aggressive safety margin applied by [`FeePriority::High`] (25%).
 const HIGH_MARGIN_PERCENT: u8 = 25;
 
-/// Mempool/priority selector that applies a margin multiplier over a base fee.
+/// Execution fee safety margin applied by the dynamic fee policy.
 ///
-/// Neo orders mempool candidates by the fee a transaction is willing to pay, so
-/// biasing the fee upward increases the odds of prompt inclusion and guards
-/// against small under-estimates that would otherwise cause an out-of-gas
-/// `FAULT`. The margin is always rounded *up* so an estimate never under-charges.
+/// The SDK rounds the margin up to the nearest GAS base unit and adds it
+/// to the system fee. This setting leaves the network fee unchanged.
+///
 ///
 /// # Examples
 ///
@@ -61,8 +41,15 @@ pub enum FeePriority {
 	/// A moderate 10% margin — the SDK default.
 	#[default]
 	Medium,
-	/// An aggressive 25% margin for time-sensitive transactions.
+	/// A 25% margin for larger variations in execution cost.
 	High,
+}
+
+/// Round up in GAS base units. Widen before multiplying so an intermediate
+/// product cannot silently reduce a margin that fits the output type.
+pub(crate) fn fee_margin(base: u64, percent: u8) -> u64 {
+	let margin = (u128::from(base) * u128::from(percent)).div_ceil(100);
+	u64::try_from(margin).unwrap_or(u64::MAX)
 }
 
 impl FeePriority {
@@ -82,11 +69,7 @@ impl FeePriority {
 	/// fee never falls below the intended percentage of the base estimate.
 	#[must_use]
 	pub fn margin(self, base_fee: u64) -> u64 {
-		let percent = u64::from(self.margin_percent());
-		if percent == 0 {
-			return 0;
-		}
-		base_fee.saturating_mul(percent).div_ceil(100)
+		fee_margin(base_fee, self.margin_percent())
 	}
 
 	/// The base fee with the priority margin applied.
@@ -107,24 +90,18 @@ impl FeePriority {
 /// let dynamic = FeePolicy::dynamic(FeePriority::High);
 /// assert!(dynamic.is_dynamic());
 ///
-/// // A fixed override that skips estimation entirely (offline / backward compatible).
+/// // A fixed addition to each base fee returned by the node.
 /// let fixed = FeePolicy::fixed(1_000, 500);
 /// assert!(fixed.is_fixed());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeePolicy {
-	/// Estimate the fee dynamically via [`GasEstimator`] and apply a
-	/// [`FeePriority`] margin. This is the SDK default.
+	/// Apply a [FeePriority] margin to the estimated base system fee.
 	Dynamic {
 		/// The priority/margin selector applied over the base estimate.
 		priority: FeePriority,
 	},
-	/// Skip estimation and apply caller-supplied additional fees verbatim.
-	///
-	/// The values are *additional* fees layered on top of whatever the
-	/// underlying [`TransactionBuilder`](crate::neo_builder::TransactionBuilder)
-	/// computes, matching the builder's `set_additional_*_fee` semantics. Use
-	/// this for deterministic offline behaviour or to preserve legacy fees.
+	/// Add fixed amounts to the builder's estimated system and network fees.
 	Fixed {
 		/// Additional system fee (execution safety margin) in GAS base units.
 		additional_system_fee: u64,
@@ -201,11 +178,8 @@ impl FeeAdjustment {
 ///
 /// # Graceful degradation
 ///
-/// Dynamic estimation needs a live provider. If the estimation call fails, a
-/// non-positive value is returned, or the result overflows `u64`, this function
-/// returns [`FeeAdjustment::zero`] instead of propagating the error, so the
-/// caller silently falls back to the builder's existing estimation behaviour.
-/// This guarantees the send flow never becomes *more* fragile than before.
+/// Returns [FeeAdjustment::zero] when a separate estimate is unavailable or
+/// non-positive. A fixed policy always returns the configured amounts.
 pub async fn resolve_fee_adjustment<T>(
 	client: &T,
 	script: &[u8],
@@ -222,9 +196,9 @@ where
 			additional_network_fee: *additional_network_fee,
 		},
 		FeePolicy::Dynamic { priority } => {
-			// An empty script cannot be estimated; fall back to zero and let the
-			// builder surface the real (EmptyScript) error during signing.
-			if script.is_empty() {
+			// Empty scripts cannot be estimated; Low priority (0% margin) adds zero
+			// fee on top of what the builder estimates natively.
+			if script.is_empty() || priority.margin_percent() == 0 {
 				return FeeAdjustment::zero();
 			}
 
@@ -294,6 +268,12 @@ mod tests {
 	}
 
 	#[test]
+	fn large_fee_margins_preserve_the_full_percentage() {
+		assert_eq!(FeePriority::High.margin(u64::MAX), u64::MAX.div_ceil(4));
+		assert_eq!(FeePriority::Medium.margin(u64::MAX), u64::MAX.div_ceil(10));
+	}
+
+	#[test]
 	fn fee_priority_margin_rounds_up_and_handles_edge_cases() {
 		// 30 * 10% = 3 exactly.
 		assert_eq!(FeePriority::Medium.margin(30), 3);
@@ -301,7 +281,7 @@ mod tests {
 		assert_eq!(FeePriority::Medium.margin(25), 3);
 		// Zero base fee yields zero margin for every priority.
 		assert_eq!(FeePriority::High.margin(0), 0);
-		// Saturating multiply must not panic on huge inputs.
+		// The final sum saturates if the adjusted fee cannot fit.
 		assert_eq!(FeePriority::High.apply(u64::MAX), u64::MAX);
 	}
 
@@ -471,9 +451,6 @@ mod tests {
 
 	#[tokio::test]
 	async fn dynamic_fee_is_applied_to_the_transaction_send_flow() {
-		// Mirror the SDK send flow: estimate via resolve_fee_adjustment, feed the
-		// result into the TransactionBuilder, and confirm the signed transaction's
-		// system fee carries the priority margin on top of the base estimate.
 		let client = mock_client_with_gas("30").await;
 		let account = Account::create().unwrap();
 		let signer: Signer = AccountSigner::none(&account).unwrap().into();
@@ -493,29 +470,24 @@ mod tests {
 		let base_sys_fee = base_tx.sys_fee;
 		assert_eq!(base_sys_fee, 30);
 
-		// Now apply a Medium dynamic policy through the same wiring the SDK uses.
-		let adjustment = resolve_fee_adjustment(
-			client.as_ref(),
-			&script,
-			&signers,
-			&FeePolicy::dynamic(FeePriority::Medium),
-		)
-		.await;
-		assert_eq!(adjustment.additional_system_fee, 3);
-
+		let provider: &crate::neo_clients::MockProvider = client.as_ref().as_ref();
+		provider.take_requests();
 		let tx = TransactionBuilder::with_client(client.as_ref())
 			.extend_script(script)
 			.set_signers(signers)
 			.unwrap()
 			.valid_until_block(2_000)
 			.unwrap()
-			.set_additional_system_fee(adjustment.additional_system_fee)
-			.set_additional_network_fee(adjustment.additional_network_fee)
+			.with_fee_policy(FeePolicy::dynamic(FeePriority::Medium))
 			.get_unsigned_tx()
 			.await
 			.unwrap();
 
 		// The dynamic priority fee is layered onto the base estimate.
 		assert_eq!(tx.sys_fee, base_sys_fee + 3);
+		assert!(tx.witnesses.is_empty());
+		let requests = provider.take_requests();
+		let methods: Vec<_> = requests.iter().map(|(name, _)| name.as_str()).collect();
+		assert_eq!(methods, ["invokescript", "calculatenetworkfee"]);
 	}
 }

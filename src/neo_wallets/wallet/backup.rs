@@ -1,10 +1,5 @@
 use crate::neo_wallets::{Wallet, WalletError};
-use std::{io::Write, path::PathBuf};
-
-#[cfg(not(unix))]
-use std::fs::File;
-#[cfg(unix)]
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+use std::path::PathBuf;
 
 /// Provides functionality for backing up and recovering Neo wallets.
 pub struct WalletBackup;
@@ -30,34 +25,13 @@ impl WalletBackup {
 	/// use std::path::PathBuf;
 	/// use neo3::prelude::*;
 	///
-	/// let wallet = wallets::Wallet::new();
+	/// let mut wallet = wallets::Wallet::try_new().unwrap();
+	/// wallet.encrypt_accounts(&std::env::var("NEO_WALLET_PASSWORD").unwrap()).unwrap();
 	/// let backup_path = PathBuf::from("wallet_backup.json");
 	/// wallets::WalletBackup::backup(&wallet, backup_path).unwrap();
 	/// ```
 	pub fn backup(wallet: &Wallet, path: PathBuf) -> Result<(), WalletError> {
-		// Convert wallet to NEP6
-		let nep6 = wallet.to_nep6()?;
-
-		// Encode as JSON
-		let json = serde_json::to_string_pretty(&nep6)
-			.map_err(|e| WalletError::AccountState(format!("Serialization error: {e}")))?;
-
-		// Write to file at path. Backups hold the same encrypted key material
-		// as the wallet itself, so they are created owner-only (0600) on Unix.
-		#[cfg(unix)]
-		let mut file = OpenOptions::new()
-			.write(true)
-			.create(true)
-			.truncate(true)
-			.mode(0o600)
-			.open(&path)
-			.map_err(WalletError::IoError)?;
-		#[cfg(not(unix))]
-		let mut file = File::create(&path).map_err(WalletError::IoError)?;
-
-		file.write_all(json.as_bytes()).map_err(WalletError::IoError)?;
-
-		Ok(())
+		wallet.write_nep6(&path, true)
 	}
 
 	/// Recovers a wallet from a backup file.
@@ -82,22 +56,12 @@ impl WalletBackup {
 	/// let recovered_wallet = wallets::WalletBackup::recover(backup_path).unwrap();
 	/// ```
 	pub fn recover(path: PathBuf) -> Result<Wallet, WalletError> {
-		// Read file content
-		let file_content = std::fs::read_to_string(path).map_err(WalletError::IoError)?;
-
-		// Parse JSON to Nep6Wallet
-		let nep6_wallet = serde_json::from_str(&file_content)
-			.map_err(|e| WalletError::AccountState(format!("Deserialization error: {e}")))?;
-
-		// Convert Nep6Wallet to Wallet
-		Wallet::from_nep6(nep6_wallet)
+		Wallet::load_from_file(&path)
 	}
 }
 
 #[cfg(test)]
 mod tests {
-	use std::fs;
-
 	use crate::{
 		neo_protocol::{Account, AccountTrait},
 		neo_wallets::{Wallet, WalletBackup, WalletTrait},
@@ -106,17 +70,16 @@ mod tests {
 	#[test]
 	fn test_backup_and_recover() {
 		// Create a wallet with an account
-		let mut wallet = Wallet::new();
+		let mut wallet = Wallet::try_new().unwrap();
+		wallet.set_scrypt_params(crate::ScryptParamsDef { log_n: 10, r: 8, p: 1 });
 		let account = Account::create().expect("Should be able to create account in test");
 		wallet.add_account(account);
 
 		// Encrypt the accounts to avoid the "Account private key is available but not encrypted" error
 		wallet.encrypt_accounts("test_password").unwrap();
 
-		// Create a secure temporary backup file
-		let temp_file = tempfile::NamedTempFile::new()
-			.expect("Should be able to create temporary file in test");
-		let backup_path = temp_file.path().with_extension("json");
+		let dir = tempfile::tempdir().unwrap();
+		let backup_path = dir.path().join("backup.json");
 
 		// Backup the wallet
 		WalletBackup::backup(&wallet, backup_path.clone())
@@ -126,15 +89,13 @@ mod tests {
 		assert!(backup_path.exists());
 
 		// Recover the wallet
-		let recovered_wallet = WalletBackup::recover(backup_path.clone())
-			.expect("Should be able to recover wallet in test");
+		let recovered_wallet =
+			WalletBackup::recover(backup_path).expect("Should be able to recover wallet in test");
 
 		// Verify the recovered wallet has the same properties
 		assert_eq!(wallet.name(), recovered_wallet.name());
 		assert_eq!(wallet.version(), recovered_wallet.version());
 		assert_eq!(wallet.accounts().len(), recovered_wallet.accounts().len());
-
-		// Clean up
-		fs::remove_file(backup_path).expect("Should be able to remove backup file in test");
+		assert!(recovered_wallet.verify_password("test_password"));
 	}
 }

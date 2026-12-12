@@ -84,12 +84,27 @@ impl NeoXTransaction {
 		gas_limit: u64,
 		gas_price: u64,
 	) -> TransactionRequest {
+		let mut request = Self::build_legacy_request(to, data, value, gas_limit, gas_price.into());
+		request.gas_price = None;
+		request.max_fee_per_gas = Some(gas_price.into());
+		request
+	}
+
+	/// Construct a legacy-price request from an exact eth_gasPrice quote.
+	/// Supplying gasPrice keeps the quote distinct from an EIP-1559 fee cap.
+	pub fn build_legacy_request(
+		to: Option<H160>,
+		data: Vec<u8>,
+		value: AlloyU256,
+		gas_limit: u64,
+		gas_price: u128,
+	) -> TransactionRequest {
 		TransactionRequest {
 			to: to.map(|hash| alloy::primitives::TxKind::Call(AlloyAddress::from(hash.0))),
 			input: data.into(),
 			value: Some(value),
 			gas: Some(gas_limit),
-			max_fee_per_gas: Some(gas_price as u128),
+			gas_price: Some(gas_price),
 			..Default::default()
 		}
 	}

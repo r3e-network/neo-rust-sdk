@@ -7,7 +7,8 @@ use neo3::{
 	neo_builder::ScriptBuilder,
 	neo_clients::{APITrait, HttpProvider, RpcClient},
 	neo_crypto::KeyPair,
-	neo_types::{ContractParameter, ScriptHash, ScriptHashExtension},
+	neo_types::{ContractParameter, ScriptHash},
+	prelude::*,
 };
 use std::{collections::HashMap, str::FromStr};
 
@@ -74,13 +75,13 @@ impl LedgerDevice {
 
 		// Simulate deriving a public key for the given path
 		// In reality, this would request the key from the hardware device
-		let key_pair = KeyPair::new_random(); // Simulated - would be deterministic from device
-		let public_key = key_pair.public_key().get_encoded_point(false);
+		let key_pair = KeyPair::generate()?; // Simulated - would be deterministic from device
+		let public_key = key_pair.public_key_ref().get_encoded(false);
 
 		println!("   🔑 Derived public key for path {path}");
-		println!("       Key: {}", hex::encode(public_key));
+		println!("       Key: {}", hex::encode(&public_key));
 
-		Ok(public_key.as_bytes().to_vec())
+		Ok(public_key)
 	}
 
 	/// Simulate getting Neo address from BIP44 path
@@ -89,7 +90,7 @@ impl LedgerDevice {
 
 		// Convert public key to Neo address
 		// In reality, this would be done by the device
-		let key_pair = KeyPair::new_random(); // Simulated
+		let key_pair = KeyPair::generate()?; // Simulated
 		let script_hash = key_pair.get_script_hash();
 		let address = script_hash.to_address();
 
@@ -114,7 +115,7 @@ impl LedgerDevice {
 		std::thread::sleep(std::time::Duration::from_millis(100));
 
 		// Simulate signature generation
-		let key_pair = KeyPair::new_random(); // In reality, uses hardware-stored key
+		let key_pair = KeyPair::generate()?; // In reality, uses hardware-stored key
 		let signature =
 			key_pair.sign(transaction_data).map_err(|e| format!("Signing failed: {e}"))?;
 
@@ -122,7 +123,7 @@ impl LedgerDevice {
 
 		println!("   ✅ Transaction signed successfully");
 
-		Ok(LedgerSignature { signature: signature.to_bytes().to_vec(), public_key })
+		Ok(LedgerSignature { signature, public_key })
 	}
 }
 
@@ -181,7 +182,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// 5. Connect to Neo network
 	println!("\n5️⃣ Connecting to Neo TestNet...");
-	let provider = HttpProvider::new("https://testnet1.neo.org:443/")?;
+	let provider = HttpProvider::new(neo3::sdk::Network::TestNet.rpc_url())?;
 	let client = RpcClient::new(provider);
 
 	if let Ok(block_count) = client.get_block_count().await {

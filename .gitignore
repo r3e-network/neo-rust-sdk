@@ -14,8 +14,11 @@ node_modules/
 !/scripts/check_bench_regression.py
 !/scripts/criterion_results.py
 !/scripts/render_monthly_report.py
+!/scripts/test_neo_go_stream.py
+!/scripts/test_packaged_sdk.py
 !/scripts/tests/
 /scripts/tests/*
+!/scripts/tests/neo_go_stream_test.go
 !/scripts/tests/test_benchmark_scripts.py
 .claude/
 .claude-flow/

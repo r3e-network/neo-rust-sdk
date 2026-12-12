@@ -13,21 +13,39 @@
 //! [`Decoder::read_canonical`](Decoder::read_canonical) bridges form the compat
 //! mapping to the canonical `Serializable` trait.
 //!
-//! ## Layers
+//! ## Encoding complete values
 //!
-//! - [`Encoder`] / [`Decoder`] — low-level cursors over `&mut Vec<u8>` and
-//!   `&[u8]` for primitives (varint, fixed-size integers, byte arrays, …).
-//! - [`NeoSerializable`] — derived trait for types that round-trip through
-//!   the wire format.
-//! - [`CodecError`] — failures during decoding (truncated input, invalid
-//!   discriminants, length-prefix overflow).
+//! Use [`NeoSerializable::encode_checked`] for a fallible encoding. The
+//! checked [`Encoder`] methods stage composite values so an invalid item
+//! leaves the destination unchanged. List errors include the zero-based
+//! index of the item that failed.
 //!
-//! ## Stability
+//! Choose the reader that matches the prefix written by the encoder.
 //!
-//! The encoding tracks the Neo N3 reference implementation (C#); breaking
-//! changes here would imply a protocol fork and are therefore extremely
-//! rare. Higher-level abstractions in [`neo_builder`](crate::neo_builder)
-//! should be preferred over hand-rolled codec usage.
+//! | Encoder method | Decoder method | Prefix |
+//! | --- | --- | --- |
+//! | `try_write_serializable_fixed` | `read_serializable` | None |
+//! | `write_serializable_variable_bytes` | `read_serializable_var_bytes_bounded` | Payload bytes |
+//! | `write_serializable_variable_list` | `read_serializable_list_bounded` | Item count |
+//! | `write_serializable_variable_list_bytes` | `read_serializable_list_var_bytes_bounded` | Payload bytes |
+//!
+//! ```
+//! use neo3::codec::{Decoder, Encoder};
+//!
+//! let mut writer = Encoder::new();
+//! writer.write_serializable_variable_list_bytes(&[4_u8, 9])?;
+//! writer.write_u8(42);
+//! let mut reader = Decoder::new(writer.as_bytes());
+//! let values = reader.read_serializable_list_var_bytes_bounded::<u8>(16, 2)?;
+//! assert_eq!(values, [4, 9]);
+//! assert_eq!(reader.read_u8_safe()?, 42);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! If a count-prefixed list fails, the reader stays at its prefix. For a
+//! byte-length-prefixed field, the reader consumes a complete frame even
+//! if its contents fail to decode. An incomplete or oversized frame leaves
+//! the reader at the length prefix.
 
 pub use binary_decoder::*;
 pub use binary_encoder::*;

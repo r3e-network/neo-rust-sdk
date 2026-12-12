@@ -1,37 +1,13 @@
-//! Production macro-benchmark suite for the Neo Rust SDK (v3.3.0 Phase 5).
+//! Local signing and serialization benchmarks.
 //!
-//! Where the per-domain benches (`crypto_`, `gas_`, `script_`, `wallet_`)
-//! measure isolated primitives, this suite measures **end-to-end workflows**
-//! and **throughput under load** — the numbers that matter for production
-//! capacity planning and month-over-month regression tracking.
+//! Run with cargo bench --locked -p neo3 --bench production_benchmarks.
+//! Key generation takes place outside the measured signing loops. The round
+//! trip hashes the message once, signs its digest and verifies that digest.
+//! Batch signing uses precomputed digests and excludes network traffic.
 //!
-//! Suites (mirrors the v3.3.0 plan: "cryptographic operations, serialization,
-//! RPC batching"):
-//!   1. `prod/sign_pipeline`   — keygen → hash → sign → verify round-trip
-//!   2. `prod/serialization`   — script assembly + hashing throughput (bytes/s)
-//!   3. `prod/batch_signing`   — N-message batch signing (RPC-batch analogue)
-//!
-//! Run with:
-//! ```bash
-//! cargo criterion --bench production_benchmarks
-//! cargo bench     --bench production_benchmarks
-//! ```
-//!
-//! ## p95 / p99 latency tracking
-//!
-//! Criterion records the full sample distribution; percentile estimates are
-//! written to `target/criterion/<group>/<bench>/new/estimates.json`. The CI
-//! workflow (`.github/workflows/benchmark.yml`) diffs the `mean`/`slope`
-//! against the committed baseline and fails on a >5% regression. The Phase 5
-//! acceptance KPI is: **p99 single-key signing < 10 ms**.
-//!
-//! ## Baselines (v3.3.0, x86_64, release profile — indicative)
-//!
-//! | Benchmark                         | Target p50 | Target p99 |
-//! |-----------------------------------|-----------:|-----------:|
-//! | `sign_pipeline/full_roundtrip`    |   ~110 µs  |   <400 µs  |
-//! | `serialization/script_1kb`        |   ~8 µs    |   <30 µs   |
-//! | `batch_signing/64`                |   ~2.3 ms  |   <8 ms    |
+//! The benchmark workflow compares mean times with the baseline revision.
+//! The reporting script derives percentiles from the per-iteration averages
+//! in Criterion's sample.json. They describe benchmark samples, not RPC latency.
 
 use std::time::Duration;
 
@@ -40,7 +16,7 @@ use criterion::{
 };
 use neo3::{
 	neo_builder::{ScriptBuilder, ScriptBuilderExt},
-	neo_crypto::{HashableForVec, KeyPair, Secp256r1PublicKeyExt},
+	neo_crypto::{HashableForVec, KeyPair, KeyPairExt, Secp256r1PublicKeyExt},
 	neo_types::OpCode,
 };
 use num_bigint::BigInt;
@@ -69,15 +45,17 @@ fn prod_group<'a>(
 fn bench_sign_pipeline(c: &mut Criterion) {
 	let mut group = prod_group(c, "prod/sign_pipeline", 200);
 
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().expect("keypair generation");
 	let payload = b"Neo N3 production sign pipeline payload for macro benchmarking.";
 
 	group.bench_function("full_roundtrip", |b| {
 		b.iter(|| {
 			let hash = std::hint::black_box(payload).sha256();
 			let sig = key_pair.private_key_ref().unwrap().sign_prehash(&hash).unwrap();
-			let ok = key_pair.public_key_ref().verify(&hash, &sig).is_ok();
-			std::hint::black_box(ok)
+			key_pair
+				.public_key_ref()
+				.verify_prehash(&hash, &sig)
+				.expect("benchmark signature must verify")
 		})
 	});
 
@@ -131,7 +109,7 @@ fn build_script(elements: u64) -> Vec<u8> {
 fn bench_batch_signing(c: &mut Criterion) {
 	let mut group = prod_group(c, "prod/batch_signing", 50);
 
-	let key_pair = KeyPair::new_random();
+	let key_pair = KeyPair::generate().expect("keypair generation");
 
 	for batch in [8u64, 32, 64, 256] {
 		// Pre-compute the digests so we measure signing, not hashing.

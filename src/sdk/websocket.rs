@@ -1,5 +1,8 @@
 //! WebSocket support for real-time blockchain updates
 //!
+//! For native NeoGo JSON-RPC feeds use [NeoGoStream]. The [WebSocketClient]
+//! below is for gateways using custom `subscribe_blocks` and related methods.
+//!
 //! This module provides comprehensive WebSocket connectivity for Neo blockchain,
 //! enabling real-time event subscriptions, transaction monitoring, and live
 //! notifications with automatic reconnection and error recovery.
@@ -10,7 +13,6 @@
 //! - **Real-time Events**: Subscribe to blockchain events as they happen
 //! - **Auto-reconnection**: Automatic reconnection with exponential backoff
 //! - **Multiple Subscriptions**: Support for 8 different subscription types
-//! - **Low Latency**: Event processing typically under 100ms
 //! - **Error Recovery**: Graceful handling of connection issues
 //!
 //! ## Example
@@ -38,11 +40,13 @@
 //! }
 //! ```
 
+mod neo_go;
+pub use neo_go::{NeoGoError, NeoGoEvent, NeoGoFeed, NeoGoStream};
+
 use crate::config::NeoConstants;
 use crate::neo_error::unified::{ErrorRecovery, NeoError};
 use crate::neo_types::{Address, ScriptHash};
 use futures_util::{SinkExt, StreamExt};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -54,10 +58,12 @@ use tokio_tungstenite::{
 	tungstenite::protocol::{Message, WebSocketConfig},
 };
 
-#[derive(Debug)]
-enum Command {
-	Send(Message),
-	Shutdown,
+fn valid_websocket_url(url: &str) -> bool {
+	url::Url::parse(url).is_ok_and(|parsed| {
+		matches!(parsed.scheme(), "ws" | "wss")
+			&& parsed.host().is_some()
+			&& parsed.fragment().is_none()
+	})
 }
 
 fn limited_websocket_config(max_message_size: usize) -> WebSocketConfig {
@@ -169,7 +175,8 @@ pub struct WebSocketClient {
 	event_rx: Option<mpsc::UnboundedReceiver<(SubscriptionType, EventData)>>,
 	reconnect_interval: Duration,
 	max_reconnect_attempts: u32,
-	command_tx: Option<mpsc::UnboundedSender<Command>>,
+	command_tx: Arc<RwLock<Option<mpsc::UnboundedSender<Message>>>>,
+	shutdown: Option<oneshot::Sender<()>>,
 }
 
 impl WebSocketClient {
@@ -187,10 +194,9 @@ impl WebSocketClient {
 	///
 	/// Returns an error if the URL is invalid or doesn't use WebSocket protocol
 	pub async fn new(url: &str) -> Result<Self, NeoError> {
-		// Validate the URL format
-		if !url.starts_with("ws://") && !url.starts_with("wss://") {
+		if !valid_websocket_url(url) {
 			return Err(NeoError::Network {
-				message: format!("Invalid WebSocket URL: {}", url),
+				message: "Invalid WebSocket URL. Expected a ws or wss endpoint with a host and no fragment".into(),
 				source: None,
 				recovery: ErrorRecovery::new()
 					.suggest("Check the WebSocket URL format")
@@ -208,12 +214,13 @@ impl WebSocketClient {
 			event_rx: Some(event_rx),
 			reconnect_interval: Duration::from_secs(5),
 			max_reconnect_attempts: 5,
-			command_tx: None,
+			command_tx: Arc::new(RwLock::new(None)),
+			shutdown: None,
 		})
 	}
 
-	fn is_connected(&self) -> bool {
-		self.command_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+	async fn is_connected(&self) -> bool {
+		self.command_tx.read().await.as_ref().is_some_and(|tx| !tx.is_closed())
 	}
 
 	/// Connect to the WebSocket server
@@ -229,7 +236,7 @@ impl WebSocketClient {
 	/// - Server is unreachable
 	/// - WebSocket handshake fails
 	pub async fn connect(&mut self) -> Result<(), NeoError> {
-		if self.is_connected() {
+		if self.is_connected().await {
 			return Ok(());
 		}
 
@@ -267,7 +274,7 @@ impl WebSocketClient {
 		})?;
 
 		let (command_tx, command_rx) = mpsc::unbounded_channel();
-		self.command_tx = Some(command_tx);
+		*self.command_tx.write().await = Some(command_tx);
 		self.start_event_loop(ws_stream, command_rx).await;
 
 		// A fresh connection starts with an empty node-side subscription set:
@@ -290,15 +297,13 @@ impl WebSocketClient {
 
 	/// Disconnect from the WebSocket server
 	pub async fn disconnect(&mut self) -> Result<(), NeoError> {
-		let Some(tx) = self.command_tx.take() else {
-			return Ok(());
-		};
-
-		tx.send(Command::Shutdown).map_err(|e| NeoError::Network {
-			message: format!("Failed to send WebSocket shutdown: {}", e),
-			source: None,
-			recovery: ErrorRecovery::new().suggest("Connection may already be closed"),
-		})?;
+		let tx = self.command_tx.write().await.take();
+		if let Some(shutdown) = self.shutdown.take() {
+			let _ = shutdown.send(());
+			if let Some(tx) = tx {
+				tx.closed().await;
+			}
+		}
 
 		Ok(())
 	}
@@ -326,43 +331,52 @@ impl WebSocketClient {
 		subscription_type: SubscriptionType,
 	) -> Result<SubscriptionHandle, NeoError> {
 		// Ensure we're connected
-		if !self.is_connected() {
+		if !self.is_connected().await {
 			self.connect().await?;
 		}
 
 		let subscription_id = self.generate_subscription_id();
 
-		// Send subscription request
-		let request = self.create_subscription_request(&subscription_type, &subscription_id);
-		self.send_message(request).await?;
+		// Register subscription before sending so early server events are never dropped;
+		// roll back if queuing/sending the subscription request fails.
+		{
+			let mut subs = self.subscriptions.write().await;
+			subs.insert(subscription_id.clone(), subscription_type.clone());
+		}
 
-		// Store subscription
-		let mut subs = self.subscriptions.write().await;
-		subs.insert(subscription_id.clone(), subscription_type.clone());
+		let request = self.create_subscription_request(&subscription_type, &subscription_id);
+		if let Err(err) = self.send_message(request).await {
+			let mut subs = self.subscriptions.write().await;
+			subs.remove(&subscription_id);
+			return Err(err);
+		}
 
 		// Create cancellation channel
 		let (cancel_tx, cancel_rx) = oneshot::channel();
 
-		let subscriptions = self.subscriptions.clone();
+		let subscriptions = Arc::downgrade(&self.subscriptions);
 		let subscription_id_for_task = subscription_id.clone();
-		let command_tx = self.command_tx.clone();
+		let command_tx = Arc::downgrade(&self.command_tx);
 		tokio::spawn(async move {
 			// Dropping the handle should NOT cancel the subscription.
 			if cancel_rx.await.is_err() {
 				return;
 			}
 
+			let Some(subscriptions) = subscriptions.upgrade() else { return };
 			let removed = subscriptions.write().await.remove(&subscription_id_for_task).is_some();
 			if !removed {
 				return;
 			}
 
-			let Some(command_tx) = command_tx else {
+			let Some(command_tx) = command_tx.upgrade() else { return };
+			let guard = command_tx.read().await;
+			let Some(tx) = guard.as_ref() else {
 				return;
 			};
 
 			let request = Self::create_unsubscribe_request_static(&subscription_id_for_task);
-			let _ = command_tx.send(Command::Send(Message::Text(request.into())));
+			let _ = tx.send(Message::Text(request.into()));
 		});
 
 		Ok(SubscriptionHandle { id: subscription_id, subscription_type, cancel_tx })
@@ -377,7 +391,7 @@ impl WebSocketClient {
 		}
 
 		// Send unsubscribe request
-		if self.is_connected() {
+		if self.is_connected().await {
 			let request = self.create_unsubscribe_request(&handle.id);
 			self.send_message(request).await?;
 		}
@@ -402,10 +416,14 @@ impl WebSocketClient {
 	async fn start_event_loop(
 		&mut self,
 		ws_stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
-		mut command_rx: mpsc::UnboundedReceiver<Command>,
+		mut command_rx: mpsc::UnboundedReceiver<Message>,
 	) {
 		let subscriptions = self.subscriptions.clone();
 		let event_tx = self.event_tx.clone();
+		// The client alone owns the shutdown sender. Dropping it cancels even a
+		// pending handshake, backoff or socket write, without retaining the client.
+		let (shutdown_tx, shutdown_rx) = oneshot::channel();
+		self.shutdown = Some(shutdown_tx);
 		let reconnect_interval = self.reconnect_interval;
 		let max_reconnect_attempts = self.max_reconnect_attempts;
 		let url = self.url.clone();
@@ -416,138 +434,124 @@ impl WebSocketClient {
 			let max_message_size = NeoConstants::max_rpc_message_size();
 			let (mut ws_write, mut ws_read) = ws_stream.split();
 
-			loop {
-				tokio::select! { biased;
-					cmd = command_rx.recv() => {
-						match cmd {
-							Some(Command::Send(msg)) => {
-								let mut subscribe_id = None;
-								let mut unsubscribe_id = None;
+			let run = async {
+				loop {
+					tokio::select! { biased;
+						cmd = command_rx.recv() => {
+							match cmd {
+								Some(msg) => {
+									let mut subscribe_id = None;
+									let mut unsubscribe_id = None;
 
-								if let Message::Text(text) = &msg
-									&& let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
-										&& let Some(method) = json.get("method").and_then(|m| m.as_str()) {
-											if method.starts_with("subscribe_") {
-												subscribe_id = json.get("id").and_then(|id| id.as_str()).map(ToString::to_string);
-											} else if method == "unsubscribe" {
-												unsubscribe_id = json
-													.get("params")
-													.and_then(|p| p.as_array())
-													.and_then(|a| a.first())
-													.and_then(|v| v.as_str())
-													.map(ToString::to_string);
+									if let Message::Text(text) = &msg
+										&& let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
+											&& let Some(method) = json.get("method").and_then(|m| m.as_str()) {
+												if method.starts_with("subscribe_") {
+													subscribe_id = json.get("id").and_then(|id| id.as_str()).map(ToString::to_string);
+												} else if method == "unsubscribe" {
+													unsubscribe_id = json
+														.get("params")
+														.and_then(|p| p.as_array())
+														.and_then(|a| a.first())
+														.and_then(|v| v.as_str())
+														.map(ToString::to_string);
+												}
 											}
+
+									if let Some(id) = &subscribe_id
+										&& sent_subscriptions.contains(id) {
+											continue;
 										}
 
-								if let Some(id) = &subscribe_id
-									&& sent_subscriptions.contains(id) {
-										continue;
-									}
-
-								if let Err(e) = ws_write.send(msg).await {
-									tracing::warn!(error = %e, "WebSocket send error");
-								} else {
-									if let Some(id) = subscribe_id {
-										sent_subscriptions.insert(id);
-									}
-									if let Some(id) = unsubscribe_id {
-										sent_subscriptions.remove(&id);
+									if let Err(e) = ws_write.send(msg).await {
+										tracing::warn!(error = %e, "WebSocket send error");
+									} else {
+										if let Some(id) = subscribe_id {
+											sent_subscriptions.insert(id);
+										}
+										if let Some(id) = unsubscribe_id {
+											sent_subscriptions.remove(&id);
+										}
 									}
 								}
-							}
-							Some(Command::Shutdown) | None => {
-								let _ = ws_write.send(Message::Close(None)).await;
-								let _ = ws_write.close().await;
-								break;
+								None => break,
 							}
 						}
-					}
-					next = ws_read.next() => {
-						let mut should_reconnect = false;
+						next = ws_read.next() => {
+							let mut should_reconnect = false;
 
-						match next {
-							Some(Ok(msg)) => {
-								reconnect_attempts = 0; // Reset on successful message
-								match msg {
-									Message::Text(text) => {
-										if let Err(e) = Self::process_text_message(&text, max_message_size, &subscriptions, &event_tx).await {
-											tracing::warn!(error = %e, "Error processing WebSocket message");
-										}
-									},
-									Message::Ping(data) => {
-										if let Err(e) = ws_write.send(Message::Pong(data)).await {
-											tracing::warn!(error = %e, "Failed to send Pong");
-										}
-									},
-									Message::Close(frame) => {
-										tracing::info!(?frame, "WebSocket closed");
-										should_reconnect = true;
-									},
-									_ => {}
-								}
-							},
-							Some(Err(e)) => {
-								tracing::warn!(error = %e, "WebSocket error");
-								should_reconnect = true;
-							},
-							None => {
-								tracing::info!("WebSocket connection closed");
-								should_reconnect = true;
-							},
-						}
+							match next {
+								Some(Ok(msg)) => {
+									if !matches!(msg, Message::Close(_)) {
+										reconnect_attempts = 0;
+									}
+									match msg {
+										Message::Text(text) => {
+											if let Err(e) = Self::process_text_message(&text, max_message_size, &subscriptions, &event_tx).await {
+												tracing::warn!(error = %e, "Error processing WebSocket message");
+											}
+										},
+										Message::Ping(data) => {
+											if let Err(e) = ws_write.send(Message::Pong(data)).await {
+												tracing::warn!(error = %e, "Failed to send Pong");
+											}
+										},
+										Message::Close(frame) => {
+											tracing::info!(?frame, "WebSocket closed");
+											should_reconnect = true;
+										},
+										_ => {}
+									}
+								},
+								Some(Err(e)) => {
+									tracing::warn!(error = %e, "WebSocket error");
+									should_reconnect = true;
+								},
+								None => {
+									tracing::info!("WebSocket connection closed");
+									should_reconnect = true;
+								},
+							}
 
-						if !should_reconnect {
-							continue;
-						}
+							if !should_reconnect {
+								continue;
+							}
 
-							// Attempt reconnection with exponential backoff + jitter:
-							// delay = min(interval * 2^attempt, 60s) ± 25% random jitter,
-							// so many clients never reconnect in lockstep.
-						if reconnect_attempts < max_reconnect_attempts {
-							reconnect_attempts += 1;
 							sent_subscriptions.clear();
-							tracing::info!(
-								attempt = reconnect_attempts,
-								max_attempts = max_reconnect_attempts,
-								"Attempting WebSocket reconnection"
-							);
+							let mut reconnected = false;
+							while reconnect_attempts < max_reconnect_attempts {
+								reconnect_attempts += 1;
+								tracing::info!(
+									attempt = reconnect_attempts,
+									max_attempts = max_reconnect_attempts,
+									"Attempting WebSocket reconnection"
+								);
 
-								let exponent = reconnect_attempts.saturating_sub(1).min(6);
-								let backoff =
-									reconnect_interval.saturating_mul(1u32 << exponent);
-								let backoff = backoff.min(Duration::from_secs(60));
-								let jitter_range = (backoff.as_millis() / 4).max(1) as u64;
-								let jitter = rand::rng().random_range(0..=jitter_range);
-								let delay = if rand::rng().random_bool(0.5) {
-									backoff + Duration::from_millis(jitter)
-								} else {
-									backoff.saturating_sub(Duration::from_millis(jitter))
-								};
+								let delay = super::retry::backoff_delay(reconnect_interval, reconnect_attempts);
 								tokio::time::sleep(delay).await;
 
-							let config = limited_websocket_config(max_message_size);
-							let connect_fut =
-								connect_async_with_config(url.as_str(), Some(config), false);
-							let connect_result =
-								if let Some(timeout) = NeoConstants::rpc_request_timeout() {
-									match tokio::time::timeout(timeout, connect_fut).await {
-										Ok(res) => res,
-										Err(_) => {
-											tracing::warn!(
-												"WebSocket reconnection timed out after {timeout:?}"
-											);
-											continue;
-										},
-									}
-								} else {
-									connect_fut.await
-								};
+								let config = limited_websocket_config(max_message_size);
+								let connect_fut =
+									connect_async_with_config(url.as_str(), Some(config), false);
+								let connect_result =
+									if let Some(timeout) = NeoConstants::rpc_request_timeout() {
+										match tokio::time::timeout(timeout, connect_fut).await {
+											Ok(res) => res,
+											Err(_) => {
+												tracing::warn!(
+													"WebSocket reconnection timed out after {timeout:?}"
+												);
+												continue;
+											},
+										}
+									} else {
+										connect_fut.await
+									};
 
 								match connect_result {
 									Ok((new_ws, _)) => {
 										(ws_write, ws_read) = new_ws.split();
 										tracing::info!("WebSocket reconnected successfully");
-										reconnect_attempts = 0;
 
 										// Resubscribe to all active subscriptions.
 										// Clone the entries first: sending on the socket
@@ -576,33 +580,43 @@ impl WebSocketClient {
 												sent_subscriptions.insert(id);
 											}
 										}
+										reconnected = true;
+										break;
 									},
-								Err(e) => {
-									tracing::warn!(error = %e, "WebSocket reconnection failed");
-								},
+									Err(e) => {
+										tracing::warn!(error = %e, "WebSocket reconnection failed");
+									},
+								}
 							}
-						} else {
-							tracing::warn!(
-								attempts = reconnect_attempts,
-								max_attempts = max_reconnect_attempts,
-								"Max reconnection attempts reached, stopping event loop"
-							);
-							// Surface the terminal failure so consumers blocked on
-							// `recv()` observe it instead of hanging forever.
-							let _ = event_tx.send((
-								SubscriptionType::NewBlocks,
-								EventData::Disconnected {
-									reason: format!(
-										"gave up reconnecting after {} failed attempts",
-										max_reconnect_attempts
-									),
-								},
-							));
-							break;
+
+							if !reconnected {
+								tracing::warn!(
+									attempts = reconnect_attempts,
+									max_attempts = max_reconnect_attempts,
+									"Max reconnection attempts reached, stopping event loop"
+								);
+								command_rx.close();
+								let _ = event_tx.send((
+									SubscriptionType::NewBlocks,
+									EventData::Disconnected {
+										reason: format!(
+											"gave up reconnecting after {} failed attempts",
+											max_reconnect_attempts
+										),
+									},
+								));
+								break;
+							}
 						}
 					}
 				}
+			};
+			tokio::select! {
+				biased;
+				_ = shutdown_rx => {},
+				_ = run => {},
 			}
+			let _ = tokio::time::timeout(Duration::from_secs(1), ws_write.close()).await;
 		});
 	}
 
@@ -753,6 +767,35 @@ impl WebSocketClient {
 						.suggest("Verify the node matches the expected WebSocket schema"),
 				})?,
 			}),
+			"contract_event" => Some(EventData::ContractEvent {
+				contract: required_str("contract")?,
+				event_name: required_str("event_name")?,
+				state: json.get("state").and_then(|s| s.as_array()).cloned().unwrap_or_default(),
+			}),
+			"address_activity" => Some(EventData::AddressActivity {
+				address: required_str("address")?,
+				transaction: required_str("transaction")?,
+				action: required_str("action")?,
+				amount: json.get("amount").and_then(|v| v.as_str()).map(str::to_string),
+			}),
+			"token_transfer" => Some(EventData::TokenTransfer {
+				from: required_str("from")?,
+				to: required_str("to")?,
+				amount: required_str("amount")?,
+				token: required_str("token")?,
+				transaction: required_str("transaction")?,
+			}),
+			"execution_result" => Some(EventData::ExecutionResult {
+				trigger: required_str("trigger")?,
+				vm_state: required_str("vm_state")?,
+				gas_consumed: required_str("gas_consumed")?,
+				stack: json.get("stack").and_then(|s| s.as_array()).cloned().unwrap_or_default(),
+				notifications: json
+					.get("notifications")
+					.and_then(|n| n.as_array())
+					.cloned()
+					.unwrap_or_default(),
+			}),
 			_ => None,
 		};
 
@@ -771,7 +814,8 @@ impl WebSocketClient {
 			});
 		}
 
-		let Some(tx) = self.command_tx.as_ref() else {
+		let guard = self.command_tx.read().await;
+		let Some(tx) = guard.as_ref() else {
 			return Err(NeoError::Network {
 				message: "WebSocket not connected".to_string(),
 				source: None,
@@ -779,14 +823,11 @@ impl WebSocketClient {
 			});
 		};
 
-		tx.send(Command::Send(Message::Text(message.into())))
-			.map_err(|e| NeoError::Network {
-				message: format!("Failed to queue WebSocket message: {}", e),
-				source: None,
-				recovery: ErrorRecovery::new()
-					.suggest("Check WebSocket connection")
-					.retryable(true),
-			})?;
+		tx.send(Message::Text(message.into())).map_err(|e| NeoError::Network {
+			message: format!("Failed to queue WebSocket message: {}", e),
+			source: None,
+			recovery: ErrorRecovery::new().suggest("Check WebSocket connection").retryable(true),
+		})?;
 
 		Ok(())
 	}
@@ -821,22 +862,22 @@ impl WebSocketClient {
 				serde_json::json!([hash])
 			},
 			SubscriptionType::ContractEvents(contract) => {
-				serde_json::json!([contract.to_string()])
+				serde_json::json!([contract])
 			},
 			SubscriptionType::AddressActivity(address) => {
 				serde_json::json!([address.to_string()])
 			},
 			SubscriptionType::TokenTransfers { token, address } => {
 				if let Some(addr) = address {
-					serde_json::json!([token.to_string(), addr.to_string()])
+					serde_json::json!([token, addr.to_string()])
 				} else {
-					serde_json::json!([token.to_string()])
+					serde_json::json!([token])
 				}
 			},
 			SubscriptionType::Notifications { contract, name } => {
 				let mut params = vec![];
 				if let Some(c) = contract {
-					params.push(serde_json::json!(c.to_string()));
+					params.push(serde_json::json!(c));
 				}
 				if let Some(n) = name {
 					params.push(serde_json::json!(n));
@@ -915,10 +956,95 @@ mod tests {
 	use super::*;
 	use tokio::time::timeout;
 
+	#[test]
+	fn gateway_filters_preserve_every_digit_of_script_hashes() {
+		let hash = ScriptHash::from_low_u64_be(0x1234);
+		for feed in [
+			SubscriptionType::ContractEvents(hash),
+			SubscriptionType::TokenTransfers { token: hash, address: None },
+			SubscriptionType::Notifications { contract: Some(hash), name: Some("Transfer".into()) },
+		] {
+			let request = WebSocketClient::create_subscription_request_static(&feed, "sub");
+			let value: serde_json::Value = serde_json::from_str(&request).unwrap();
+			assert_eq!(value["params"][0], format!("{hash:#x}"));
+		}
+	}
+
 	#[tokio::test]
 	async fn test_websocket_client_creation() {
 		let result = WebSocketClient::new("ws://localhost:10332/ws").await;
 		assert!(result.is_ok());
+	}
+
+	#[tokio::test]
+	async fn rejects_malformed_endpoints_before_connecting() {
+		for url in ["ws://", "ws://bad host/ws", "wss://localhost/#fragment", "http://localhost/"] {
+			assert!(WebSocketClient::new(url).await.is_err());
+		}
+	}
+
+	#[tokio::test]
+	async fn dropping_client_closes_socket_with_live_subscription_handle() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let url = format!("ws://{}", listener.local_addr().unwrap());
+		let server = tokio::spawn(async move {
+			let (stream, _) = listener.accept().await.unwrap();
+			let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+			while let Some(message) = socket.next().await {
+				if matches!(message.unwrap(), Message::Close(_)) {
+					return;
+				}
+			}
+			panic!("client did not close the socket");
+		});
+		let mut client = WebSocketClient::new(&url).await.unwrap();
+		let _handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
+		drop(client);
+		timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+	}
+
+	#[tokio::test]
+	async fn disconnect_cancels_a_pending_reconnect_handshake() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let url = format!("ws://{}", listener.local_addr().unwrap());
+		let server = tokio::spawn(async move {
+			let (stream, _) = listener.accept().await.unwrap();
+			let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+			socket.close(None).await.unwrap();
+			// Accept TCP but leave the second WebSocket handshake pending.
+			listener.accept().await.unwrap().0
+		});
+		let mut client = WebSocketClient::new(&url).await.unwrap();
+		client.set_reconnect_params(Duration::ZERO, 2);
+		client.connect().await.unwrap();
+		let pending = timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
+		timeout(Duration::from_secs(3), client.disconnect()).await.unwrap().unwrap();
+		assert!(!client.is_connected().await);
+		drop(pending);
+	}
+
+	#[tokio::test]
+	async fn immediate_server_closes_exhaust_reconnect_budget() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let url = format!("ws://{}", listener.local_addr().unwrap());
+		let server = tokio::spawn(async move {
+			for _ in 0..2 {
+				let (stream, _) = listener.accept().await.unwrap();
+				let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+				socket.close(None).await.unwrap();
+			}
+			// Keep the listener open so an unwanted third attempt would hang.
+			listener
+		});
+		let mut client = WebSocketClient::new(&url).await.unwrap();
+		client.set_reconnect_params(Duration::ZERO, 1);
+		client.connect().await.unwrap();
+		let mut events = client.take_event_receiver().unwrap();
+		let (_, event) = timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+		assert!(matches!(event, EventData::Disconnected { .. }));
+		assert!(!client.is_connected().await);
+		client.disconnect().await.unwrap();
+		drop(server.await.unwrap());
 	}
 
 	#[tokio::test]
@@ -945,13 +1071,13 @@ mod tests {
 	async fn subscribe_receives_event() {
 		let mut client = WebSocketClient::new("ws://localhost:10332/ws").await.unwrap();
 		let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-		client.command_tx = Some(command_tx);
+		*client.command_tx.write().await = Some(command_tx);
 
 		let handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
 
 		let cmd = timeout(Duration::from_secs(1), command_rx.recv()).await.unwrap().unwrap();
 		let text = match cmd {
-			Command::Send(Message::Text(text)) => text,
+			Message::Text(text) => text,
 			other => panic!("unexpected command: {other:?}"),
 		};
 		let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -989,7 +1115,7 @@ mod tests {
 	async fn unsubscribe_sends_request() {
 		let mut client = WebSocketClient::new("ws://localhost:10332/ws").await.unwrap();
 		let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-		client.command_tx = Some(command_tx);
+		*client.command_tx.write().await = Some(command_tx);
 
 		let handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
 		let handle_id = handle.id.clone();
@@ -998,7 +1124,7 @@ mod tests {
 
 		let cmd = timeout(Duration::from_secs(1), command_rx.recv()).await.unwrap().unwrap();
 		let text = match cmd {
-			Command::Send(Message::Text(text)) => text,
+			Message::Text(text) => text,
 			other => panic!("unexpected command: {other:?}"),
 		};
 		let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1016,7 +1142,7 @@ mod tests {
 	async fn cancel_sends_request() {
 		let mut client = WebSocketClient::new("ws://localhost:10332/ws").await.unwrap();
 		let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-		client.command_tx = Some(command_tx);
+		*client.command_tx.write().await = Some(command_tx);
 
 		let handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
 		let handle_id = handle.id.clone();
@@ -1025,7 +1151,7 @@ mod tests {
 
 		let cmd = timeout(Duration::from_secs(1), command_rx.recv()).await.unwrap().unwrap();
 		let text = match cmd {
-			Command::Send(Message::Text(text)) => text,
+			Message::Text(text) => text,
 			other => panic!("unexpected command: {other:?}"),
 		};
 		let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1043,7 +1169,7 @@ mod tests {
 	async fn dropping_handle_does_not_cancel() {
 		let mut client = WebSocketClient::new("ws://localhost:10332/ws").await.unwrap();
 		let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-		client.command_tx = Some(command_tx);
+		*client.command_tx.write().await = Some(command_tx);
 
 		let handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
 		drop(handle);
@@ -1057,7 +1183,7 @@ mod tests {
 	async fn reconnects_on_close_and_receives_event() {
 		let mut client = WebSocketClient::new("ws://localhost:10332/ws").await.unwrap();
 		let (command_tx, mut command_rx) = mpsc::unbounded_channel();
-		client.command_tx = Some(command_tx);
+		*client.command_tx.write().await = Some(command_tx);
 
 		let handle = client.subscribe(SubscriptionType::NewBlocks).await.unwrap();
 		let _ = timeout(Duration::from_secs(1), command_rx.recv()).await.unwrap().unwrap();

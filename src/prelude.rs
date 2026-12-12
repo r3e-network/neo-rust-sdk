@@ -15,7 +15,7 @@
 //! | Primitives | [`Address`], [`ScriptHash`], [`Bytes`], `H160`, `H256`, `U256` |
 //! | Contracts | [`ContractManifest`], [`ContractParameter`], [`InvocationResult`], [`NefFile`] |
 //! | VM | [`OpCode`], [`StackItem`], [`StackValueExt`], [`VmState`] |
-//! | NNS | [`NNSName`] |
+//! | NNS | [`NeoNameService`](crate::neo_contract::NeoNameService), [`NNSName`], [`RecordType`](crate::neo_types::RecordType) |
 //! | Errors | [`NeoError`] — unified error with `kind()` / `is_retryable()` / recovery hints |
 //! | Module aliases | `builder`, `providers`, `codec`, `config`, `crypto`, `protocol`, `wallets`, `x` |
 //! | Encoding helpers | [`Base64Encode`], [`StringExt`], `ToBase58`, `ToHexString`, … |
@@ -56,7 +56,7 @@
 // ContractError, WalletError, CryptoError, Neo3Error, io, serde, ...), so a
 // single `fn() -> Result<T, NeoError>` boundary composes with `?` across the
 // whole SDK. This is the same type returned by the high-level `sdk::Neo`.
-pub use crate::neo_error::unified::NeoError;
+pub use crate::neo_error::unified::{NeoError, NeoErrorKind, ProvideErrorMetadata};
 
 // Domain error types — re-exported so users can match on specific failure
 // modes without reaching into internal module paths.
@@ -72,22 +72,24 @@ pub use crate::VERSION;
 // === Core Types ===
 // Basic blockchain types
 pub use crate::neo_types::{
-	Address, AddressOrScriptHash, Base64Encode, Bytes, NameOrAddress, ScriptHash,
-	ScriptHashExtension, StringExt, ToBase58, TryBase64Encode, TryStringExt,
+	Address, AddressExtension, AddressOrScriptHash, Base64Encode, Bytes, NameOrAddress, ScriptHash,
+	ScriptHashExtension, StringExt, ToBase58, TryBase64Encode, TryStringExt, TxHash,
 };
 
 // Contract-related types
 pub use crate::neo_types::{
 	ContractManifest, ContractManifestExt, ContractParameter, ContractParameterExt,
 	ContractParameterType, ContractState, InvocationResult, NefFile, NefFileExt,
+	parse_contract_arguments, parse_contract_data, parse_rpc_stack_item,
 };
 
 // VM and runtime types
-pub use crate::neo_types::{OpCode, StackItem, StackItemType, StackValue, StackValueExt, VmState};
 pub use crate::neo_types::VmStateExt;
+pub use crate::neo_types::{OpCode, StackItem, StackItemType, StackValue, StackValueExt, VmState};
 
 // NNS-related types
-pub use crate::neo_types::NNSName;
+pub use crate::neo_contract::NeoNameService;
+pub use crate::neo_types::{NNSName, NNSRoot, NameState, RecordState, RecordType};
 
 // Common external types
 pub use primitive_types::{H160, H256, U256};
@@ -119,11 +121,28 @@ pub use crate::neo_types::{
 	serialize_wildcard,
 };
 
+pub use crate::neo_protocol::Nep11Properties;
+
+// === Application logs and block notifications ===
+pub use crate::neo_protocol::{
+	ApplicationTrace, BlockNotifications, ContainedNotification, ContractInvocation,
+	ExecutionContainer, ExecutionRecord, ExecutionTrace, NodeApplicationSettings, NodeInfo,
+	NotificationFilter, TriggerType,
+};
+
 // === Core Functionality Modules ===
 // Aliased module names are defined once in `lib.rs` and re-exported here for
 // `use neo3::prelude::*` convenience.
-pub use crate::{
-	builder, codec, config, crypto, protocol, providers, wallets, x,
+pub use crate::{builder, codec, config, crypto, protocol, providers, wallets, x};
+
+// === Extension Traits ===
+pub use crate::neo_builder::{
+	ScriptBuilderExt, TransactionAttributeExt, TransactionBuilderGasExt, WitnessExt,
+};
+pub use crate::neo_crypto::hash::{HashableForString, HashableForVec};
+pub use crate::neo_crypto::{
+	CryptoLibHashable, KeyPair, KeyPairExt, PrivateKeyExtension, PublicKeyExtension,
+	Secp256r1PublicKeyExt,
 };
 
 // === Extension modules ===
@@ -141,14 +160,18 @@ pub use crate::neo_crypto::utils::{FromBase64String, FromHexString, ToHexString}
 // The opinionated, batteries-included entry point. `Neo::testnet()`,
 // `Neo::from_env()`, `Neo::connect(url)` — see the crate-level docs for
 // guidance on when to use this layer versus the lower-level `providers::RpcClient`.
-pub use crate::sdk::{Balance, Neo, NeoBuilder, Network, SdkConfig, Token};
+pub use crate::sdk::fee::{FeePolicy, FeePriority};
+pub use crate::sdk::{
+	Balance, BalanceReport, DecimalAmount, Neo, NeoBuilder, Network, SdkConfig, Token,
+	TokenBalance, TokenBalanceIssue, Transfer,
+};
 
 // === Smart Contracts & NFT Support ===
 // Common contract interfaces including NEP-11 NFT standard support.
-pub use crate::neo_contract::{NftContract, NonFungibleTokenTrait};
+pub use crate::neo_contract::{NeoURI, NftContract, NonFungibleTokenTrait};
 
 // NEP-27 contract event query builder
-pub use crate::neo_contract::{ContractEventQuery, ContractEventResult};
+pub use crate::neo_contract::{ContractEventQuery, ContractEventResult, EventCursor, EventRecord};
 
 // NEP-91 account event query builder
 pub use crate::neo_contract::{AccountEventQuery, AccountEventResult};
