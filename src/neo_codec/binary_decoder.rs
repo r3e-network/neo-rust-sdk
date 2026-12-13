@@ -25,6 +25,7 @@ impl From<neo3_codec::IoError> for CodecError {
 				CodecError::IndexOutOfBounds(e.to_string())
 			},
 			neo3_codec::IoError::Io(e) => CodecError::CanonicalIo(e.to_string()),
+			other => CodecError::CanonicalIo(other.to_string()),
 		}
 	}
 }

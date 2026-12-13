@@ -49,6 +49,7 @@ pub fn try_base58check_decode(input: &str) -> Result<Vec<u8>, Base58CheckError> 
 		},
 		Base58CheckDecodeError::MissingChecksum => Base58CheckError::MissingChecksum,
 		Base58CheckDecodeError::InvalidChecksum => Base58CheckError::InvalidChecksum,
+		other => Base58CheckError::InvalidBase58(other.to_string()),
 	})
 }
 

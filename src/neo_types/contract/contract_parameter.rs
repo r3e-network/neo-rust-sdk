@@ -285,6 +285,7 @@ impl ContractParameterExt for ContractParameter {
 			ContractParameterValue::Signature(_) => ContractParameterType::Signature,
 			ContractParameterValue::Array(_) => ContractParameterType::Array,
 			ContractParameterValue::Map(_) => ContractParameterType::Map,
+			ContractParameterValue::Null(param_type) => *param_type,
 			ContractParameterValue::Void => ContractParameterType::Void,
 			ContractParameterValue::InteropInterface => ContractParameterType::InteropInterface,
 			ContractParameterValue::Any => ContractParameterType::Any,
@@ -832,5 +833,12 @@ mod tests {
 		assert_eq!(items[0].to_integer().expect("integer"), 1);
 		assert_eq!(items[1].to_string().expect("string"), "two");
 		assert!(items[2].to_bool().expect("bool"));
+	}
+
+	#[test]
+	fn typed_null_parameter_preserves_parameter_type() {
+		let param =
+			ContractParameter::new(ContractParameterValue::Null(ContractParameterType::Hash160));
+		assert_eq!(param.get_type(), ContractParameterType::Hash160);
 	}
 }

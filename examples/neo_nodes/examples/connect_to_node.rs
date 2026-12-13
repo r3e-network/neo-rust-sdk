@@ -37,8 +37,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Get state height
 	match client.get_state_height().await {
 		Ok(state_height) => {
-			println!("   📊 Local state height: {}", state_height.local_root_index);
-			println!("   🌐 Validated state height: {}", state_height.validated_root_index);
+			let local = state_height
+				.local_root_index
+				.map_or_else(|| "none".to_string(), |idx| idx.to_string());
+			let validated = state_height
+				.validated_root_index
+				.map_or_else(|| "none".to_string(), |idx| idx.to_string());
+			println!("   📊 Local state height: {local}");
+			println!("   🌐 Validated state height: {validated}");
 		},
 		Err(_) => println!("   ⚠️  State service not available"),
 	}

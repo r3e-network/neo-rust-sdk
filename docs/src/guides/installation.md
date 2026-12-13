@@ -1,10 +1,8 @@
 # Installation Guide
 
-## Build the 7.0.1 source tree
+## Build the 7.1.0 source tree
 
-Use Rust 1.100.0 or newer with Cargo. From the repository root, run `cargo test --locked -p neo3 --lib`.
-
-The locked `neo-vm 0.23.0` dependency still has a nightly feature attribute for a type stabilized in Rust 1.100. The repository scopes a temporary compiler exception to `neo_vm`. An application outside this checkout needs a compatible nightly toolchain or the same exception in its own build environment. See [the build notes](https://github.com/r3e-network/neo-rust-sdk/blob/master/KNOWN_ISSUES.md#neo-vm-on-stable-rust).
+Use Rust 1.100.0 or newer with Cargo (no nightly or compiler workaround required with `neo-vm 0.25.0`). From the repository root, run `cargo test --locked -p neo3 --lib`.
 
 For an application in a sibling directory, add these dependencies to `Cargo.toml`.
 

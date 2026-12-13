@@ -245,7 +245,7 @@ fn emit_steps(
 					}
 					pending.push(Step::Map(entries, entries.len()));
 				},
-				Value::Any => {
+				Value::Any | Value::Null(_) => {
 					builder.emit_opcode(OpCode::PUSHNULL);
 				},
 				Value::Void | Value::InteropInterface => {
@@ -869,6 +869,16 @@ mod tests {
 		assert!(script.contains(&(OpCode::NEWARRAY0 as u8)));
 		assert!(!script.contains(&(OpCode::NEWARRAY as u8)));
 		assert!(script.contains(&(OpCode::JMPIFNOT as u8)));
+	}
+
+	#[test]
+	fn typed_null_contract_parameter_emits_pushnull() {
+		use crate::neo_types::contract::{ContractParameterType, ContractParameterValue};
+		let mut builder = ScriptBuilder::new();
+		let param =
+			ContractParameter::new(ContractParameterValue::Null(ContractParameterType::String));
+		builder.push_param(&param).unwrap();
+		assert_eq!(builder.to_bytes(), [OpCode::PUSHNULL as u8]);
 	}
 
 	fn assert_builder(builder: &ScriptBuilder, expected: &[u8]) {

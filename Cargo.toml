@@ -1,6 +1,6 @@
 [package]
 name = "neo3"
-version = "7.0.1"
+version = "7.1.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["R3E Network <jimmy@r3e.network> (c) 2020-2026"]
@@ -212,17 +212,17 @@ bip39 = { version = "2.2.2", features = ["rand", "zeroize"] }
 # through the `neo_core` facade (plus type-level bridges in `neo_types`/
 # `neo_builder`/`neo_protocol`). The `neo3-*` dependency aliases keep the SDK's
 # imports consistent while Cargo resolves the published `neo-*` packages.
-neo3-primitives = { version = "0.23.0", package = "neo-primitives" }
-neo3-codec = { version = "0.23.0", package = "neo-codec" }
-neo3-json = { version = "0.23.0", package = "neo-json" }
-neo3-cryptography = { version = "0.23.0", package = "neo-cryptography" }
-neo3-vm = { version = "0.23.0", package = "neo-vm" }
-neo3-protocol = { version = "0.23.0", package = "neo-protocol" }
-neo3-smart-contract = { version = "0.23.0", package = "neo-smart-contract" }
+neo3-primitives = { version = "0.25.0", package = "neo-primitives" }
+neo3-codec = { version = "0.25.0", package = "neo-codec" }
+neo3-json = { version = "0.25.0", package = "neo-json" }
+neo3-cryptography = { version = "0.25.0", package = "neo-cryptography" }
+neo3-vm = { version = "0.25.0", package = "neo-vm" }
+neo3-protocol = { version = "0.25.0", package = "neo-protocol" }
+neo3-smart-contract = { version = "0.25.0", package = "neo-smart-contract" }
 # NEP-2 / NEP-6 key and wallet formats (`ScryptParameters`, `nep2`).
-neo3-wallets = { version = "0.23.0", package = "neo-wallets", default-features = false }
+neo3-wallets = { version = "0.25.0", package = "neo-wallets", default-features = false }
 # JSON-RPC wire models and the shared RPC error vocabulary (C# `RpcClient` DTOs).
-neo3-rpc-client = { version = "0.23.0", package = "neo-rpc-client" }
+neo3-rpc-client = { version = "0.25.0", package = "neo-rpc-client" }
 
 # Neo X EVM layer. Replaces the unmaintained `ethers` crate (which pulled in
 # vulnerable rustls-webpki 0.101 via reqwest 0.11). alloy is the maintained

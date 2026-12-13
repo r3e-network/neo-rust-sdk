@@ -4064,12 +4064,13 @@ dependencies = [
 
 [[package]]
 name = "neo-actors"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80d1c6108d82ff8181d5a68a184d74d57b34d13d18dc2e9badbfd5ae19d953fc"
+checksum = "1e85ed9f608fb1402ef0164959667ea530f7c2dc7d97cd36ac13604c82d33d10"
 dependencies = [
  "async-trait",
  "dashmap",
+ "futures",
  "parking_lot",
  "thiserror 2.0.20",
  "tokio",
@@ -4079,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "neo-cli"
-version = "7.0.1"
+version = "7.1.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4118,9 +4119,9 @@ dependencies = [
 
 [[package]]
 name = "neo-codec"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01b7e1720f731055fc39e78b00c05f1ace18597e572da9b0b464833613668929"
+checksum = "c2588688ee80531437690133739b196a7a92bd0417f114b4b823c4b8024a142d"
 dependencies = [
  "bincode",
  "bytes",
@@ -4138,9 +4139,9 @@ dependencies = [
 
 [[package]]
 name = "neo-cryptography"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f77d8d6bf9954c43287c55ff20dc660893929700dd2a0fafcf36ca33c3b2ac5e"
+checksum = "99461057cd603a606d41a984ed045a419c24638da4cc8b908696f04256bc076b"
 dependencies = [
  "base64 0.22.1",
  "bitvec",
@@ -4148,6 +4149,7 @@ dependencies = [
  "blake2b_simd",
  "blst",
  "bs58",
+ "curve25519-dalek",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "hex",
@@ -4179,9 +4181,9 @@ dependencies = [
 
 [[package]]
 name = "neo-json"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "469e57e051e6dc45a0689e945d407fb85ec7477d9e54691d0ae27e34398336e6"
+checksum = "1914cd2c48098644665088d5b138ac1c1ea6faf55760b948562afde0339b5cbd"
 dependencies = [
  "hashbrown 0.14.5",
  "indexmap 2.8.0",
@@ -4192,9 +4194,9 @@ dependencies = [
 
 [[package]]
 name = "neo-ledger"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01acbfd73278225d562d4a2c85affbfd75247e5b5bfa53b5a7bde55992462e31"
+checksum = "627bba2e0e41c3346b9a0da18375fd4d43c9b6f3a4d462cda0146d999d03472f"
 dependencies = [
  "base64 0.22.1",
  "dashmap",
@@ -4219,9 +4221,9 @@ dependencies = [
 
 [[package]]
 name = "neo-native-contracts"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "426ab7c589a1226482d41c35b4553531f37323b3ec0ffb88cb7bef2eeb73af83"
+checksum = "867f2bcd76580ec9ed11a5120219ea6db31e740713f19f1f40b0bbbd0586401c"
 dependencies = [
  "blst",
  "memchr",
@@ -4243,9 +4245,9 @@ dependencies = [
 
 [[package]]
 name = "neo-primitives"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e593fb6c7eedeb2432ceb0acc696c775e37dc413b8d60572b51f7c978c22ccb"
+checksum = "952a6314a7cf7ece62cd1b6f400b77727427338a174276d8d7e029aac40187ef"
 dependencies = [
  "bitflags 2.13.1",
  "bs58",
@@ -4266,9 +4268,9 @@ dependencies = [
 
 [[package]]
 name = "neo-protocol"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40974244886d85f6001a43e88a5d5adb738aa525029d0ab4df122849ef4ac135"
+checksum = "e71f0a243f59820adca34ae53dc175cc5ce06f03f998b6797e0f76a2663e39d2"
 dependencies = [
  "neo-codec",
  "neo-cryptography",
@@ -4284,9 +4286,9 @@ dependencies = [
 
 [[package]]
 name = "neo-rpc-client"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a454bbabcf19f0284f95796e7c3a9e080bc443f9177311255be664ca4fd49d65"
+checksum = "e275ef14c40def355474a7ec06a045994f9fbe7b05bf0b7d32b975b2a936694a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4315,14 +4317,15 @@ dependencies = [
 
 [[package]]
 name = "neo-smart-contract"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "730789d088cffe67fbfcb3589e74eece44061b5c39b9ab01ed696e62371b7933"
+checksum = "2a2244e3e4952a6b346b46eaf95ff0b373e6b5c0e28a230e868c5c131329b4e1"
 dependencies = [
  "dashmap",
  "indexmap 2.8.0",
  "neo-codec",
  "neo-cryptography",
+ "neo-json",
  "neo-primitives",
  "neo-protocol",
  "neo-storage",
@@ -4338,9 +4341,9 @@ dependencies = [
 
 [[package]]
 name = "neo-storage"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3495cb68985cd2cc01f14b7b22301677d05861d45de50569f162ae4f12983269"
+checksum = "c1bd3d99c7320f40c844983e23cff67c000050c82090a71e9f57ba565a7f9452"
 dependencies = [
  "fastbloom",
  "hashbrown 0.14.5",
@@ -4358,9 +4361,9 @@ dependencies = [
 
 [[package]]
 name = "neo-vm"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb912f0736d3d8a845a245ce9dc47458740b49fe7f869c8ec178872d192cbbb1"
+checksum = "4020a13f026f32b7009be41f300f3fb0a4ef8fe3eff26757fdda0c9bb70016f0"
 dependencies = [
  "bitflags 2.13.1",
  "neo-codec",
@@ -4377,9 +4380,9 @@ dependencies = [
 
 [[package]]
 name = "neo-wallets"
-version = "0.23.0"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2efeba0c8b0c954619bd8028592fd0dd160cad8ddb593e4484ec5e6547139845"
+checksum = "91bdc37a7c0cddb326f5a9fa001dd0adc9e9f38a6c6c109f43e3705f8380fd26"
 dependencies = [
  "aes",
  "anyhow",
@@ -4408,7 +4411,7 @@ dependencies = [
 
 [[package]]
 name = "neo3"
-version = "7.0.1"
+version = "7.1.0"
 dependencies = [
  "aes",
  "alloy",

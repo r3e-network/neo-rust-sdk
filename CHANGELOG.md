@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.1.0] - 2026-12-14
+
+### Changed
+
+- Upgraded canonical `neo-rs` foundation crates (`neo-primitives`, `neo-codec`, `neo-json`,
+  `neo-cryptography`, `neo-vm`, `neo-protocol`, `neo-smart-contract`, `neo-wallets`,
+  `neo-rpc-client`) from `0.23.0` to `0.25.0` for Neo N3 v3.11.3 parity.
+- Removed the temporary `RUSTC_BOOTSTRAP=neo_vm` compiler exception from `.cargo/config.toml`
+  and installation guides; stable Rust `1.100.0+` now builds natively without workarounds.
+
+### Added
+
+- Handled typed `ContractParameterValue::Null` in `ContractParameterExt::get_type()` and
+  `ScriptBuilder::push_param()` (emits `PUSHNULL`), with unit test coverage.
+
+### Fixed
+
+- Added wildcard match arms for upstream `#[non_exhaustive]` error enums (`neo3_codec::IoError`,
+  `Base58CheckDecodeError`), removed an unused `mut` warning in `raw_block` tests, and updated
+  `examples/neo_nodes/examples/connect_to_node.rs` for `Option<u32>` `StateHeight` root indices.
+
 ## [7.0.1] - 2026-12-13
 
 The 7.0.0 tag did not reach crates.io. This release includes HTTP batch reads,

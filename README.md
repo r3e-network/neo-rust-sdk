@@ -16,14 +16,16 @@ and sign transactions, work with tokens and contracts, and follow on-chain event
 
 ## Project status
 
-**7.0.1** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.23.0
+**7.1.0** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.25.0
 
 Start with the [quick start](#quick-start) or [upgrade from 6.x](#upgrading-from-6x).
 See the [changelog](CHANGELOG.md) for individual API changes and fixes.
-For stable Rust, read the [VM build workaround](KNOWN_ISSUES.md#neo-vm-on-stable-rust)
-before building outside this checkout.
 
 ## Features
+
+### New in 7.1.0
+
+- [x] **Neo node crates 0.25.0 & native stable Rust** - Upgraded canonical `neo-*` crates to `0.25.0` (Neo N3 v3.11.3 parity), added typed `ContractParameterValue::Null` script support, and removed the `RUSTC_BOOTSTRAP=neo_vm` workaround so stable Rust 1.100.0+ builds out of the box.
 
 ### New in 7.0.1
 
@@ -57,7 +59,7 @@ before building outside this checkout.
 
 ### Future work
 
-Unchecked items are outside the 7.0.1 release. No delivery dates are assigned.
+Unchecked items are outside the 7.1.0 release. No delivery dates are assigned.
 
 - [ ] Support JSON-RPC batches on WebSocket and IPC transports. The current batch API uses HTTP.
 - [ ] Automatically replay missed events after a WebSocket reconnect. Today, use the reported gap and replay the affected block range.
@@ -66,11 +68,10 @@ Unchecked items are outside the 7.0.1 release. No delivery dates are assigned.
 - [ ] Track bridge transfers through destination-chain settlement as a single operation.
 - [ ] Add native NeoFS bearer-token signing and session negotiation.
 - [ ] Enable signed NeoFS container creation and deletion, object deletion and ACL operations in the CLI.
-- [ ] Remove the scoped `neo_vm` compiler exception once the dependency supports stable Rust without it.
 
 ## Quick Start
 
-For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.0.1 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
+For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.1.0 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]
@@ -78,7 +79,7 @@ neo3 = { path = "../neo-rust-sdk" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-Use Rust 1.100.0 or newer. With the locked `neo-vm 0.23.0` dependency, stable builds require a temporary [compiler workaround](KNOWN_ISSUES.md#neo-vm-on-stable-rust). Cargo reads this repository's configuration only when building from here. In a separate application, run `cargo +nightly check` or apply the documented workaround in that workspace.
+Use Rust 1.100.0 or newer (stable toolchain supported directly with Neo Rust node crates 0.25.0).
 
 ## Basic Usage
 

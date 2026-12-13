@@ -308,7 +308,7 @@ mod tests {
 			provider.assert_request("getblockheader", [sample.index, 0]).unwrap();
 			let block = client.get_decoded_block(sample.index).await.unwrap();
 			provider.assert_request("getblock", [sample.index, 0]).unwrap();
-			let mut header = client.get_decoded_block_header(sample.hash).await.unwrap();
+			let header = client.get_decoded_block_header(sample.hash).await.unwrap();
 			provider
 				.assert_request("getblockheader", json!([hex::encode(sample.hash), 0]))
 				.unwrap();
