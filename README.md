@@ -16,12 +16,16 @@ and sign transactions, work with tokens and contracts, and follow on-chain event
 
 ## Project status
 
-**7.1.0** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.25.0
+**7.1.1** | Rust 1.100.0+ | Edition 2024 | Neo Rust node crates 0.25.0
 
 Start with the [quick start](#quick-start) or [upgrade from 6.x](#upgrading-from-6x).
 See the [changelog](CHANGELOG.md) for individual API changes and fixes.
 
 ## Features
+
+### New in 7.1.1
+
+- [x] **Internal modularization, deduplication & CLI cleanup** - Split oversized SDK and CLI modules into focused submodules, removed dead code, unified shared HTTP/contract/CLI helpers, optimized hot paths in script/signer/wallet operations, and fixed minor CLI error/help inconsistencies with full API compatibility.
 
 ### New in 7.1.0
 
@@ -59,7 +63,7 @@ See the [changelog](CHANGELOG.md) for individual API changes and fixes.
 
 ### Future work
 
-Unchecked items are outside the 7.1.0 release. No delivery dates are assigned.
+Unchecked items are outside the 7.1.1 release. No delivery dates are assigned.
 
 - [ ] Support JSON-RPC batches on WebSocket and IPC transports. The current batch API uses HTTP.
 - [ ] Automatically replay missed events after a WebSocket reconnect. Today, use the reported gap and replay the affected block range.
@@ -71,7 +75,7 @@ Unchecked items are outside the 7.1.0 release. No delivery dates are assigned.
 
 ## Quick Start
 
-For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.1.0 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
+For the latest published SDK, run `cargo add neo3` and use the documentation for the version Cargo resolves. To build the 7.1.1 source tree, check out this repository next to your application and add these dependencies to your application's `Cargo.toml`.
 
 ```toml
 [dependencies]

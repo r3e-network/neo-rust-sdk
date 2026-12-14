@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.1.1] - 2026-12-14
+
+### Changed
+
+- Modularized large SDK, client, contract, wallet, error, and CLI source files into focused submodules (`src/neo_error/unified/`, `src/neo_builder/transaction/transaction_builder/`, `src/neo_clients/rpc/rpc_client/`, `src/neo_types/serde_with_utils/`, `src/neo_wallets/wallet/wallet/`, `src/sdk/{balance,config,decimal,submission,hd_wallet/,transaction_simulator/,websocket/}`, `src/neo_protocol/test_node/`, and `neo-cli/src/commands/{blockchain,contract,neofs,network,wallet}/`) while preserving all public APIs and CLI behavior.
+- Removed unused legacy modules, dead code, and obsolete `CliError` variants (`src/neo_clients/ext/dev_rpc.rs`, `src/neo_clients/rx/`, `src/neo_clients/mock_blocks.rs`, `neo-cli/src/config/`, unused `neo-cli/src/utils/` helpers).
+- Deduplicated shared infrastructure: unified monitoring HTTP responder (`src/monitoring/http_server.rs`) with zero body cloning, macro-generated contract/token/signer/event-query delegation, shared signing/hash helpers in `neo-cli`, and zero-allocation/parallel improvements in `InteropService`, `AccountSigner::hash`, and NEP-2 wallet encryption/decryption.
+
+### Fixed
+
+- Prevented duplicate error output when `neo-cli fs` commands fail.
+- Aligned `neo-cli tools hash` CLI help text with its supported hash algorithms and removed unnecessary `async` overhead from local-only `tools` handlers.
+
 ## [7.1.0] - 2026-12-14
 
 ### Changed

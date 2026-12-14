@@ -1,6 +1,6 @@
 # Installation Guide
 
-## Build the 7.1.0 source tree
+## Build the 7.1.1 source tree
 
 Use Rust 1.100.0 or newer with Cargo (no nightly or compiler workaround required with `neo-vm 0.25.0`). From the repository root, run `cargo test --locked -p neo3 --lib`.
 
