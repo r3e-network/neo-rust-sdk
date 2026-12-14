@@ -1,20 +1,22 @@
 use std::hash::{Hash, Hasher};
 
-use super::signer::validate_signer_serialization;
+use super::signer::{
+	canonical_signer_size, decode_canonical_signer, to_canonical_signer,
+	validate_signer_serialization,
+};
 use crate::{
 	builder::{
 		SignerTrait, SignerType, TransactionError, WitnessRule, WitnessScope, hash_rules,
-		script_hash_from_uint160, uint160_from_script_hash,
+		script_hash_from_uint160,
 	},
 	codec::{Decoder, Encoder, NeoSerializable},
-	crypto::{PublicKeyExtension, Secp256r1PublicKey},
+	crypto::Secp256r1PublicKey,
 	deserialize_scope, deserialize_script_hash, deserialize_vec_script_hash,
 	neo_protocol::{Account, AccountTrait},
 	neo_types::{deserialize_vec_public_key, serialize_vec_public_key},
 	serialize_scope, serialize_script_hash, serialize_vec_script_hash,
 };
 use getset::{Getters, Setters};
-use neo3_codec::{MemoryReader, Serializable};
 use neo3_protocol::payloads::Signer as CanonicalSigner;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
@@ -114,17 +116,7 @@ impl AccountSigner {
 	/// SDK big-endian script hashes to canonical little-endian `UInt160`s.
 	#[must_use]
 	pub fn to_canonical(&self) -> CanonicalSigner {
-		CanonicalSigner {
-			account: uint160_from_script_hash(&self.signer_hash),
-			scopes: self.scope,
-			allowed_contracts: self
-				.allowed_contracts
-				.iter()
-				.map(uint160_from_script_hash)
-				.collect(),
-			allowed_groups: self.allowed_groups.clone(),
-			rules: self.rules.clone(),
-		}
+		to_canonical_signer(self)
 	}
 
 	/// Restores an SDK signer from the canonical node payload (the inverse
@@ -152,7 +144,7 @@ impl NeoSerializable for AccountSigner {
 
 	/// Size of the canonical wire encoding (`neo3_protocol::Signer`).
 	fn size(&self) -> usize {
-		Serializable::size(&self.to_canonical())
+		canonical_signer_size(self)
 	}
 
 	/// Encodes through the canonical wire codec (`neo3_protocol::Signer`).
@@ -171,25 +163,7 @@ impl NeoSerializable for AccountSigner {
 	where
 		Self: Sized,
 	{
-		// Parse with the canonical codec on a copy of the decoder, then
-		// advance the real decoder by exactly the bytes the signer used.
-		let bytes = reader.remaining_slice();
-		let mut memory_reader = MemoryReader::new(bytes);
-		let canonical = <CanonicalSigner as Serializable>::deserialize(&mut memory_reader)
-			.map_err(|err| {
-				TransactionError::TransactionConfiguration(format!(
-					"Invalid account signer: {}",
-					err
-				))
-			})?;
-		let consumed = bytes.len() - memory_reader.remaining();
-		reader.advance(consumed).map_err(|err| {
-			TransactionError::TransactionConfiguration(format!(
-				"Failed to consume account signer: {}",
-				err
-			))
-		})?;
-		Ok(Self::from_canonical(canonical))
+		Ok(Self::from_canonical(decode_canonical_signer(reader, "account signer")?))
 	}
 
 	fn to_array(&self) -> Vec<u8> {
@@ -216,13 +190,8 @@ impl Hash for AccountSigner {
 		self.signer_hash.hash(state);
 		self.scope.hash(state);
 		self.allowed_contracts.hash(state);
-		for group in self.allowed_groups.iter() {
-			group.to_vec().hash(state);
-		}
-		// self.allowed_groups.to_vec().hash(state);
+		self.allowed_groups.hash(state);
 		hash_rules(&self.rules, state);
-		// self.account.hash(state);
-		// self.scope.hash(state);
 	}
 }
 

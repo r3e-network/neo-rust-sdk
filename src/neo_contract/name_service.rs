@@ -541,21 +541,7 @@ impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoNameService<'a, P> {
 	}
 }
 
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NeoNameService<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(NeoNameService);
 
 impl<'a, P: JsonRpcProvider> NonFungibleTokenTrait<'a, P> for NeoNameService<'a, P> {}
 

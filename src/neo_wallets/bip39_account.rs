@@ -98,23 +98,7 @@ impl Bip39Account {
 			Mnemonic::generate_in_with(&mut rng, Language::English, 24).map_err(|e| {
 				Box::<dyn std::error::Error>::from(format!("Failed to generate mnemonic: {e}"))
 			})?;
-		let seed = zeroize::Zeroizing::new(mnemonic.to_seed(password));
-
-		let mut hasher = Sha256::new();
-		hasher.update(seed.as_ref());
-		let private_key = zeroize::Zeroizing::new(hasher.finalize());
-
-		let key_pair = KeyPair::from_private_key(private_key.as_ref()).map_err(|e| {
-			Box::<dyn std::error::Error>::from(format!("Failed to create key pair: {e}"))
-		})?;
-		let account = Account::from_key_pair(key_pair.clone(), None, None).map_err(|e| {
-			Box::<dyn std::error::Error>::from(format!(
-				"Failed to create account from key pair: {}",
-				e
-			))
-		})?;
-
-		Ok(Self { account, mnemonic: mnemonic.to_string() })
+		Self::from_mnemonic(password, mnemonic)
 	}
 
 	/// Recovers a neo account from an existing BIP-39 mnemonic phrase and password.
@@ -142,6 +126,13 @@ impl Bip39Account {
 		mnemonic: &str,
 	) -> Result<Self, Box<dyn std::error::Error>> {
 		let mnemonic = Mnemonic::parse_in(Language::English, mnemonic)?;
+		Self::from_mnemonic(password, mnemonic)
+	}
+
+	fn from_mnemonic(
+		password: &str,
+		mnemonic: Mnemonic,
+	) -> Result<Self, Box<dyn std::error::Error>> {
 		let seed = zeroize::Zeroizing::new(mnemonic.to_seed(password));
 
 		let mut hasher = Sha256::new();
@@ -151,10 +142,9 @@ impl Bip39Account {
 		let key_pair = KeyPair::from_private_key(private_key.as_ref()).map_err(|e| {
 			Box::<dyn std::error::Error>::from(format!("Failed to create key pair: {e}"))
 		})?;
-		let account = Account::from_key_pair(key_pair.clone(), None, None).map_err(|e| {
+		let account = Account::from_key_pair(key_pair, None, None).map_err(|e| {
 			Box::<dyn std::error::Error>::from(format!(
-				"Failed to create account from key pair: {}",
-				e
+				"Failed to create account from key pair: {e}"
 			))
 		})?;
 

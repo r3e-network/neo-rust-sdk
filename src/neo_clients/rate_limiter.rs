@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 #![allow(deprecated)]
 
 use crate::neo_error::{Neo3Error, NetworkError};
@@ -10,10 +9,6 @@ use tokio::time::sleep;
 
 /// Rate limiter for RPC calls to prevent overwhelming the network
 pub struct RateLimiter {
-	/// Maximum requests per window
-	max_requests: u32,
-	/// Time window for rate limiting
-	window: Duration,
 	/// Semaphore for concurrent request limiting
 	semaphore: Semaphore,
 	/// Token bucket for rate limiting
@@ -67,8 +62,6 @@ impl RateLimiter {
 		}
 
 		Self {
-			max_requests,
-			window,
 			semaphore,
 			bucket: Mutex::new(TokenBucket {
 				capacity: max_requests,
@@ -281,16 +274,16 @@ mod tests {
 		assert!(tokens < 100.0); // Some tokens consumed
 	}
 
-	#[test]
-	fn test_builder() {
+	#[tokio::test]
+	async fn test_builder() {
 		let limiter = RateLimiterBuilder::new()
 			.max_requests(50)
 			.window(Duration::from_secs(2))
 			.max_concurrent(15)
 			.build();
 
-		assert_eq!(limiter.max_requests, 50);
-		assert_eq!(limiter.window, Duration::from_secs(2));
+		assert_eq!(limiter.available_tokens().await, 50.0);
+		assert_eq!(limiter.semaphore.available_permits(), 15);
 	}
 
 	#[tokio::test]

@@ -9,7 +9,6 @@
 mod deposit;
 pub use deposit::NotaryDepositSnapshot;
 
-use async_trait::async_trait;
 use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
@@ -256,22 +255,7 @@ impl<'a, P: JsonRpcProvider + 'static> NotaryContract<'a, P> {
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NotaryContract<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(NotaryContract);
 
 #[cfg(test)]
 mod tests {

@@ -108,13 +108,11 @@ mod connection_pool;
 /// Errors
 mod errors;
 mod ext;
-mod mock_blocks;
 #[cfg(any(test, feature = "mock"))]
 mod mock_client;
 mod production_client;
 mod rate_limiter;
 mod rpc;
-mod rx;
 mod token_response;
 /// Crate utilities and type aliases
 mod utils;

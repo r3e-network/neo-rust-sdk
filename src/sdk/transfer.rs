@@ -1,8 +1,8 @@
 //! Single-call NEP-17 transfer preparation, simulation and submission.
 
 use super::{
-	DEFAULT_RETRY_DELAY, FeePolicy, Neo, Token, TxHash, invalid_address_error,
-	no_default_account_error, send_tx_with_retry, transaction_window,
+	FeePolicy, Neo, Token, TxHash, invalid_address_error, no_default_account_error,
+	submission::sign_and_send_plan,
 };
 use crate::{
 	neo_builder::{AccountSigner, TransactionBuilder, TransactionError},
@@ -115,25 +115,24 @@ pub(super) async fn submit(
 	let builder = prepare(client, sender, to, amount, &token, memo, sponsor).await?;
 	// Sponsored fees are controlled by the sponsor's own policy.
 	let policy = if sponsor.is_some() { FeePolicy::default() } else { fee_policy };
-	let plan = builder
-		.with_fee_policy(policy)
-		.prepare_signing()
-		.map_err(|e| NeoError::transaction("Cannot sign transfer", e))?;
-	let (expiry, magic) = transaction_window(client, max_attempts, 5760, wallet).await?;
-	let mut tx = plan
-		.valid_until_block(expiry)
-		.map_err(|e| NeoError::transaction("Invalid valid-until-block", e))?
-		.sign_with_checks(magic, true, |system, network| {
+	let result = sign_and_send_plan(
+		client,
+		builder,
+		policy,
+		max_attempts,
+		5760,
+		wallet,
+		true,
+		|system, network| {
 			if let Some(config) = sponsor {
 				config.permits_transaction_fee(system, network)?;
 			}
 			Ok(())
-		})
-		.await
-		.map_err(|e| NeoError::transaction("Failed to sign transfer", e))?;
-	let result =
-		send_tx_with_retry(&mut tx, max_attempts, DEFAULT_RETRY_DELAY, "send transfer transaction")
-			.await?;
+		},
+		"transfer",
+		"send transfer transaction",
+	)
+	.await?;
 	Ok(result.hash)
 }
 

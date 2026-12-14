@@ -21,12 +21,8 @@ use sha2::{Digest, Sha256};
 const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const NEO_N3_ADDRESS_VERSION: u8 = 53;
 
-fn strip_hex_prefix(input: &str) -> &str {
-	input.strip_prefix("0x").or_else(|| input.strip_prefix("0X")).unwrap_or(input)
-}
-
 fn decode_hex_input(input: &str) -> Result<Vec<u8>, CliError> {
-	hex::decode(strip_hex_prefix(input)).map_err(|e| CliError::InvalidInput(e.to_string()))
+	hex::decode(super::strip_hex_prefix(input)).map_err(|e| CliError::InvalidInput(e.to_string()))
 }
 
 fn encode_base58(data: &[u8]) -> String {
@@ -171,8 +167,8 @@ pub enum ToolsCommands {
 		#[arg(short, long, help = "Data to hash")]
 		input: String,
 
-		/// Hash algorithm (sha256, ripemd160, sha1, md5)
-		#[arg(short, long, default_value = "sha256", help = "Hash algorithm")]
+		/// Hash algorithm (sha256, ripemd160)
+		#[arg(short, long, default_value = "sha256", help = "Hash algorithm (sha256, ripemd160)")]
 		algorithm: String,
 
 		/// Input format (text, hex, file)
@@ -289,37 +285,31 @@ pub enum ToolsCommands {
 pub async fn handle_tools_command(args: ToolsArgs, _state: &mut CliState) -> Result<(), CliError> {
 	match args.command {
 		ToolsCommands::Encode { input, format, input_format } => {
-			handle_encode(input, format, input_format).await
+			handle_encode(input, format, input_format)
 		},
 		ToolsCommands::Decode { input, format, output_format } => {
-			handle_decode(input, format, output_format).await
+			handle_decode(input, format, output_format)
 		},
 		ToolsCommands::Hash { input, algorithm, input_format, output_format } => {
-			handle_hash(input, algorithm, input_format, output_format).await
+			handle_hash(input, algorithm, input_format, output_format)
 		},
-		ToolsCommands::Convert { input, from, to } => handle_convert(input, from, to).await,
-		ToolsCommands::Address { pubkey, version } => {
-			handle_address_generation(pubkey, version).await
-		},
-		ToolsCommands::ValidateAddress { address } => handle_validate_address(address).await,
-		ToolsCommands::ScriptHash { script } => handle_script_hash(script).await,
-		ToolsCommands::Random { bytes, format } => handle_random_generation(bytes, format).await,
+		ToolsCommands::Convert { input, from, to } => handle_convert(input, from, to),
+		ToolsCommands::Address { pubkey, version } => handle_address_generation(pubkey, version),
+		ToolsCommands::ValidateAddress { address } => handle_validate_address(address),
+		ToolsCommands::ScriptHash { script } => handle_script_hash(script),
+		ToolsCommands::Random { bytes, format } => handle_random_generation(bytes, format),
 		ToolsCommands::VerifySignature { message, signature, pubkey } => {
-			handle_verify_signature(message, signature, pubkey).await
+			handle_verify_signature(message, signature, pubkey)
 		},
 		ToolsCommands::CalculateFee { size, fee_per_byte, system_fee } => {
-			handle_calculate_fee(size, fee_per_byte, system_fee).await
+			handle_calculate_fee(size, fee_per_byte, system_fee)
 		},
-		ToolsCommands::FormatJson { input, compact } => handle_format_json(input, compact).await,
+		ToolsCommands::FormatJson { input, compact } => handle_format_json(input, compact),
 	}
 }
 
 /// Encode data in various formats
-async fn handle_encode(
-	input: String,
-	format: String,
-	input_format: String,
-) -> Result<(), CliError> {
+fn handle_encode(input: String, format: String, input_format: String) -> Result<(), CliError> {
 	print_section_header("Data Encoding");
 
 	let data = parse_tool_input(&input, &input_format)?;
@@ -350,11 +340,7 @@ async fn handle_encode(
 }
 
 /// Decode data from various formats
-async fn handle_decode(
-	input: String,
-	format: String,
-	output_format: String,
-) -> Result<(), CliError> {
+fn handle_decode(input: String, format: String, output_format: String) -> Result<(), CliError> {
 	print_section_header("Data Decoding");
 
 	let decoded = parse_tool_input(&input, &format)?;
@@ -394,7 +380,7 @@ async fn handle_decode(
 }
 
 /// Generate hash of data
-async fn handle_hash(
+fn handle_hash(
 	input: String,
 	algorithm: String,
 	input_format: String,
@@ -454,7 +440,7 @@ async fn handle_hash(
 }
 
 /// Generate random data
-async fn handle_random_generation(bytes: usize, format: String) -> Result<(), CliError> {
+fn handle_random_generation(bytes: usize, format: String) -> Result<(), CliError> {
 	print_section_header("Random Data Generation");
 
 	use rand::RngCore;
@@ -491,11 +477,7 @@ async fn handle_random_generation(bytes: usize, format: String) -> Result<(), Cl
 }
 
 /// Calculate transaction fee
-async fn handle_calculate_fee(
-	size: u64,
-	fee_per_byte: u64,
-	system_fee: u64,
-) -> Result<(), CliError> {
+fn handle_calculate_fee(size: u64, fee_per_byte: u64, system_fee: u64) -> Result<(), CliError> {
 	print_section_header("Transaction Fee Calculation");
 
 	let network_fee = size * fee_per_byte;
@@ -530,7 +512,7 @@ async fn handle_calculate_fee(
 }
 
 /// Format JSON data
-async fn handle_format_json(input: String, compact: bool) -> Result<(), CliError> {
+fn handle_format_json(input: String, compact: bool) -> Result<(), CliError> {
 	print_section_header("JSON Formatting");
 
 	let parsed: serde_json::Value = serde_json::from_str(&input)
@@ -561,7 +543,7 @@ async fn handle_format_json(input: String, compact: bool) -> Result<(), CliError
 	Ok(())
 }
 
-async fn handle_convert(input: String, from: String, to: String) -> Result<(), CliError> {
+fn handle_convert(input: String, from: String, to: String) -> Result<(), CliError> {
 	print_section_header("Format Conversion");
 
 	let data = parse_tool_input(&input, &from)?;
@@ -581,7 +563,7 @@ async fn handle_convert(input: String, from: String, to: String) -> Result<(), C
 	Ok(())
 }
 
-async fn handle_address_generation(pubkey: String, version: u8) -> Result<(), CliError> {
+fn handle_address_generation(pubkey: String, version: u8) -> Result<(), CliError> {
 	print_section_header("Neo Address Generation");
 
 	if version != NEO_N3_ADDRESS_VERSION {
@@ -621,7 +603,7 @@ async fn handle_address_generation(pubkey: String, version: u8) -> Result<(), Cl
 	Ok(())
 }
 
-async fn handle_validate_address(address: String) -> Result<(), CliError> {
+fn handle_validate_address(address: String) -> Result<(), CliError> {
 	print_section_header("Neo Address Validation");
 
 	let script_hash = address
@@ -648,7 +630,7 @@ async fn handle_validate_address(address: String) -> Result<(), CliError> {
 	Ok(())
 }
 
-async fn handle_script_hash(script: String) -> Result<(), CliError> {
+fn handle_script_hash(script: String) -> Result<(), CliError> {
 	print_section_header("Script Hash");
 
 	let script_bytes = decode_hex_input(&script)?;
@@ -677,7 +659,7 @@ async fn handle_script_hash(script: String) -> Result<(), CliError> {
 	Ok(())
 }
 
-async fn handle_verify_signature(
+fn handle_verify_signature(
 	message: String,
 	signature: String,
 	pubkey: String,

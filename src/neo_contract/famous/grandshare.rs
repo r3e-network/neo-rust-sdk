@@ -1,6 +1,4 @@
-use async_trait::async_trait;
 use hex_literal::hex;
-use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
@@ -8,9 +6,9 @@ use crate::neo_types::{
 	serialize_script_hash,
 };
 use crate::{
-	builder::{AccountSigner, TransactionBuilder},
+	builder::TransactionBuilder,
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{ContractError, SmartContractTrait},
+	neo_contract::{ContractError, SmartContractTrait, traits::with_sender},
 	neo_protocol::Account,
 };
 
@@ -97,13 +95,7 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::SUBMIT_PROPOSAL, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Votes on a proposal in GrandShare
@@ -129,13 +121,7 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::VOTE, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Funds a project in GrandShare
@@ -161,13 +147,7 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::FUND_PROJECT, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Claims funds from a funded project in GrandShare
@@ -188,29 +168,8 @@ impl<'a, P: JsonRpcProvider + 'static> GrandShareContract<'a, P> {
 		let params = vec![ContractParameter::integer(project_id.into())];
 
 		let builder = self.invoke_function(Self::CLAIM_FUNDS, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for GrandShareContract<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(GrandShareContract);

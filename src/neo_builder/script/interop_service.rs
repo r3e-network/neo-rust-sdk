@@ -1,7 +1,7 @@
 use strum::IntoEnumIterator;
-use strum_macros::{Display, EnumIter, EnumString};
+use strum_macros::{Display, EnumIter, EnumString, IntoStaticStr};
 
-#[derive(EnumString, EnumIter, Display, Copy, Clone, PartialEq, Eq)]
+#[derive(EnumString, EnumIter, Display, IntoStaticStr, Copy, Clone, PartialEq, Eq)]
 pub enum InteropService {
 	#[strum(serialize = "System.Crypto.CheckSig")]
 	SystemCryptoCheckSig,
@@ -74,6 +74,16 @@ pub enum InteropService {
 }
 
 impl InteropService {
+	/// Returns the canonical static string name of this interop service.
+	pub fn as_str(&self) -> &'static str {
+		(*self).into()
+	}
+
+	/// Returns the 32-bit little-endian interop hash integer.
+	pub fn hash_u32(&self) -> u32 {
+		neo3_vm::interop_hash(self.as_str())
+	}
+
 	/// Returns the 4-byte syscall hash (hex-encoded) for this service.
 	///
 	/// The digest algorithm is the node's `neo3_vm::interop_hash` so the SDK
@@ -81,7 +91,7 @@ impl InteropService {
 	/// four SHA-256 digest bytes in little-endian order, matching C#
 	/// `InteropService.ComputeHash` and the known-hash table used by the VM.
 	pub fn hash_bytes(&self) -> [u8; 4] {
-		neo3_vm::interop_hash(&self.to_string()).to_le_bytes()
+		self.hash_u32().to_le_bytes()
 	}
 
 	/// Hexadecimal spelling of the four syscall bytes.

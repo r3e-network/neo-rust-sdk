@@ -59,15 +59,6 @@ pub type AsyncProviderResult<'a, T> = Pin<Box<dyn Future<Output = ProviderResult
 #[cfg(target_arch = "wasm32")]
 pub type AsyncProviderResult<'a, T> = Pin<Box<dyn Future<Output = ProviderResult<T>> + 'a>>;
 
-// Helper type alias (internal)
-#[allow(dead_code)]
-#[cfg(target_arch = "wasm32")]
-pub(crate) type PinBoxFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ProviderError>> + 'a>>;
-#[allow(dead_code)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type PinBoxFut<'a, T> =
-	Pin<Box<dyn Future<Output = Result<T, ProviderError>> + Send + 'a>>;
-
 /// Calls the future if `item` is None, otherwise returns a `futures::ok`
 pub async fn maybe<F, T, E>(item: Option<T>, f: F) -> Result<T, E>
 where

@@ -292,56 +292,9 @@ fn parse_query(query: &str) -> (Option<String>, Option<String>) {
 /// Prometheus exposition format. Returns immediately after binding the socket.
 #[cfg(feature = "metrics-prometheus")]
 pub async fn serve(config: PrometheusConfig) -> Result<(), Box<dyn std::error::Error>> {
-	use tokio::net::TcpListener;
-
 	let port = config.port;
 	store_config(config);
-
-	let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-	tracing::info!(port, "Prometheus /metrics endpoint listening");
-
-	tokio::spawn(async move {
-		loop {
-			match listener.accept().await {
-				Ok((stream, _peer)) => {
-					tokio::spawn(async move {
-						if let Err(e) = handle_connection(stream).await {
-							tracing::debug!(error = %e, "Prometheus connection error");
-						}
-					});
-				},
-				Err(e) => {
-					tracing::warn!(error = %e, "Prometheus accept error");
-				},
-			}
-		}
-	});
-
-	Ok(())
-}
-
-/// Handle a single HTTP connection: parse the request line + headers, then
-/// reply with metrics or an error status.
-#[cfg(feature = "metrics-prometheus")]
-async fn handle_connection(
-	mut stream: tokio::net::TcpStream,
-) -> Result<(), Box<dyn std::error::Error>> {
-	use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-	let io_timeout = std::time::Duration::from_secs(5);
-	let mut buf = vec![0u8; 8192];
-	let n = tokio::time::timeout(io_timeout, stream.read(&mut buf)).await??;
-	let request = String::from_utf8_lossy(&buf[..n]);
-
-	let (status, body, content_type) = route(&request);
-
-	let response = format!(
-		"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
-		len = body.len(),
-	);
-	tokio::time::timeout(io_timeout, stream.write_all(response.as_bytes())).await??;
-	tokio::time::timeout(io_timeout, stream.flush()).await??;
-	Ok(())
+	super::http_server::serve_http(port, "Prometheus /metrics endpoint", 8192, route).await
 }
 
 /// Route a raw HTTP request to a `(status_line, body, content_type)` tuple.

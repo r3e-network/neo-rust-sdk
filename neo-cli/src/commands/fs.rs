@@ -1,10 +1,8 @@
 use super::neofs::{self, endpoint_for_test, endpoint_url, validate_endpoint};
 use crate::{
 	errors::CliError,
-	utils::{
-		config::{ConfigFile, NeoFSEndpoint},
-		print_error, print_info, print_success,
-	},
+	utils::config::{ConfigFile, NeoFSEndpoint},
+	utils_core::{print_info, print_success},
 };
 use clap::{Args, Subcommand};
 use neo3::neo_fs::{
@@ -372,7 +370,6 @@ async fn handle_container_command(
 					print_info(&format!("Attributes: {:?}", container.attributes));
 				},
 				Err(e) => {
-					print_error(&format!("Failed to get container info: {}", e));
 					return Err(CliError::Network(format!("Failed to get container: {}", e)));
 				},
 			}
@@ -393,7 +390,6 @@ async fn handle_container_command(
 					}
 				},
 				Err(e) => {
-					print_error(&format!("Failed to list containers: {}", e));
 					return Err(CliError::Network(format!("Failed to list containers: {}", e)));
 				},
 			}
@@ -443,7 +439,6 @@ async fn handle_object_command(
 					print_success(&format!("File uploaded. Object ID: {}", object_id.0));
 				},
 				Err(e) => {
-					print_error(&format!("Failed to upload file: {}", e));
 					return Err(CliError::Network(format!("File upload failed: {}", e)));
 				},
 			}
@@ -481,7 +476,6 @@ async fn handle_object_command(
 					}
 				},
 				Err(e) => {
-					print_error(&format!("Failed to download object: {}", e));
 					return Err(CliError::Network(format!("Object download failed: {}", e)));
 				},
 			}
@@ -506,7 +500,6 @@ async fn handle_object_command(
 					}
 				},
 				Err(e) => {
-					print_error(&format!("Failed to list objects: {}", e));
 					return Err(CliError::Network(format!("Failed to list objects: {}", e)));
 				},
 			}
@@ -526,12 +519,10 @@ async fn handle_object_command(
 					if success {
 						print_success(&format!("Object deleted: {}", id));
 					} else {
-						print_error(&format!("Failed to delete object: {}", id));
-						return Err(CliError::Network("Object deletion failed".to_string()));
+						return Err(CliError::Network(format!("Failed to delete object: {}", id)));
 					}
 				},
 				Err(e) => {
-					print_error(&format!("Failed to delete object: {}", e));
 					return Err(CliError::Network(format!("Object deletion failed: {}", e)));
 				},
 			}

@@ -240,52 +240,20 @@ pub fn status() -> serde_json::Value {
 /// Spawns a background tokio task and returns once the socket is bound.
 #[cfg(feature = "metrics-prometheus")]
 pub async fn serve(cfg: HealthServerConfig) -> Result<(), Box<dyn std::error::Error>> {
-	use tokio::net::TcpListener;
-
 	let port = cfg.port;
 	let _ = CONFIG.set(cfg);
 	let _ = START_TIME.set(Instant::now());
 
-	let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-	tracing::info!(port, "Health check endpoints listening (/healthz, /readyz, /status)");
-
-	tokio::spawn(async move {
-		loop {
-			match listener.accept().await {
-				Ok((stream, _peer)) => {
-					tokio::spawn(async move {
-						if let Err(e) = handle_connection(stream).await {
-							tracing::debug!(error = %e, "Health server connection error");
-						}
-					});
-				},
-				Err(e) => tracing::warn!(error = %e, "Health server accept error"),
-			}
-		}
-	});
-
-	Ok(())
-}
-
-#[cfg(feature = "metrics-prometheus")]
-async fn handle_connection(
-	mut stream: tokio::net::TcpStream,
-) -> Result<(), Box<dyn std::error::Error>> {
-	use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-	let io_timeout = std::time::Duration::from_secs(5);
-	let mut buf = vec![0u8; 4096];
-	let n = tokio::time::timeout(io_timeout, stream.read(&mut buf)).await??;
-	let request = String::from_utf8_lossy(&buf[..n]);
-
-	let (status_line, body) = route(&request);
-	let response = format!(
-		"HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
-		len = body.len(),
-	);
-	tokio::time::timeout(io_timeout, stream.write_all(response.as_bytes())).await??;
-	tokio::time::timeout(io_timeout, stream.flush()).await??;
-	Ok(())
+	super::http_server::serve_http(
+		port,
+		"Health check endpoints (/healthz, /readyz, /status)",
+		4096,
+		|req| {
+			let (status, body) = route(req);
+			(status, body, "application/json")
+		},
+	)
+	.await
 }
 
 /// Route a raw HTTP request to a `(status_line, json_body)` tuple.

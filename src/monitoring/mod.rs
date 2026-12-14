@@ -7,6 +7,8 @@
 
 pub mod health;
 pub mod health_server;
+#[cfg(feature = "metrics-prometheus")]
+mod http_server;
 pub mod metrics;
 pub mod prometheus;
 pub mod tracing;

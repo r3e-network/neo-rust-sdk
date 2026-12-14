@@ -1,7 +1,6 @@
 //! Inspect NEP-17 token metadata and balances and submit token transfers.
 
 pub mod tokens;
-mod types;
 pub mod utils;
 
 use crate::{commands::wallet::CliState, errors::CliError};

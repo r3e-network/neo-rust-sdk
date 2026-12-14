@@ -8,32 +8,21 @@ use super::utils::{
 	resolve_token_to_scripthash_with_network,
 };
 use crate::commands::{
-	display_amount, submit_transaction, transaction_expiry, validate_transfer_result,
+	build_and_sign_contract_call, display_amount, resolve_signing_account, submit_transaction,
+	validate_transfer_result,
 };
-use crate::utils_core::{prompt_password, prompt_yes_no};
+use crate::utils_core::{print_info, print_success, prompt_yes_no};
 use crate::{commands::wallet::CliState, errors::CliError};
-use colored::*;
 use neo3::{
-	builder::{AccountSigner, CallFlags, ScriptBuilder, Signer},
+	builder::{AccountSigner, CallFlags, Signer},
 	neo_clients::{APITrait, HttpProvider, JsonRpcProvider, RpcClient},
 	neo_contract::{FungibleTokenContract, FungibleTokenTrait, TokenTrait},
-	neo_protocol::AccountTrait,
 	neo_types::AddressExtension,
 	neo_wallets::WalletTrait,
 	prelude::*,
 };
 use primitive_types::{H160, H256};
-use rand;
 use std::str::FromStr;
-
-// Local helper functions
-fn print_success(message: &str) {
-	println!("{}", message.green());
-}
-
-fn print_info(message: &str) {
-	println!("{}", message.blue());
-}
 
 async fn optional_name(client: &RpcClient<HttpProvider>, hash: H160) -> Option<String> {
 	let result = client.invoke_function(&hash, "name".into(), vec![], None).await.ok()?;
@@ -209,30 +198,19 @@ pub async fn transfer_token(
 		return Err(CliError::UserCancelled("Transaction cancelled by user".into()));
 	}
 
-	let prompted;
-	let password = match state.wallet_password.as_deref() {
-		Some(password) => password,
-		None if account.key_pair().is_none() => {
-			prompted = prompt_password("Enter wallet password")?;
-			&prompted
-		},
-		None => "",
-	};
-	let account = wallet
-		.account_for_signing(&sender, password)
-		.map_err(|err| CliError::Wallet(err.to_string()))?;
-
-	let signers = vec![Signer::from(AccountSigner::called_by_entry(&account)?)];
-	let mut script = ScriptBuilder::new();
-	script.contract_call(&token_hash, "transfer", &params, Some(CallFlags::ALL))?;
-	let mut tx = neo3::builder::TransactionBuilder::with_client(rpc_client)
-		.nonce(rand::random::<u32>())?
-		.valid_until_block(transaction_expiry(rpc_client, wallet).await?)?
-		.set_script(Some(script.to_bytes()))
-		.set_signers(signers)?
-		.set_additional_network_fee(extra)
-		.sign_transfer()
-		.await?;
+	let account = resolve_signing_account(wallet, state.wallet_password.as_deref(), &sender)?;
+	let mut tx = build_and_sign_contract_call(
+		rpc_client,
+		wallet,
+		&account,
+		&token_hash,
+		"transfer",
+		&params,
+		Some(CallFlags::ALL),
+		Some(extra),
+		true,
+	)
+	.await?;
 	let tx_id = submit_transaction(&mut tx).await?;
 	print_success(&format!("Transaction submitted: {tx_id:#x}"));
 	if prompt_yes_no("Wait for transaction confirmation?")? {

@@ -18,9 +18,6 @@ pub enum CliError {
 	#[error("File system error: {0}")]
 	FileSystem(String),
 
-	#[error("JSON error: {0}")]
-	Json(String),
-
 	#[error("Network error: {0}")]
 	Network(String),
 
@@ -57,20 +54,8 @@ pub enum CliError {
 	#[error("Builder error: {0}")]
 	Builder(String),
 
-	#[error("Unknown error: {0}")]
-	Unknown(String),
-
 	#[error("Invalid input: {0}")]
 	InvalidInput(String),
-
-	#[error("Invalid format: {0}")]
-	InvalidFormat(String),
-
-	#[error("Provider error: {0}")]
-	Provider(String),
-
-	#[error("External error: {0}")]
-	External(String),
 
 	#[error("User cancelled: {0}")]
 	UserCancelled(String),

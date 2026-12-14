@@ -46,12 +46,12 @@ pub struct EventArgs {
 }
 
 fn parse_contract(value: &str) -> Result<H160, String> {
-	super::blockchain::parse_h160(value, "contract hash").map_err(|err| err.to_string())
+	super::parse_h160(value, "contract hash").map_err(|err| err.to_string())
 }
 
 fn parse_account(value: &str) -> Result<H160, String> {
 	H160::from_address(value)
-		.or_else(|_| super::blockchain::parse_h160(value, "account hash"))
+		.or_else(|_| super::parse_h160(value, "account hash"))
 		.map_err(|_| "Expected an N3 address or a 20-byte account hash".to_owned())
 }
 
@@ -234,7 +234,7 @@ pub struct SubscribeArgs {
 }
 
 fn parse_container(value: &str) -> Result<primitive_types::H256, String> {
-	super::blockchain::parse_h256(value, "container hash").map_err(|err| err.to_string())
+	super::parse_h256(value, "container hash").map_err(|err| err.to_string())
 }
 
 pub(super) fn ws_endpoint(rpc: &str, native: bool) -> Result<String, CliError> {

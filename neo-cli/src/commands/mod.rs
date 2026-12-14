@@ -12,11 +12,96 @@ pub mod wallet;
 
 use crate::errors::CliError;
 use neo3::{
-	neo_builder::Transaction,
+	neo_builder::{
+		AccountSigner, CallFlags, ScriptBuilder, ScriptBuilderExt, Signer, Transaction,
+		TransactionBuilder,
+	},
 	neo_clients::{JsonRpcProvider, RpcClient},
+	neo_protocol::{Account, AccountTrait},
+	neo_types::{ContractParameter, ScriptHashExtension},
 	neo_wallets::Wallet,
 };
-use primitive_types::H256;
+use primitive_types::{H160, H256};
+
+pub(crate) fn strip_hex_prefix(input: &str) -> &str {
+	input.strip_prefix("0x").or_else(|| input.strip_prefix("0X")).unwrap_or(input)
+}
+
+pub(crate) fn parse_h160(input: &str, label: &str) -> Result<H160, CliError> {
+	let bytes = hex::decode(strip_hex_prefix(input))
+		.map_err(|e| CliError::Input(format!("Invalid {label} hex: {e}")))?;
+	if bytes.len() != 20 {
+		return Err(CliError::Input(format!("{label} must be 20 bytes")));
+	}
+	Ok(H160::from_slice(&bytes))
+}
+
+pub(crate) fn parse_h256(input: &str, label: &str) -> Result<H256, CliError> {
+	let bytes = hex::decode(strip_hex_prefix(input))
+		.map_err(|e| CliError::Input(format!("Invalid {label} hex: {e}")))?;
+	if bytes.len() != 32 {
+		return Err(CliError::Input(format!("{label} must be 32 bytes")));
+	}
+	Ok(H256::from_slice(&bytes))
+}
+
+pub(crate) fn parse_account_hash(account: &str) -> Result<H160, CliError> {
+	if strip_hex_prefix(account).len() == 40
+		|| account.starts_with("0x")
+		|| account.starts_with("0X")
+	{
+		parse_h160(account, "account hash")
+	} else {
+		H160::from_address(account)
+			.map_err(|e| CliError::Input(format!("Invalid N3 account address: {e}")))
+	}
+}
+
+pub(crate) fn resolve_signing_account(
+	wallet: &Wallet,
+	cached_password: Option<&str>,
+	sender: &H160,
+) -> Result<Account, CliError> {
+	let prompted;
+	let password = match cached_password {
+		Some(value) => value,
+		None if wallet.get_account(sender).is_some_and(|a| a.key_pair().is_some()) => "",
+		None => {
+			prompted = crate::utils_core::prompt_password("Enter wallet password")?;
+			&prompted
+		},
+	};
+	wallet
+		.account_for_signing(sender, password)
+		.map_err(|err| CliError::Wallet(err.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_and_sign_contract_call<'a, P: JsonRpcProvider + 'static>(
+	client: &'a RpcClient<P>,
+	wallet: &Wallet,
+	account: &Account,
+	contract: &H160,
+	method: &str,
+	params: &[ContractParameter],
+	call_flags: Option<CallFlags>,
+	additional_network_fee: Option<u64>,
+	is_transfer: bool,
+) -> Result<Transaction<'a, P>, CliError> {
+	let signers = vec![Signer::from(AccountSigner::called_by_entry(account)?)];
+	let mut script = ScriptBuilder::new();
+	script.contract_call(contract, method, params, call_flags)?;
+	let mut builder = TransactionBuilder::with_client(client)
+		.nonce(rand::random::<u32>())?
+		.valid_until_block(transaction_expiry(client, wallet).await?)?
+		.set_script(Some(script.to_bytes()))
+		.set_signers(signers)?;
+	if let Some(extra) = additional_network_fee {
+		builder = builder.set_additional_network_fee(extra);
+	}
+	let tx = if is_transfer { builder.sign_transfer().await? } else { builder.sign().await? };
+	Ok(tx)
+}
 
 fn output_json(state: &wallet::CliState, result: &impl serde::Serialize) -> Result<(), CliError> {
 	use std::io::{self, Write};

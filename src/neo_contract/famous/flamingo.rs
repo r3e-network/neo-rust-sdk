@@ -1,6 +1,4 @@
-use async_trait::async_trait;
 use hex_literal::hex;
-use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
@@ -8,9 +6,9 @@ use crate::neo_types::{
 	serialize_script_hash,
 };
 use crate::{
-	builder::{AccountSigner, TransactionBuilder},
+	builder::TransactionBuilder,
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{ContractError, SmartContractTrait},
+	neo_contract::{ContractError, SmartContractTrait, traits::with_sender},
 	neo_protocol::Account,
 };
 
@@ -102,13 +100,7 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::SWAP, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Adds liquidity to a Flamingo Finance liquidity pool
@@ -140,13 +132,7 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::ADD_LIQUIDITY, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Removes liquidity from a Flamingo Finance liquidity pool
@@ -175,13 +161,7 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		];
 
 		let builder = self.invoke_function(Self::REMOVE_LIQUIDITY, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Stakes tokens on Flamingo Finance
@@ -205,13 +185,7 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 			vec![ContractParameter::h160(token), ContractParameter::integer(amount.into())];
 
 		let builder = self.invoke_function(Self::STAKE, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Claims rewards from Flamingo Finance
@@ -230,29 +204,8 @@ impl<'a, P: JsonRpcProvider + 'static> FlamingoContract<'a, P> {
 		let params = vec![];
 
 		let builder = self.invoke_function(Self::CLAIM_REWARDS, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for FlamingoContract<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(FlamingoContract);

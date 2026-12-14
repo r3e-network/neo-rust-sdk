@@ -36,8 +36,7 @@ mod utils_core;
 
 // Re-export utility functions
 pub use utils_core::{
-	ensure_account_loaded, print_error, print_info, print_success, print_warning, prompt_password,
-	prompt_yes_no,
+	print_error, print_info, print_success, print_warning, prompt_password, prompt_yes_no,
 };
 
 // Import config functions

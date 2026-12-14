@@ -1,19 +1,17 @@
-use super::{blockchain::parse_h160, display_amount, output_json};
+use super::{
+	build_and_sign_contract_call, display_amount, output_json, parse_h160, resolve_signing_account,
+};
 use crate::{
 	commands::wallet::CliState,
 	errors::CliError,
-	utils_core::{
-		create_table, print_info, print_section_header, print_success, prompt_password,
-		prompt_yes_no,
-	},
+	utils_core::{create_table, print_info, print_section_header, print_success, prompt_yes_no},
 };
 use clap::{Args, Subcommand};
 use comfy_table::{Cell, Color};
 use neo3::{
-	builder::{AccountSigner, ScriptBuilder, ScriptBuilderExt, Signer, TransactionBuilder},
+	builder::{AccountSigner, Signer},
 	neo_clients::APITrait,
 	neo_contract::{NftContract, NonFungibleTokenTrait, TokenTrait},
-	neo_protocol::AccountTrait,
 	neo_types::{
 		AddressExtension, ContractParameter, ContractParameterExt, ScriptHashExtension, StackItem,
 		script_hash_from_uint160,
@@ -394,29 +392,19 @@ async fn send_nft_transaction(
 		return Err(CliError::UserCancelled("NFT transaction cancelled by user".into()));
 	}
 	let wallet = wallet.ok_or(CliError::NoWallet)?;
-	let prompted;
-	let password = match state.wallet_password.as_deref() {
-		Some(value) => value,
-		None if wallet.get_account(&sender).is_some_and(|a| a.key_pair().is_some()) => "",
-		None => {
-			prompted = prompt_password("Enter wallet password")?;
-			&prompted
-		},
-	};
-	let account = wallet
-		.account_for_signing(&sender, password)
-		.map_err(|e| CliError::Wallet(e.to_string()))?;
-	let signers = vec![Signer::from(AccountSigner::called_by_entry(&account)?)];
-	let script = ScriptBuilder::new()
-		.contract_call(&contract_hash, method, &params, None)?
-		.to_bytes();
-	let builder = TransactionBuilder::with_client(client)
-		.nonce(rand::random::<u32>())?
-		.valid_until_block(super::transaction_expiry(client, wallet).await?)?
-		.set_script(Some(script))
-		.set_signers(signers)?;
-	let mut tx =
-		if method == "transfer" { builder.sign_transfer().await? } else { builder.sign().await? };
+	let account = resolve_signing_account(wallet, state.wallet_password.as_deref(), &sender)?;
+	let mut tx = build_and_sign_contract_call(
+		client,
+		wallet,
+		&account,
+		&contract_hash,
+		method,
+		&params,
+		None,
+		None,
+		method == "transfer",
+	)
+	.await?;
 	let tx_id = super::submit_transaction(&mut tx).await?;
 	print_success(&format!("NFT transaction submitted: {tx_id:#x}"));
 	Ok(())

@@ -1,9 +1,8 @@
-#![allow(dead_code)]
 // DeFi utilities for Neo CLI
 //
 // This module contains utility functions for DeFi operations
 
-use crate::{commands::wallet::CliState, errors::CliError};
+use crate::errors::CliError;
 use neo3::{
 	neo_clients::{HttpProvider, RpcClient},
 	neo_types::AddressExtension,
@@ -12,29 +11,6 @@ use neo3::{
 	sdk::DecimalAmount,
 };
 use std::{path::PathBuf, str::FromStr};
-
-/// Network type enum for CLI operations
-///
-/// This represents the different Neo N3 networks that can be used with the CLI
-pub enum NetworkType {
-	MainNet,
-	TestNet,
-	PrivateNet,
-}
-
-impl NetworkType {
-	/// Convert a network string to NetworkType
-	///
-	/// # Arguments
-	/// * `network` - Network name string ("MainNet", "TestNet", etc.)
-	pub fn from_network(network: &str) -> Self {
-		match network.to_lowercase().as_str() {
-			"mainnet" => NetworkType::MainNet,
-			"testnet" => NetworkType::TestNet,
-			_ => NetworkType::PrivateNet,
-		}
-	}
-}
 
 /// Network type for CLI operations compatible with wallet module
 ///
@@ -48,18 +24,6 @@ pub enum NetworkTypeCli {
 }
 
 impl NetworkTypeCli {
-	/// Create a NetworkTypeCli from a magic number
-	///
-	/// # Arguments
-	/// * `magic` - The network magic number
-	pub fn from_magic(magic: u32) -> Self {
-		match magic {
-			neo3::neo_config::NeoConstants::MAGIC_NUMBER_MAINNET => NetworkTypeCli::MainNet,
-			neo3::neo_config::NeoConstants::MAGIC_NUMBER_TESTNET => NetworkTypeCli::TestNet,
-			_ => NetworkTypeCli::Private,
-		}
-	}
-
 	/// Create NetworkTypeCli from a network string
 	///
 	/// # Arguments
@@ -70,16 +34,6 @@ impl NetworkTypeCli {
 			"testnet" => NetworkTypeCli::TestNet,
 			"neox" => NetworkTypeCli::NeoX,
 			_ => NetworkTypeCli::Private,
-		}
-	}
-
-	/// Convert this NetworkTypeCli to wallet Network enum string
-	pub fn to_network_string(&self) -> String {
-		match self {
-			NetworkTypeCli::MainNet => "MainNet".to_string(),
-			NetworkTypeCli::TestNet => "TestNet".to_string(),
-			NetworkTypeCli::NeoX => "NeoX".to_string(),
-			NetworkTypeCli::Private => "Private".to_string(),
 		}
 	}
 }
@@ -103,26 +57,6 @@ pub async fn load_wallet(
 	};
 
 	Ok(wallet)
-}
-
-/// Prepare a CLI state from an existing state
-pub fn prepare_state_from_existing(existing_state: &CliState) -> CliState {
-	let mut new_state = CliState { json_output: existing_state.json_output, ..CliState::default() };
-
-	// Copy over relevant state
-	if let Some(wallet) = &existing_state.wallet {
-		new_state.wallet = Some(wallet.clone());
-	}
-	new_state.wallet_path = existing_state.wallet_path.clone();
-	new_state.wallet_password = existing_state.wallet_password.clone();
-
-	if let Some(rpc_client) = &existing_state.rpc_client {
-		new_state.rpc_client = Some(rpc_client.clone());
-	}
-
-	new_state.network_type = existing_state.network_type.clone();
-
-	new_state
 }
 
 /// Get token hash for a token symbol based on network type
@@ -209,22 +143,6 @@ pub async fn resolve_token_to_scripthash_with_network(
 	))
 }
 
-/// Resolve token symbol or address to a string hash
-pub async fn resolve_token_hash(
-	token: &str,
-	rpc_client: &RpcClient<HttpProvider>,
-	network_type: NetworkTypeCli,
-) -> Result<String, CliError> {
-	let script_hash =
-		resolve_token_to_scripthash_with_network(token, rpc_client, network_type).await?;
-	Ok(format!("{script_hash:#x}"))
-}
-
-/// Helper function to load a wallet from state
-pub fn load_wallet_from_state(state: &mut CliState) -> Result<&mut Wallet, CliError> {
-	state.wallet.as_mut().ok_or(CliError::NoWallet)
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -241,8 +159,10 @@ mod tests {
 			for (symbol, token, decimals) in [("neo", Token::NEO, 0), ("GAS", Token::GAS, 8)] {
 				let hash = token.contract_hash();
 				assert_eq!(
-					resolve_token_hash(symbol, &client, network).await.unwrap(),
-					format!("{hash:#x}")
+					resolve_token_to_scripthash_with_network(symbol, &client, network)
+						.await
+						.unwrap(),
+					hash
 				);
 				assert_eq!(get_token_decimals(&hash, &client, network).await.unwrap(), decimals);
 			}

@@ -1,10 +1,9 @@
 use async_trait::async_trait;
-use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::{
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::traits::{FungibleTokenTrait, SmartContractTrait, TokenTrait},
+	neo_contract::traits::{FungibleTokenTrait, SmartContractTrait},
 	neo_types::{
 		ScriptHash,
 		serde_with_utils::{deserialize_script_hash, serialize_script_hash},
@@ -42,54 +41,8 @@ impl<'a, P: JsonRpcProvider> GasToken<'a, P> {
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for GasToken<'a, P> {
-	fn total_supply(&self) -> Option<u64> {
-		self.total_supply
-	}
-
-	fn set_total_supply(&mut self, total_supply: u64) {
-		self.total_supply = Option::from(total_supply);
-	}
-
-	fn decimals(&self) -> Option<u8> {
-		self.decimals
-	}
-
-	fn set_decimals(&mut self, decimals: u8) {
-		self.decimals = Option::from(decimals);
-	}
-
-	fn symbol(&self) -> Option<String> {
-		self.symbol.clone()
-	}
-
-	fn set_symbol(&mut self, symbol: String) {
-		self.symbol = Option::from(symbol);
-	}
-}
-
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for GasToken<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		if self.script_hash != script_hash {
-			self.script_hash = script_hash;
-			self.total_supply = None;
-			self.decimals = None;
-			self.symbol = None;
-		}
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_token_trait!(GasToken);
+crate::neo_contract::traits::impl_smart_contract_trait!(GasToken, cached_token);
 
 #[async_trait]
 impl<'a, P: JsonRpcProvider> FungibleTokenTrait<'a, P> for GasToken<'a, P> {}

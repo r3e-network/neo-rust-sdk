@@ -1,15 +1,13 @@
-use async_trait::async_trait;
 use hex_literal::hex;
-use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::neo_types::{
 	ContractParameter, ScriptHash, deserialize_script_hash, serialize_script_hash,
 };
 use crate::{
-	builder::{AccountSigner, TransactionBuilder},
+	builder::TransactionBuilder,
 	neo_clients::{JsonRpcProvider, RpcClient},
-	neo_contract::{ContractError, SmartContractTrait, TokenTrait},
+	neo_contract::{ContractError, SmartContractTrait, traits::with_sender},
 	neo_protocol::Account,
 };
 
@@ -107,13 +105,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 		let params = vec![ContractParameter::integer(amount.into())];
 
 		let builder = self.invoke_function(Self::WRAP, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Unwraps bNEO to NEO
@@ -134,13 +126,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 		let params = vec![ContractParameter::integer(amount.into())];
 
 		let builder = self.invoke_function(Self::UNWRAP, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Claims GAS rewards from holding bNEO
@@ -159,13 +145,7 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 		let params = vec![];
 
 		let builder = self.invoke_function(Self::CLAIM_GAS, params).await?;
-		let signer = AccountSigner::called_by_entry(account)
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-		let builder = builder
-			.set_signers(vec![signer.into()])
-			.map_err(|err| ContractError::RuntimeError(err.to_string()))?;
-
-		Ok(builder)
+		with_sender(builder, account)
 	}
 
 	/// Gets the current exchange rate between NEO and bNEO
@@ -180,51 +160,5 @@ impl<'a, P: JsonRpcProvider + 'static> NeoburgerContract<'a, P> {
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for NeoburgerContract<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		if self.script_hash != script_hash {
-			self.script_hash = script_hash;
-			self.total_supply = None;
-			self.decimals = None;
-			self.symbol = None;
-		}
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
-
-#[async_trait]
-impl<'a, P: JsonRpcProvider> TokenTrait<'a, P> for NeoburgerContract<'a, P> {
-	fn total_supply(&self) -> Option<u64> {
-		self.total_supply
-	}
-
-	fn set_total_supply(&mut self, total_supply: u64) {
-		self.total_supply = Some(total_supply);
-	}
-
-	fn decimals(&self) -> Option<u8> {
-		self.decimals
-	}
-
-	fn set_decimals(&mut self, decimals: u8) {
-		self.decimals = Some(decimals);
-	}
-
-	fn symbol(&self) -> Option<String> {
-		self.symbol.clone()
-	}
-
-	fn set_symbol(&mut self, symbol: String) {
-		self.symbol = Some(symbol);
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(NeoburgerContract, cached_token);
+crate::neo_contract::traits::impl_token_trait!(NeoburgerContract);

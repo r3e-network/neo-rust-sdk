@@ -6,8 +6,6 @@
 //! The Treasury contract can receive NEP-17 and NEP-11 tokens and is controlled
 //! by the committee.
 
-use async_trait::async_trait;
-use primitive_types::H160;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -71,27 +69,13 @@ impl<'a, P: JsonRpcProvider + 'static> TreasuryContract<'a, P> {
 	}
 }
 
-#[async_trait]
-impl<'a, P: JsonRpcProvider> SmartContractTrait<'a> for TreasuryContract<'a, P> {
-	type P = P;
-
-	fn script_hash(&self) -> H160 {
-		self.script_hash
-	}
-
-	fn set_script_hash(&mut self, script_hash: H160) {
-		self.script_hash = script_hash;
-	}
-
-	fn provider(&self) -> Option<&RpcClient<P>> {
-		self.provider
-	}
-}
+crate::neo_contract::traits::impl_smart_contract_trait!(TreasuryContract);
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::neo_clients::MockProvider;
+	use primitive_types::H160;
 
 	#[test]
 	fn test_treasury_contract_name() {

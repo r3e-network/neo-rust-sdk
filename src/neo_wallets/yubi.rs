@@ -56,11 +56,17 @@ impl<C> YubiHsmSigner<C> {
 			)));
 		}
 
+		if hsm_key.bytes.len() != 64 {
+			return Err(WalletError::YubiHsmError(format!(
+				"YubiHSM key {key_id} has invalid public key length: {}",
+				hsm_key.bytes.len()
+			)));
+		}
+
 		// The HSM returns X || Y (64 bytes) without the SEC1 point tag, so the
 		// uncompressed 0x04 prefix must be prepended for `from_sec1_bytes`.
-		let mut encoded = Vec::with_capacity(65);
-		encoded.push(0x04);
-		encoded.extend_from_slice(&hsm_key.bytes);
+		let mut encoded = [0x04u8; 65];
+		encoded[1..].copy_from_slice(&hsm_key.bytes);
 
 		let public_key = p256::elliptic_curve::PublicKey::<p256::NistP256>::from_sec1_bytes(
 			&encoded,
@@ -102,19 +108,23 @@ impl PrehashSigner<Signature> for YubiHsmSigner {
 
 #[cfg(feature = "yubi")]
 impl WalletSigner<YubiHsmSigner> {
+	fn open_client(connector: Connector, credentials: Credentials) -> Result<Client, WalletError> {
+		Client::open(connector, credentials, true)
+			.map_err(|e| WalletError::YubiHsmError(format!("Failed to open YubiHSM client: {e}")))
+	}
+
+	fn finish_setup(client: Client, id: object::Id) -> Result<Self, WalletError> {
+		Ok(YubiHsmSigner::from_client(client, id)?.into())
+	}
+
 	/// Connects to a YubiHSM2 ECDSA (secp256r1) account at the provided object ID.
 	pub fn connect(
 		connector: Connector,
 		credentials: Credentials,
 		id: object::Id,
 	) -> Result<Self, WalletError> {
-		let client = Client::open(connector, credentials, true).map_err(|e| {
-			WalletError::YubiHsmError(format!("Failed to open YubiHSM client: {e}"))
-		})?;
-
-		let signer = YubiHsmSigner::from_client(client, id)?;
-
-		Ok(signer.into())
+		let client = Self::open_client(connector, credentials)?;
+		Self::finish_setup(client, id)
 	}
 
 	/// Creates a new random ECDSA keypair on the YubiHSM at the provided ID.
@@ -125,9 +135,7 @@ impl WalletSigner<YubiHsmSigner> {
 		label: Label,
 		domain: Domain,
 	) -> Result<Self, WalletError> {
-		let client = Client::open(connector, credentials, true).map_err(|e| {
-			WalletError::YubiHsmError(format!("Failed to open YubiHSM client: {e}"))
-		})?;
+		let client = Self::open_client(connector, credentials)?;
 
 		let id = client
 			.generate_asymmetric_key(
@@ -141,9 +149,7 @@ impl WalletSigner<YubiHsmSigner> {
 				WalletError::YubiHsmError(format!("Failed to generate asymmetric key: {e}"))
 			})?;
 
-		let signer = YubiHsmSigner::from_client(client, id)?;
-
-		Ok(signer.into())
+		Self::finish_setup(client, id)
 	}
 
 	/// Uploads the provided keypair on the YubiHSM at the provided ID.
@@ -155,9 +161,7 @@ impl WalletSigner<YubiHsmSigner> {
 		domain: Domain,
 		key: impl Into<Vec<u8>>,
 	) -> Result<Self, WalletError> {
-		let client = Client::open(connector, credentials, true).map_err(|e| {
-			WalletError::YubiHsmError(format!("Failed to open YubiHSM client: {e}"))
-		})?;
+		let client = Self::open_client(connector, credentials)?;
 
 		let id = client
 			.put_asymmetric_key(
@@ -170,9 +174,7 @@ impl WalletSigner<YubiHsmSigner> {
 			)
 			.map_err(|e| WalletError::YubiHsmError(format!("Failed to put asymmetric key: {e}")))?;
 
-		let signer = YubiHsmSigner::from_client(client, id)?;
-
-		Ok(signer.into())
+		Self::finish_setup(client, id)
 	}
 }
 

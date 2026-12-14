@@ -29,14 +29,6 @@ pub fn print_warning(message: &str) {
 	println!("{} {}", "⚠️".bright_yellow(), message.bright_yellow());
 }
 
-/// Print a debug message (only in verbose mode)
-#[allow(dead_code)]
-pub fn print_debug(message: &str) {
-	if std::env::var("RUST_LOG").unwrap_or_default().contains("debug") {
-		println!("{} {}", "🔍".bright_magenta(), message.bright_black());
-	}
-}
-
 /// Create a beautiful table for displaying data
 pub fn create_table() -> Table {
 	let mut table = Table::new();
@@ -50,10 +42,9 @@ pub fn create_table() -> Table {
 	table
 }
 
-/// Create a progress bar with custom style
-#[allow(dead_code)]
-pub fn create_progress_bar(len: u64, message: &str) -> LightweightProgress {
-	LightweightProgress::new(len, message)
+/// Append a formatted cyan-label / colored-value row to a two-column table.
+pub fn add_kv_row(table: &mut Table, key: &str, value: impl std::fmt::Display, color: Color) {
+	table.add_row(vec![Cell::new(key).fg(Color::Cyan), Cell::new(value.to_string()).fg(color)]);
 }
 
 /// Create an indeterminate spinner
@@ -84,16 +75,6 @@ pub fn prompt_password(message: &str) -> Result<String, io::Error> {
 pub fn prompt_input(message: &str) -> Result<String, io::Error> {
 	Input::with_theme(&ColorfulTheme::default())
 		.with_prompt(message)
-		.interact_text()
-		.map_err(|e| io::Error::other(e))
-}
-
-/// Prompt user for text input with default value
-#[allow(dead_code)]
-pub fn prompt_input_with_default(message: &str, default: &str) -> Result<String, io::Error> {
-	Input::with_theme(&ColorfulTheme::default())
-		.with_prompt(message)
-		.default(default.to_string())
 		.interact_text()
 		.map_err(|e| io::Error::other(e))
 }
@@ -151,12 +132,6 @@ impl LightweightProgress {
 		}));
 	}
 
-	#[allow(dead_code)]
-	pub fn inc(&mut self, delta: u64) {
-		self.pos = self.pos.saturating_add(delta).min(self.len);
-		self.render();
-	}
-
 	pub fn finish_with_message(&mut self, msg: &str) {
 		self.message = msg.to_string();
 		self.pos = self.len;
@@ -199,118 +174,11 @@ pub fn display_key_value(key: &str, value: &str) {
 	println!("{}: {}", key.bright_cyan().bold(), value.bright_white());
 }
 
-/// Display a formatted key-value pair with custom colors
-#[allow(dead_code)]
-pub fn display_key_value_colored(key: &str, value: &str, key_color: Color, value_color: Color) {
-	let key_colored = match key_color {
-		Color::Red => key.bright_red(),
-		Color::Green => key.bright_green(),
-		Color::Blue => key.bright_blue(),
-		Color::Yellow => key.bright_yellow(),
-		Color::Magenta => key.bright_magenta(),
-		Color::Cyan => key.bright_cyan(),
-		_ => key.bright_white(),
-	};
-
-	let value_colored = match value_color {
-		Color::Red => value.bright_red(),
-		Color::Green => value.bright_green(),
-		Color::Blue => value.bright_blue(),
-		Color::Yellow => value.bright_yellow(),
-		Color::Magenta => value.bright_magenta(),
-		Color::Cyan => value.bright_cyan(),
-		_ => value.bright_white(),
-	};
-
-	println!("{}: {}", key_colored.bold(), value_colored);
-}
-
-/// Format a large number with thousands separators
-#[allow(dead_code)]
-pub fn format_number(num: u64) -> String {
-	num.to_string()
-		.as_bytes()
-		.rchunks(3)
-		.rev()
-		.map(std::str::from_utf8)
-		.collect::<Result<Vec<&str>, _>>()
-		.unwrap()
-		.join(",")
-}
-
-/// Format bytes in human-readable format
-#[allow(dead_code)]
-pub fn format_bytes(bytes: u64) -> String {
-	const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-	let mut size = bytes as f64;
-	let mut unit_index = 0;
-
-	while size >= 1024.0 && unit_index < UNITS.len() - 1 {
-		size /= 1024.0;
-		unit_index += 1;
-	}
-
-	if unit_index == 0 {
-		format!("{} {}", size as u64, UNITS[unit_index])
-	} else {
-		format!("{:.2} {}", size, UNITS[unit_index])
-	}
-}
-
-/// Format duration in human-readable format
-#[allow(dead_code)]
-pub fn format_duration(seconds: u64) -> String {
-	let days = seconds / 86400;
-	let hours = (seconds % 86400) / 3600;
-	let minutes = (seconds % 3600) / 60;
-	let secs = seconds % 60;
-
-	if days > 0 {
-		format!("{}d {}h {}m {}s", days, hours, minutes, secs)
-	} else if hours > 0 {
-		format!("{}h {}m {}s", hours, minutes, secs)
-	} else if minutes > 0 {
-		format!("{}m {}s", minutes, secs)
-	} else {
-		format!("{}s", secs)
-	}
-}
-
 /// Print a section header
 pub fn print_section_header(title: &str) {
 	println!();
 	println!("{}", title.bright_green().bold().underline());
 	println!("{}", "─".repeat(title.len()).bright_green());
-}
-
-/// Print a subsection header
-#[allow(dead_code)]
-pub fn print_subsection_header(title: &str) {
-	println!();
-	println!("{}", title.bright_cyan().bold());
-}
-
-/// Clear the terminal screen
-#[allow(dead_code)]
-pub fn clear_screen() {
-	print!("\x1B[2J\x1B[1;1H");
-	io::stdout().flush().unwrap();
-}
-
-/// Wait for user to press Enter
-#[allow(dead_code)]
-pub fn wait_for_enter(message: Option<&str>) {
-	let msg = message.unwrap_or("Press Enter to continue...");
-	print!("{} ", msg.bright_yellow());
-	io::stdout().flush().unwrap();
-	let mut input = String::new();
-	io::stdin().read_line(&mut input).unwrap();
-}
-
-/// Ensure account is loaded with proper validation
-pub fn ensure_account_loaded() -> Result<(), crate::errors::CliError> {
-	// This will be implemented when we have proper account management
-	Ok(())
 }
 
 /// Display a loading animation for async operations
@@ -322,26 +190,6 @@ where
 	let result = future.await;
 	spinner.finish_with_message(&format!("{} ✅", message));
 	result
-}
-
-/// Display error details in a formatted way
-#[allow(dead_code)]
-pub fn display_error_details(error: &dyn std::error::Error) {
-	print_error(&format!("Error: {}", error));
-
-	let mut source = error.source();
-	let mut level = 1;
-
-	while let Some(err) = source {
-		println!(
-			"{}{} Caused by: {}",
-			"  ".repeat(level),
-			"└─".bright_red(),
-			err.to_string().bright_red()
-		);
-		source = err.source();
-		level += 1;
-	}
 }
 
 /// Create a status indicator
